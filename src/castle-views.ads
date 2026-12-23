@@ -25,7 +25,7 @@ package Castle.Views is
       Bar   : Float := -1.0;       --  0 .. 1: also drawn as a bar; below 0: no bar
       Known : Boolean := True;
    end record;
-   Max_Rows : constant := 28;
+   Max_Rows : constant := 36;   --  all stocked goods, requests and the timber breakdown
    type Row_List is array (1 .. Max_Rows) of Row;
 
    type Sheet is record
@@ -48,15 +48,22 @@ package Castle.Views is
    function Learns_Text (Aptitude : Float) return String;   --  "learns x1.3"
 
    function Person (I : Positive) return Sheet;   --  member I of the band
+   function Calendar_Date (Day : Float) return String;   --  day of the year, as on the clock
+   function Counsel_Text return String;                  --  the priest's reply to Ask_For_Counsel
+
    function Job_Label (I : Positive) return String;
-   --  What member I is called in the band's lists: its trade while it has
-   --  one ("Builder", "Stockman", "Carpenter": John, 2026-11-17, "Add
-   --  builder to the job list"), else its job ("Forester", "No job").  A
+   --  A child, priest or lord is listed by role. A worker shows the trade it has
+   --  ("Builder", "Stockman", "Carpenter": John, 2026-11-17, "Add
+   --  builder to the job list"), else its job ("Woodcutter", "No job").  A
    --  trade is still earned, not given: the menu of jobs is as it was.
+   --  (The names are the design document's plain names since 2026-12-08: Castle.Actions,
+   --  "Document_Names"; with that off, "Forester" and "Stockhand" as before.)
    function Zone (Z : Positive) return Sheet;     --  zone Z: a stockpile, the camp, housing
    function House (H : Positive) return Sheet;    --  house H: whose it is, how far built, what it waits for
+   function Is_Fisher_Lot (Z : Natural) return Boolean;  --  the lake workplace uses a hovel frame
+   function Fishing_Bank (Id : Positive) return Sheet;
    function Deer (K : Positive) return Sheet;     --  deer K of the herds
-   function Cart return Sheet;                    --  the lord's cart: what is left in it
+   function Cart (K : Positive := 1) return Sheet;   --  a cart: the lord's (1), what is left in it; the kit cart (2)
 
    --  The demand table (Castle.Colony, "demand"): for food and for each
    --  kind that is asked for or in store, a line of what the stores have of

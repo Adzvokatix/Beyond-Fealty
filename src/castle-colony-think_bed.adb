@@ -51,8 +51,11 @@ begin
             return True;
          end if;
       end;
+      if Bedding_Comes (I) then
+         return False;                         --  (the stockyard's straw is brought to where it sleeps and laid)
+      end if;
    end if;
-   if Failed (M, Bed_Id) then
+   if not Can_Work (I) or else not Can_Reap (M) or else Failed (M, Bed_Id) then
       if Mine then
          return Go_Lay;                        --  (none to add to what it has: a thin bed of that)
       end if;

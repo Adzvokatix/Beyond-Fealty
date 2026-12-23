@@ -24,6 +24,22 @@ package Castle.Edits is
 
    function Generation (CX, CY : Integer) return Natural;
 
+   --  Visible furrows come from the colony's turned patches. A vertex
+   --  on an edge belongs to both stacks. No extra save data.
+   subtype Ridge_Lift is Unsigned_8 range 0 .. 7;
+   procedure Set_Ridge (X, Y : Integer; Rise : Ridge_Lift);
+
+   --  Paid frame pieces of fitted houses live in blueprint coordinates.
+   --  Replayed from the house on load, they never replace ground or enter
+   --  the saved edit list.  Alone reuses a finished stack's scratch space.
+   --  Mark records visible cells for distant tiles under the store lock.
+   --  It can update the caller's scratch grid only.
+   procedure Set_Frame (Bx, By, Bz : Integer; B : Block);
+   function Frame_At (Bx, By, Bz : Integer) return Block;
+   procedure Apply_Frame
+     (CX, CY : Integer; Work : Stack_Work_Access; Alone : Boolean; Found : out Boolean;
+      Mark : access procedure (X, Y, Z : Integer) := null);
+
    type Rim_Edit is record
       X, Y, Z : Integer := 0;           --  stack-local; X or Y is -1 or 32
       Mat     : Material := Air;        --  as it is drawn (Castle.Blocks.Seen_Mat): the rim is the mesher's alone

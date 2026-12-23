@@ -26,20 +26,35 @@ with Castle.Mesher;
 --  count among the upper four, else among the lower); else water if half
 --  are water or something; else, if two are of a thing that is thin by
 --  nature (a trunk, a wall, a roof), that thing, so that a tree keeps its
---  trunk and a hovel its walls a level or two further; else nothing.
+--  trunk and a hovel its walls a level or two further. Three leaves
+--  among air keep the crown when Full_Trees is on. Otherwise nothing.
 --  Grass, grain and wild vegetables are nothing (a tuft is under a pixel
 --  where a tile is drawn).
 --
---  A tile does not know the tiles beside it.  Past its edge the ground
---  stands as the generator has it (the tops it is handed), and besides,
---  the top Skirt_Cells of every column on the edge show their outward
---  face whatever stands there: where a tile of one level meets one of
---  another the two do not agree to the block, and the skirt closes the
---  crack.
+--  Ordinary faces use generated ground heights past the edge. The top
+--  Skirt_Cells in each edge column show their outward face to close the
+--  crack between levels. A diagonal needs the neighbouring material too.
+--  Build_Tile reduces one more cell where needed, even at the corners.
 package Castle.Lod is
 
    Max_Level : constant := 4;
    subtype Level is Positive range 1 .. Max_Level;
+
+   --  Only move the transitions between distant tiles. Keep the full
+   --  resolution stacks and the cross-fade into level one as they are.
+   Long_Lod : Boolean := False;
+   Long_Scale : constant Float := 1.25;
+   function Ring_Radius (View : Float; L : Natural) return Float is
+     (View * Float (2 ** L) * (if Long_Lod and then L > 0 then Long_Scale else 1.0));
+
+   --  Stream asks for a disc of stack indices around the focus stack.
+   --  The focus and a sample can be in opposite corners of their stacks.
+   --  Allow one diagonal plus room for the snow map's filtered lookups
+   --  before relying on a stack the camera may only have passed through.
+   Stack_M : constant Float := Float (Chunk_B) / Float (Blocks_Per_Meter);
+   function Stack_Radius (View : Float) return Integer is (Integer (View / Stack_M));
+   function Shelter_Radius (View : Float) return Float is
+     (Float'Max (0.0, (Float (Stack_Radius (View)) - 1.5) * Stack_M));
 
    function Cell_B (L : Level) return Positive is (2 ** L);        --  blocks to a cell's side
    function Tile_Stacks (L : Level) return Positive is (2 ** L);   --  stacks to a tile's side
@@ -47,9 +62,16 @@ package Castle.Lod is
 
    Skirt_Cells : constant := 3;
 
+   --  The renderer skips complete runs of solid quads by direction.
+   --  Half blocks use face 0 for four different diagonal normals.
+   Bank_Group : constant := 6;
+   subtype Draw_Group is Natural range 0 .. Bank_Group;
+   function Group_Of (Q : Castle.Mesher.Quad) return Draw_Group with Inline;
+
    Rows_Most : constant := Height_B / 2;      --  cells high, at level 1
 
    type Cell_Grid is array (0 .. Chunk_B - 1, 0 .. Chunk_B - 1, 0 .. Rows_Most - 1) of Material;
+   type Frame_Grid is array (0 .. Chunk_B - 1, 0 .. Chunk_B - 1, 0 .. Rows_Most - 1) of Boolean with Pack;
    type Column_Rows is array (0 .. Chunk_B - 1, 0 .. Chunk_B - 1) of Integer;
    type Edge_Tops is array (0 .. Chunk_B - 1) of Integer;
    --  Along one side of a tile, just outside it: how many cells of ground
@@ -60,6 +82,8 @@ package Castle.Lod is
    --  What a worker keeps to make tiles with (1 MB; one to a worker).
    type Scratch is limited record
       C      : Cell_Grid;           --  the tile's cells
+      Framed : Frame_Grid := [others => [others => [others => False]]];
+      Has_Frame : Boolean := False;
       Lo, Hi : Column_Rows;         --  each column's own rows, as its stack gave them
       A, B   : Mip;                 --  a stack being reduced
    end record;
@@ -81,8 +105,11 @@ package Castle.Lod is
 
    procedure Mesh_Cells
      (S : Scratch; Z_Lo, Z_Hi : Integer; West, East, South, North : Edge_Tops;
-      M : out Castle.Mesher.Mesh; With_AO : Boolean := True);
+      M : out Castle.Mesher.Mesh; With_AO : Boolean := True;
+      Neighbour : access function (X, Y, Z : Integer) return Material := null);
    --  The cells of S.C in rows Z_Lo .. Z_Hi, meshed: under Z_Lo all is
-   --  ground, over Z_Hi nothing.
+   --  ground, over Z_Hi nothing. Neighbour supplies the one-cell rim
+   --  for half blocks in tile coordinates. Without it the edge heights
+   --  alone describe the ground outside the tile.
 
 end Castle.Lod;

@@ -9,6 +9,11 @@ with Castle.Bodies; use Castle.Bodies;
 --  frames (Castle.Figures draws them).
 package Castle.Poses is
 
+   type Hive_Work is (No_Hive_Work, Bind_Skep, Carry_Skep, Catch_Swarm, Check_Comb, Cut_Comb);
+   function Hive_Tilt (Action : Hive_Work; Phase : Float) return Float;
+   --  Radians above the board at the entrance.  Keeper and stand share a
+   --  hinge along the back rim and a single clock for the whole task.
+
    type Frame is record
       X : Vec3 := (1.0, 0.0, 0.0);   --  the bone's right,
       Y : Vec3 := (0.0, 1.0, 0.0);   --  forward
@@ -38,15 +43,21 @@ package Castle.Poses is
       Fore_In  : Per_Side := [others => 0.0];    --  and back in toward the body from it (rad, about the
                                                   --  forward axis): the elbow out of the line of the arm
       Reach    : Flags    := [others => False];  --  arm solved to Hand instead
-      Hand     : Points;                          --  wrist targets, world
+      Hand     : Points;                          --  wrist or palm targets, world
+      At_Palm  : Boolean := False;                --  place the grip one pixel beyond the wrist
       Grip     : Per_Side := [others => 0.0];    --  0 to 1: what the hand holds turned from along
                                                   --  the forearm to upright across it (a bow drawn)
       Elbows   : Per_Side := [others => 0.0];    --  an arm solved to Hand: 0, its elbow goes back (down
                                                   --  and out a little: reaching out for something); 1,
                                                   --  down by the ribs and out (a hand held before the
                                                   --  chest: eating)
+      Pole_At  : Points := [others => (0.0, 0.0, 0.0)];
+                                                  --  an arm solved to Hand: the way its elbow goes (world),
+                                                  --  when not nought, in the place of Elbows' (the string
+                                                  --  drawn: out to the side and back)
       Foot     : Points;                          --  ankle targets, world
       Foot_Heading : Per_Side := [others => 0.0];
+      Knee_Out : Float := 0.0;          --  knees round a saddle, relative to forward
    end record;
 
    function Standing (R : Rig; Ground : Vec3; Heading : Float) return Pose;
@@ -59,6 +70,11 @@ package Castle.Poses is
    --  body's right, Y forward, Z up the trunk as it leans, bends and
    --  twists): for whoever places a hand before the chest and not at a
    --  point of the world.
+
+   function Head_Frame (R : Rig; P : Pose) return Frame;
+   --  The head's frame as Solve gives it (its joint, at the foot of the
+   --  head; turned and tipped as it looks): for whoever places a hand
+   --  before the mouth or beside the face.
 
    procedure Two_Bone
      (Root, Target, Pole : Vec3;     --  Pole: the side the middle joint bends toward

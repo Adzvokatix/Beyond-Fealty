@@ -4,22 +4,52 @@
 # fault the checks had not:
 #
 # 1. Squares founded and made on the spot, their walls and stairs too, over a
-#    20 m grid within 100 m of each of ten places, squarely and aslant by turns
-#    (colony_run --square-scan; 16 m and 96 until 2026-11-21: a square of
-#    eleven metres aslant reaches 9.2 m from its middle, and the next one's
-#    side is 6.5 from its own):
-#    of every spot within 9 m of a square's middle that can be got to from its
-#    fire, the fire can be got to (one from which it cannot is a pit: a serf
-#    sent there starves); and its fire can be got to and from the land 14 m off
-#    on one side at the least.  It fails on a pit, on a fire out of reach, on a
-#    camp that did not come to stand, on logs of a tree felled for a square
-#    that do not lie on the ground, or if fewer than 280 squares were founded
-#    in all (323 of 1,210 places take one of eleven metres; a square's trees
-#    are felled for it: 2026-11-20, "felled and removed anywhere else"); or if
-#    anything of a square's walls is left to lay once they are built (what
-#    cannot be laid must not be counted), or fewer than 45 have any stone, 14
-#    have a wall set back or 24 a stair (2026-11-20, "stone wall and stair,
-#    also step the stone walls towards the higher ground if over 1m").
+#    28 m grid within 140 m of each of ten places, squarely and aslant by turns
+#    (colony_run --square-scan; 20 m and 100 until 2026-12-10, 16 m and 96
+#    until 2026-11-21: a square's made ground stays when the next is made, so
+#    the grid must keep two from touching, and one's looks from reaching the
+#    next: on 28 m the next square's ground begins 15.5 m off at the nearest,
+#    the look for pits reaches 13 m and the hash of its ground 14.  The point
+#    of land the way to the fire is asked from lies 16 m off, and can stand on
+#    the tip of the next square's path: said, it is ground beyond this one
+#    all the same.  A square of fifteen metres aslant reaches 12.5 m from its middle
+#    and a squarely one 9.25: at 20 m they overlapped, and every fault the scan
+#    then counted of the square of fifteen metres, a pit, treads of stone not
+#    whole, a path two blocks off, wall left to lay, was the overlap's and not
+#    the square's.  I reported them to John as the square's on 2026-12-09 and
+#    took it back the next day.):
+#    of every spot round a square's middle that can be got to from its fire,
+#    as far as its path's corners (colony_run's Pit_Reach: 11 m squarely, 13 m
+#    at 45 degrees; 9 m of a square of eleven metres), the fire can be got to
+#    (one from which it cannot is a pit: a serf sent there starves; a spot
+#    under water with no way back is said apart where one who draws water
+#    there has a way back from where they stop, half a metre short of it:
+#    colony_run's Spot_Look.  Four such by the square at 944 900, the river's
+#    own bed a metre beyond its path's corner, there before the square is
+#    made: the first the look found once it reached past a path; the scan,
+#    which looks every half metre, counts one of them, and it fails over
+#    eight in all.  **And every place the band is sent to stand at to prise
+#    stone off a boulder within that reach can be got back from** (the game's
+#    own answer for every block of rock, Castle.Colony.Stone_Stand: it fails
+#    on one that cannot, or if a scan does not say.  Found 2026-12-10 at that
+#    same cell: it was the place to stand for a block of the boulder over it.
+#    Castle.Colony.Set_Stand_Home; part 1c makes that square alone with
+#    --no-stand-home and fails unless the place is found again)); and its
+#    fire can be got to and from the land beyond (16 m off; 14) on one side at
+#    the least.  It fails on a pit, on a fire out of reach, on a camp that did
+#    not come to stand, on logs of a tree felled for a square that do not lie
+#    on the ground, or if fewer than 150 squares were founded in all (155 of
+#    1,210 places take one of fifteen metres; on the grid of before 323 took
+#    one of eleven; a square's trees are felled for it: 2026-11-20, "felled
+#    and removed anywhere else"); or if anything of a square's walls is left
+#    to lay once they are built (what cannot be laid must not be counted), or
+#    fewer than 36 have any stone, 11 have a wall set back or 16 a stair
+#    (2026-11-20, "stone wall and stair, also step the stone walls towards the
+#    higher ground if over 1m").  (The counts are of this grid and this size:
+#    40, 13 and 18 on 2026-12-10.  With --square-11 on this grid: 164 squares,
+#    34, 7 and 15; and one pile of logs not lying on the ground, at a place
+#    the grid of before did not have: a fault of the square of eleven metres,
+#    not mended, since no colony is founded on one now.)
 #    Since 2026-11-21 their walls stand outside their floors ("the area of a
 #    special zone ... takes precedent"): it fails too if any column of a
 #    floor is stone and no stair's, if the strips kept at the founding are
@@ -66,7 +96,9 @@
 #    where 17 of the 26 squares stood that stood otherwise with their paths
 #    laid last metre first) are made again with --paths-backward: it fails if
 #    any square stands otherwise than laid first metre first (a hash of every
-#    block column within eleven metres of its middle), or if either scan does
+#    block column within fourteen metres of its middle; eleven of a square of
+#    eleven, and of every square until 2026-12-10, when the tips of a square
+#    of fifteen metres at 45 degrees were in no hash), or if either scan does
 #    not say.  As it stands with that rule alone (--no-corner-steps): none of
 #    98 does; 55 jumps are left for 50 (35 where two sides' paths cross for
 #    25: a corner with one column out of reach of the level is left whole as
@@ -89,6 +121,37 @@
 #    half their paths' metres are laid (--walls-between), and it fails if any
 #    square stands otherwise than built in order.  (Before: 25 of the 323, 14
 #    of them at these two places.)
+#    **And one beside a rock in its path's line waits for the path that would
+#    lay it** (found 2026-12-10 by this scan at fifteen metres, the one square
+#    of 51 that stood otherwise, 1206 1022 aslant: two block columns of its
+#    strip capped with stone that its own quarter metre of path, laid after,
+#    would have laid as path; Castle.Colony.Set_Strip_Rock): the scan of 1178
+#    1078 is made a fourth time with --walls-between --no-strip-rock, and it
+#    fails unless a square stands otherwise then (the count must go on seeing
+#    what the rule is for).
+#    **What the scan of 2026-12-09 counted at fifteen metres, taken again
+#    square by square** (2026-12-10; its grid was 20 m within 100 m, on which
+#    such squares lie over each other's made ground: 281 lines, 273 squares).
+#    Each of the 273 was made alone on untouched ground (--stake X Y
+#    --square-scan 1 20, --square-scan-odd for one at 45 degrees).  Of what
+#    was counted: 34 quarter metres of tread not whole, none alone (the
+#    overlap's); a path's end two blocks off with nothing said why, one alone
+#    and 12 blocks of wall left, the same square (980 860 at 45 degrees: the
+#    scan built its walls in one bout, and a flight of steps is planned from
+#    the treads laid: the band leaves none, and the scan builds bout after
+#    bout since, Walls_Whole); a pit, one alone (800 980: a hollow in a
+#    boulder on its floor, dug to the floor's level with the rest; the band's
+#    own making has it too: Castle.Colony.Set_Rock_Hollow leaves such a
+#    hollow out of the square's ground); one that stood otherwise laid last
+#    metre first, alone too (780 860 at 45 degrees, one block column a block
+#    higher: a dent beside coal in the turf, in a slice of the path left as
+#    the land lies: Castle.Colony.Set_Slice_Left).
+#    Part 1d makes those three alone, each with its rule and without, and
+#    fails unless the fault is gone with it and found without; and it has the
+#    band make the square with the hollow, saved at three moments and run on
+#    to the straight run's state.  With all of
+#    it: of the 273 alone, none has any of those faults, laid in order, last
+#    metre first or with its walls built between.
 # 2. Fourteen awkward sites (rising ground, trees and bushes by; two in the
 #    wood, ten trees on each), a stockpile put down against each of the four
 #    sides of the square's path (all fifty-six go down, each along that
@@ -97,6 +160,17 @@
 #    own beside the square's), the band of thirteen, twelve days: founded,
 #    its fire burning, nobody starved, no tree left to fell on it, and of
 #    its walls (six of them have banks to wall) nothing left to lay.
+#    (These fourteen make the square of eleven metres, --square-11, with the
+#    overhaul's rules held off: their stockpiles' places are written for it;
+#    and with their stockpiles stepped, --no-pile-flat, as they were written
+#    with: the one-level rule, on by default since 2026-12-11, is
+#    tools/pile_flat.sh's and part 7's below.  Every run of parts 2 to 6
+#    says $COMMON, so all of them are as they were.
+#    Since 2026-12-10, 2a: twelve of them and the four of 2b with the square
+#    of fifteen metres a colony is founded on, no stockpile, twelve days: each
+#    founded, or refused for its ground's fall (two are: 1172 1092 both ways,
+#    200 and 225 cm off its middle's where a square takes 150), and of those
+#    founded the same as above, the look for pits reaching its path's corners.)
 # 2b. Four squares whose middle lies under a tree (three whose stake was put
 #    on a bough, 4 to 7 m up, where the band arrived in the crowns and
 #    somebody starved; one that was refused after its plan said yes), the
@@ -138,7 +212,8 @@
 #    where the cart had stood, it was a hollow as deep as the fill round it,
 #    which a serf drops into and does not climb out of); nobody died; and the
 #    same run saved half a minute after the stockpile was put down and run on
-#    ends in the straight run's state.
+#    ends in the straight run's state (loaded with no option since 2026-12-11:
+#    the rule's switch is in the save, blob 73).
 # Every run of a band here prints each member's state each hour (--who,
 # --log-hours 1: since 2026-11-21 noon).  Until then these runs printed no
 # states, and "nobody starved" could only have failed on a death or on
@@ -159,18 +234,23 @@ FAIL=0
 # ---- 1. the scan
 for st in "1178 1078" "1000 900" "1186 1086" "1008 908" "1100 1000" "1300 1200" "800 900" "1200 800" "950 1250" "1400 1000"; do
   n=$(echo $st | tr ' ' '_')
-  ( $BIN/colony_run --seed 1 --stake $st --square-scan 100 20 --square-scan-list > "$TMP/scan_$n.log" 2>&1 || echo "exit $?" >> "$TMP/scan_$n.log" ) &
+  ( $BIN/colony_run --seed 1 --stake $st --square-scan 140 28 --square-scan-list > "$TMP/scan_$n.log" 2>&1 || echo "exit $?" >> "$TMP/scan_$n.log" ) &
 done
 # (1b: two of the places again, their paths laid first metre first and last metre first)
 for st in "800 900" "1178 1078"; do
   n=$(echo $st | tr ' ' '_')
-  ( $BIN/colony_run --seed 1 --stake $st --square-scan 100 20 --square-path > "$TMP/fwd_$n.log" 2>&1 || echo "exit $?" >> "$TMP/fwd_$n.log" ) &
-  ( $BIN/colony_run --seed 1 --stake $st --square-scan 100 20 --square-path --paths-backward > "$TMP/back_$n.log" 2>&1 || echo "exit $?" >> "$TMP/back_$n.log" ) &
-  ( $BIN/colony_run --seed 1 --stake $st --square-scan 100 20 --square-path --walls-between > "$TMP/between_$n.log" 2>&1 || echo "exit $?" >> "$TMP/between_$n.log" ) &
+  ( $BIN/colony_run --seed 1 --stake $st --square-scan 140 28 --square-path > "$TMP/fwd_$n.log" 2>&1 || echo "exit $?" >> "$TMP/fwd_$n.log" ) &
+  ( $BIN/colony_run --seed 1 --stake $st --square-scan 140 28 --square-path --paths-backward > "$TMP/back_$n.log" 2>&1 || echo "exit $?" >> "$TMP/back_$n.log" ) &
+  ( $BIN/colony_run --seed 1 --stake $st --square-scan 140 28 --square-path --walls-between > "$TMP/between_$n.log" 2>&1 || echo "exit $?" >> "$TMP/between_$n.log" ) &
 done
+# (and one of them with the rule of 2026-12-10 off: what it is for must still be found)
+( $BIN/colony_run --seed 1 --stake 1178 1078 --square-scan 140 28 --square-path --walls-between --no-strip-rock > "$TMP/rockoff.log" 2>&1 || echo "exit $?" >> "$TMP/rockoff.log" ) &
 wait
-founded=0; pits=0; cut_off=0; unbuilt=0; left_out=0; broken=0; off_piles=0; trees=0
+founded=0; pits=0; cut_off=0; unbuilt=0; left_out=0; broken=0; off_piles=0; trees=0; wet=0; wet_at=0; stands=0; shut=0; no_stone_line=0; hollow=0; hollow_at=0
 walled=0; set_back=0; staired=0; stairs=0; wall_left=0; stairs_mid=0; stairs_end=0; stairs_lost=0; stairs_shared=0; stairs_level=0; no_stair_line=0
+# (a stair's landing, Set_Stair_Landing, 2026-12-12: the stairs that stand against a path not at one row across
+# their width as it is laid, and once their walls are whole)
+land_laid=0; land_whole=0; no_land_line=0
 stripped=0; strip_sides=0; short_sides=0; spare_sides=0; bare_sides=0; floor_stone=0; level_off=0; plan_only=0; fire_off=0
 jumps=0; jumps_end=0; stone_sl=0; stone_part=0; bar_cross=0; bar_stair=0; bar_uneven=0; bar_unread=0; no_path_line=0
 for f in "$TMP"/scan_*.log; do
@@ -182,6 +262,23 @@ for f in "$TMP"/scan_*.log; do
   fi
   founded=$((founded + $(echo "$line" | sed 's/.* places, \([0-9]*\) founded and made.*/\1/')))
   pits=$((pits + $(echo "$line" | sed 's/.*made; \([0-9]*\) with a pit by them.*/\1/')))
+  hline=$(grep 'square scan, hollows:' "$f")
+  if [ -n "$hline" ]; then
+    hollow=$((hollow + $(echo "$hline" | sed 's/.*hollows: *\([0-9]*\) of the block columns.*/\1/')))
+    hollow_at=$((hollow_at + $(echo "$hline" | sed 's/.*standing rock, at *\([0-9]*\) of them.*/\1/')))
+  fi
+  tline=$(grep 'square scan, stone:' "$f")
+  if [ -n "$tline" ]; then
+    stands=$((stands + $(echo "$tline" | sed 's/.*stone: *\([0-9]*\) places the band.*/\1/')))
+    shut=$((shut + $(echo "$tline" | sed 's/.*corners; *\([0-9]*\) of them cannot be got back from.*/\1/')))
+  else
+    no_stone_line=$((no_stone_line + 1))
+  fi
+  uline=$(grep 'square scan, under water:' "$f")
+  if [ -n "$uline" ]; then
+    wet=$((wet + $(echo "$uline" | sed 's/.*under water: *\([0-9]*\) spots by.*/\1/')))
+    wet_at=$((wet_at + $(echo "$uline" | sed 's/.* spots by *\([0-9]*\) of them lie.*/\1/')))
+  fi
   cut_off=$((cut_off + $(echo "$line" | sed 's/.*in all), \([0-9]*\) whose fire cannot.*/\1/')))
   left_out=$((left_out + $(echo "$line" | sed 's/.*any side; \([0-9]*\) block columns left out.*/\1/')))
   unbuilt=$((unbuilt + $(grep -c 'ITS CAMP NOT BUILT' "$f")))
@@ -202,6 +299,13 @@ for f in "$TMP"/scan_*.log; do
     stairs_level=$((stairs_level + $(echo "$sline" | sed 's/.*they meet at; *\([0-9]*\) stairs stand in a corner where.*/\1/')))
   else
     no_stair_line=$((no_stair_line + 1))
+  fi
+  lline=$(grep 'square scan, where a stair lands' "$f")
+  if [ -n "$lline" ]; then
+    land_laid=$((land_laid + $(echo "$lline" | sed 's/.*where a stair lands: of *[0-9]* stairs *\([0-9]*\) stand.*/\1/')))
+    land_whole=$((land_whole + $(echo "$lline" | sed 's/.*with their walls whole *\([0-9]*\).*/\1/')))
+  else
+    no_land_line=$((no_land_line + 1))
   fi
   pline=$(grep 'square scan, how their paths step' "$f")
   if echo "$pline" | grep -q 'quarter metres with a tread of stone'; then
@@ -229,16 +333,24 @@ for f in "$TMP"/scan_*.log; do
     fire_off=$((fire_off + $(echo "$oline" | sed 's/.*not founded; \([0-9]*\) with the fire.s place more than 2 m off.*/\1/')))
   fi
 done
-if [ $broken = 0 ] && [ $pits = 0 ] && [ $cut_off = 0 ] && [ $unbuilt = 0 ] && [ $off_piles = 0 ] && [ $left_out = 0 ] && [ $founded -ge 280 ] \
-   && [ $wall_left = 0 ] && [ $walled -ge 45 ] && [ $set_back -ge 14 ] && [ $staired -ge 24 ] \
+if [ $broken = 0 ] && [ $pits = 0 ] && [ $wet -le 8 ] && [ $shut = 0 ] && [ $no_stone_line = 0 ] && [ $cut_off = 0 ] && [ $unbuilt = 0 ] && [ $off_piles = 0 ] && [ $left_out = $hollow ] && [ $founded -ge 150 ] \
+   && [ $wall_left = 0 ] && [ $walled -ge 36 ] && [ $set_back -ge 11 ] && [ $staired -ge 16 ] \
    && [ $stairs_end = 0 ] && [ $stairs_mid = $stairs ] && [ $stairs_lost = 0 ] && [ $no_stair_line = 0 ] \
+   && [ $land_whole = 0 ] && [ $no_land_line = 0 ] \
    && [ $floor_stone = 0 ] && [ $((short_sides + bare_sides)) -le 3 ] && [ $level_off = 0 ] && [ $plan_only = 0 ] && [ $fire_off = 0 ] \
-   && [ $no_path_line = 0 ] && [ $stone_part = 0 ] && [ $stone_sl -ge 600 ] && [ $bar_cross = 0 ] \
+   && [ $no_path_line = 0 ] && [ $stone_part = 0 ] && [ $stone_sl -ge 300 ] && [ $bar_cross = 0 ] \
    && [ $jumps_end -le $((bar_cross + bar_stair + bar_uneven + bar_unread)) ]; then
+  [ $wet = 0 ] || echo "(said: $wet spots by $wet_at of them lie under water off a drop, waded into and not out of; by the half metre one who draws water stops short at, there is a way back from where they would stop; it fails over 8)"
+  echo "of the $stands places the band is sent to stand at to prise stone, within reach of their paths' corners, every one can be got back from"
+  [ $hollow = 0 ] || echo "(said: $hollow block columns of $hollow_at of their floors are left out as hollows shut in by standing rock)"
   echo "squares founded and made at ten places, their walls and stairs with them: $founded, none with a pit by it, none whose fire cannot be got to; $trees trees felled for them, their logs lying on the ground; $walled walled ($set_back with a wall set back, $staired with a stair, $stairs stairs, each at the middle of its side), nothing of them left to lay"
+  echo "their stairs' landings: of $stairs stairs $land_laid stand against a path that is not at one row across their width as it is laid, none once their walls are whole"
   echo "their paths stepped with stone: $stone_sl quarter metres are steps, each all of stone at one row; the path stands two blocks or more off the next quarter metre at $jumps places still, $jumps_end of them where a levelled stretch ends ($bar_cross where two sides' paths cross, $bar_stair before a stair, $bar_unread at a boulder or a tree on the path, $bar_uneven too uneven for one row)"
   echo "their walls stand outside their floors: $stripped of them have a strip kept for a wall, on $strip_sides sides; the path as laid asks more rings than were kept on $short_sides of those sides and fewer on $spare_sides, and a wall on $bare_sides sides with none kept; no column of any floor is stone but a stair's; every one founded at the level it was planned at, none planned and not founded, every fire's place on the ground"
 else
+  [ $shut = 0 ] || echo "FAIL: $shut of the $stands places the band is sent to stand at for stone by these squares cannot be got back from (whoever is sent there starves)"
+  [ $no_stone_line = 0 ] || echo "FAIL: $no_stone_line scans did not say where the band is sent to stand for stone"
+  [ $wet -le 8 ] || echo "FAIL: $wet spots by $wet_at squares lie under water off a drop, waded into and not out of (8 at the most; 1 as counted on 2026-12-10, the river's own bed: are the squares' works making drops into water?)"
   [ $level_off = 0 ] || echo "FAIL: $level_off squares were founded at another level than their plan said (their strips are judged against the plan's)"
   [ $plan_only = 0 ] || echo "FAIL: $plan_only squares were planned and then not founded (the ghost says yes, the click no)"
   [ $fire_off = 0 ] || echo "FAIL: $fire_off squares were founded with the fire's place more than 2 m off the floor's level (on a tree)"
@@ -247,18 +359,20 @@ else
   [ $stairs_mid = $stairs ] || echo "FAIL: $stairs_mid of the $stairs stairs stand at the middle of a side"
   [ $stairs_lost = 0 ] || echo "FAIL: $stairs_lost sides that would have a stair at their middle have none"
   [ $no_stair_line = 0 ] || echo "FAIL: $no_stair_line scans did not say where the stairs stand"
+  [ $land_whole = 0 ] || echo "FAIL: $land_whole of the $stairs stairs land on a path that is not at one row across their width, their walls whole ($land_laid as it was laid: a stair's landing is level)"
+  [ $no_land_line = 0 ] || echo "FAIL: $no_land_line scans did not say where the stairs land"
   [ $((short_sides + bare_sides)) -le 3 ] || echo "FAIL: the strips kept at the founding are too narrow on $short_sides sides and wanting on $bare_sides (three in all at the most: none is)"
   [ $no_path_line = 0 ] || echo "FAIL: $no_path_line scans did not say how their paths step and what of them is stone"
   [ $stone_part = 0 ] || echo "FAIL: $stone_part quarter metres of path have a tread of stone and are not all stone at one row (a step is laid whole)"
-  [ $stone_sl -ge 600 ] || echo "FAIL: $stone_sl quarter metres of the squares' paths are stepped with stone (600 at the least: are the steps, or the corners' steps, off?)"
+  [ $stone_sl -ge 300 ] || echo "FAIL: $stone_sl quarter metres of the squares' paths are stepped with stone (300 at the least: are the steps, or the corners' steps, off?)"
   [ $bar_cross = 0 ] || echo "FAIL: $bar_cross jumps at a levelled stretch's end are said to be where two sides' paths cross (the corners are landings of the flights: none should be)"
   [ $jumps_end -le $((bar_cross + bar_stair + bar_uneven + bar_unread)) ] || echo "FAIL: the path stands two blocks or more off a levelled stretch's end at $jumps_end places, and the runner says why of $((bar_cross + bar_stair + bar_uneven + bar_unread)) ($bar_cross where two sides' paths cross, $bar_stair before a stair, $bar_uneven too uneven, $bar_unread unread)"
-  echo "FAIL: squares founded and made at ten places: $founded (280 at the least), $pits with a pit by them, $cut_off whose fire cannot be got to, $unbuilt whose camp did not come to stand, $off_piles piles of logs not lying on the ground, $left_out block columns left out of their floors; $walled walled (45 at the least), $set_back with a wall set back (14), $staired with a stair (24), $wall_left blocks of their walls left after building"
+  echo "FAIL: squares founded and made at ten places: $founded (150 at the least), $pits with a pit by them, $cut_off whose fire cannot be got to, $unbuilt whose camp did not come to stand, $off_piles piles of logs not lying on the ground, $left_out block columns left out of their floors; $walled walled (36 at the least), $set_back with a wall set back (11), $staired with a stair (16), $wall_left blocks of their walls left after building"
   FAIL=1
 fi
 
 # ---- 1b. laid first metre first and last metre first
-order_n=0; order_diff=0; order_broken=0; between_diff=0
+order_n=0; order_diff=0; order_broken=0; between_diff=0; rock_off_diff=0
 for st in 800_900 1178_1078; do
   if grep -q '^exit\|raised ' "$TMP/fwd_$st.log" "$TMP/back_$st.log" "$TMP/between_$st.log"; then order_broken=$((order_broken + 1)); fi
   grep '^square ground at' "$TMP/fwd_$st.log" > "$TMP/fwd_$st.txt"
@@ -270,16 +384,96 @@ for st in 800_900 1178_1078; do
   order_diff=$((order_diff + $(diff "$TMP/fwd_$st.txt" "$TMP/back_$st.txt" | grep -c '^<')))
   between_diff=$((between_diff + $(diff "$TMP/fwd_$st.txt" "$TMP/between_$st.txt" | grep -c '^<')))
 done
-if [ $order_broken = 0 ] && [ $order_n -ge 50 ] && [ $order_diff = 0 ] && [ $between_diff = 0 ]; then
-  echo "their paths laid last metre first, at two of the places: of $order_n squares none stands otherwise than laid first metre first (the square metre where two sides' paths cross is laid as one, and stepped as one); nor with their walls built when half their paths are laid (a strip's column waits for the path it is planned against)"
+if grep -q '^exit\|raised ' "$TMP/rockoff.log"; then order_broken=$((order_broken + 1)); fi
+grep '^square ground at' "$TMP/rockoff.log" > "$TMP/rockoff.txt"
+[ "$(wc -l < "$TMP/fwd_1178_1078.txt")" = "$(wc -l < "$TMP/rockoff.txt")" ] || order_broken=$((order_broken + 1))
+rock_off_diff=$(diff "$TMP/fwd_1178_1078.txt" "$TMP/rockoff.txt" | grep -c '^<')
+if [ $order_broken = 0 ] && [ $order_n -ge 50 ] && [ $order_diff = 0 ] && [ $between_diff = 0 ] && [ $rock_off_diff -ge 1 ]; then
+  echo "their paths laid last metre first, at two of the places: of $order_n squares none stands otherwise than laid first metre first (the square metre where two sides' paths cross is laid as one, and stepped as one); nor with their walls built when half their paths are laid (a strip's column waits for the path it is planned against, and one beside a rock in the path's line for the path that would lay it: with --no-strip-rock $rock_off_diff of them stand otherwise)"
 else
-  echo "FAIL: their paths laid last metre first, at two of the places: of $order_n squares (50 at the least) $order_diff stand otherwise than laid first metre first, $between_diff with their walls built when half their paths are laid; $order_broken scans did not finish or did not say"
+  echo "FAIL: their paths laid last metre first, at two of the places: of $order_n squares (50 at the least) $order_diff stand otherwise than laid first metre first, $between_diff with their walls built when half their paths are laid, $rock_off_diff with --no-strip-rock (one at the least: what that rule is for must still be found); $order_broken scans did not finish or did not say"
+  FAIL=1
+fi
+
+# ---- 1d. three squares made alone that each kept a fault of its own on 2026-12-10, and what mended it
+# (a scan of one place: --square-scan 1 20; --square-scan-odd makes it at 45 degrees)
+alone() {  # NAME X Y ODD-OR-NONE then options
+  local n=$1 x=$2 y=$3 odd=$4; shift 4
+  [ "$odd" = none ] && odd=""
+  $BIN/colony_run --seed 1 --stake $x $y $odd --square-scan 1 20 --square-scan-list --square-path "$@" > "$TMP/alone_$n.log" 2>&1 || echo "exit $?" >> "$TMP/alone_$n.log"
+}
+alone hollow 800 980 none &
+alone hollow_off 800 980 none --no-rock-hollow &
+alone flight 980 860 --square-scan-odd &
+alone dent 780 860 --square-scan-odd &
+alone dent_back 780 860 --square-scan-odd --paths-backward &
+alone dent_between 780 860 --square-scan-odd --walls-between &
+alone dent_off 780 860 --square-scan-odd --no-slice-left &
+alone dent_off_back 780 860 --square-scan-odd --no-slice-left --paths-backward &
+wait
+a_broken=0
+for n in hollow hollow_off flight dent dent_back dent_between dent_off dent_off_back; do
+  if ! grep -q 'square scan, within .* 1 founded and made' "$TMP/alone_$n.log" || grep -q '^exit\|raised ' "$TMP/alone_$n.log"; then a_broken=$((a_broken + 1)); fi
+done
+apit() { grep 'square scan, within' "$TMP/alone_$1.log" | sed 's/.*made; \([0-9]*\) with a pit by them.*/\1/'; }
+aleft() { grep 'square scan, walls' "$TMP/alone_$1.log" | grep -v 'outside the floor' | sed 's/.*laid by them; \([0-9]*\) blocks left after building.*/\1/'; }
+ahash() { grep '^square ground at' "$TMP/alone_$1.log" | sed 's/.*: //'; }
+h_cols=$(grep 'square scan, hollows:' "$TMP/alone_hollow.log" | sed 's/.*hollows: *\([0-9]*\) of the block columns.*/\1/')
+f_bouts=$(grep 'square scan, bouts:' "$TMP/alone_flight.log" | sed 's/.*on the spot (\([0-9]*\) at the most).*/\1/')
+f_jend=$(( $(grep 'square scan, how their paths step' "$TMP/alone_flight.log" | sed "s/.*meets one that is not: *\\([0-9]*\\) of two blocks, *\\([0-9]*\\) of three, *\\([0-9]*\\) of four or more; within.*/\\1 + \\2 + \\3/") ))
+if [ $a_broken = 0 ] && [ "$(apit hollow)" = 0 ] && [ "${h_cols:-0}" -ge 1 ] && [ "$(apit hollow_off)" -ge 1 ] \
+   && [ "$(aleft flight)" = 0 ] && [ "${f_bouts:-0}" -ge 2 ] && [ "$f_jend" = 0 ] \
+   && [ -n "$(ahash dent)" ] && [ "$(ahash dent)" = "$(ahash dent_back)" ] && [ "$(ahash dent)" = "$(ahash dent_between)" ] \
+   && [ "$(ahash dent_off)" != "$(ahash dent_off_back)" ]; then
+  echo "three squares made alone: at 800 980 no pit, $h_cols block columns of a hollow in standing rock left out of its floor (with --no-rock-hollow a pit); at 980 860 at 45 degrees its walls built whole in $f_bouts bouts, nothing left, no jump at a levelled stretch's end; at 780 860 at 45 degrees the same ground laid in order, last metre first and with its walls built between (with --no-slice-left another, in order)"
+else
+  echo "FAIL: three squares made alone: $a_broken scans did not found one or did not finish; at 800 980: $(apit hollow) pits (none), ${h_cols:-?} columns of a hollow left out (one at the least), with --no-rock-hollow $(apit hollow_off) pits (one at the least); at 980 860: $(aleft flight) blocks of wall left (none) after ${f_bouts:-?} bouts (two), $f_jend jumps at a levelled stretch's end (none); at 780 860 the ground in order $(ahash dent), last metre first $(ahash dent_back), walls between $(ahash dent_between) (one and the same), and with --no-slice-left $(ahash dent_off) and $(ahash dent_off_back) (two)"
+  FAIL=1
+fi
+
+# (and the square with a hollow left out, made by the band: saved half built, at half a day and after a
+# day, each run on to the straight run's three days; no pit by it at the end of any)
+HOLLOW="--square 800 980 0 --day 20 --time 7 --log-hours 1 --who --winter-store 10 --reserve meat 60 --band 13 --gatherers 4 --foresters 3 --porters 2 --hunters 3 --cooks 1"
+$BIN/colony_run --seed 1 $HOLLOW --days 3 --box-stats --square-pits > "$TMP/hollow_straight.log" 2>&1
+h_want=$(grep '^state:' "$TMP/hollow_straight.log" | awk '{print $2}')
+h_same=0; h_pits=$(grep '^square pits: of' "$TMP/hollow_straight.log" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
+for d in 0.0625 0.5 1; do
+  $BIN/colony_run --seed 1 $HOLLOW --days $d --save "$TMP/hollow_$d.castle" > "$TMP/hollow_half_$d.log" 2>&1
+  $BIN/colony_run --seed 1 --load "$TMP/hollow_$d.castle" --log-hours 1 --who --days $(echo "3 - $d" | bc -l) --box-stats --square-pits > "$TMP/hollow_on_$d.log" 2>&1
+  h_got=$(grep '^state:' "$TMP/hollow_on_$d.log" | awk '{print $2}')
+  h_p=$(grep '^square pits: of' "$TMP/hollow_on_$d.log" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
+  if [ -n "$h_want" ] && [ "$h_got" = "$h_want" ] && [ "$h_p" = 0 ]; then h_same=$((h_same + 1)); else echo "FAIL: the square with a hollow left out, saved after $d days and run on: state ${h_got:-none}, the straight run's ${h_want:-none}; ${h_p:-?} pits"; FAIL=1; fi
+done
+if [ "$h_same" = 3 ] && [ "$h_pits" = 0 ] && grep -q '3600 block columns in its box: 3596 its ground' "$TMP/hollow_straight.log"; then
+  echo "the square with a hollow left out, made by the band (3,596 of its 3,600 block columns its ground): saved after 90 colony seconds, half a day and a day and run on to three days: the straight run's state ($h_want), no pit by it"
+elif [ "$h_same" = 3 ]; then
+  echo "FAIL: the square with a hollow left out, made by the band: ${h_pits:-?} pits at the end of its straight run, or its ground is not 3,596 of 3,600 block columns: $(grep 'block columns in its box' "$TMP/hollow_straight.log" | tail -n 1 | cut -c1-120)"
+  FAIL=1
+fi
+
+# ---- 1c. a place to stand at for stone is one that can be got home from: the square by the river, alone
+# (What this holds: the game's own answer to "where does one stand for this block" (Castle.Colony.Stone_Stand),
+# for every block of rock within reach, with the rule and without.  With the rule that function asks the very
+# question the look then asks of its answer, so "none without a way back" is true by its making; what the
+# count shows is the place found without the rule.  Nothing here holds the two calls that send somebody
+# (Go_Fetch, Go_Path_Rock), and no run has had one of them turn a place down: none came to that boulder.)
+RIVER="--seed 1 --day 20 --time 7 --band 13 --gatherers 4 --foresters 3 --porters 2 --hunters 3 --cooks 1 --square 944 900 0 --days 0.0208333 --log-hours 24 --square-pits"
+$BIN/colony_run $RIVER > "$TMP/river_on.log" 2>&1
+$BIN/colony_run $RIVER --no-stand-home > "$TMP/river_off.log" 2>&1
+r_on=$(grep '^square pits: of' "$TMP/river_on.log" | sed 's/.*places to stand at for stone, \([0-9]*\) cannot be got back from.*/\1/')
+r_off=$(grep '^square pits: of' "$TMP/river_off.log" | sed 's/.*places to stand at for stone, \([0-9]*\) cannot be got back from.*/\1/')
+r_pits=$(grep '^square pits: of' "$TMP/river_on.log" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
+r_wet=$(grep '^square pits: of' "$TMP/river_on.log" | sed -n 's/.*; \([0-9]*\) more under water off a drop.*/\1/p')
+if [ "$r_on" = 0 ] && [ "${r_off:-0}" -ge 1 ] 2>/dev/null && [ "$r_pits" = 0 ]; then
+  echo "the square by the river (944 900), half an hour after its founding: no pit by it; ${r_wet:-0} spots under water off a drop, there before anything is built; no place to stand at for stone that cannot be got back from, and with --no-stand-home $r_off (the cell of the river under the boulder)"
+else
+  echo "FAIL: the square by the river (944 900): ${r_pits:-?} pits; places to stand at for stone that cannot be got back from: ${r_on:-?} (none), with --no-stand-home ${r_off:-?} (one at the least: what that rule is for must still be found)"
   FAIL=1
 fi
 
 # ---- 2. the awkward sites
 J13="--band 13 --gatherers 4 --foresters 3 --porters 2 --hunters 3 --cooks 1"
-COMMON="--day 20 --time 7 --log-hours 1 --who --winter-store 10 --reserve meat 60"
+COMMON="--day 20 --time 7 --log-hours 1 --who --winter-store 10 --reserve meat 60 --no-paths-beside --no-pile-ring --no-cart-roads --square-11 --no-pile-flat"
 site() {  # X Y WAY
   local L="$TMP/site_$1_$2_$3.log" X=$1 Y=$2 BOXES
   if [ $3 = 0 ]; then
@@ -301,8 +495,8 @@ site() {  # X Y WAY
   living=$(grep '^colony:' "$L" | tail -n 1 | grep -o '[0-9]* living')
   starving=$(grep -c 'starving\|has died of hunger' "$L")
   grep -c '^  who: [A-Za-z]*, *-\{0,1\}0 % fed: .*(at [-0-9.]* [-0-9.]* [-0-9.]*)$' "$L" > "$TMP/empty_$1_$2_$3"      # (member-hours with an empty belly)
-  to_fell=$(grep '^square pits' "$L" | sed 's/.*north, \([0-9]*\) still to fell for it.*/\1/')
-  pits=$(grep '^square pits' "$L" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
+  to_fell=$(grep '^square pits: of' "$L" | sed 's/.*north, \([0-9]*\) still to fell for it.*/\1/')
+  pits=$(grep '^square pits: of' "$L" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
   wall_left=$(grep 'at the end: its walls:' "$L" | sed 's/.*its walls: \([0-9]*\) blocks of stone still to lay, \([0-9]*\) of earth.*/\1 \2/')
   if [ "$f" != 1 ] || [ "$piles" != 4 ] || [ "$newp" != 0 ] || [ "${burnt:-0}" -lt 10 ] || [ "$living" != "13 living" ] || [ "$starving" != 0 ] \
      || [ "${to_fell:-9}" != 0 ] || [ "${pits:-9}" != 0 ] || [ "${wall_left:-9}" != "0 0" ]; then
@@ -321,6 +515,48 @@ else
   echo "fourteen awkward sites, twelve days, a stockpile put down against each of the four sides of every one, along that side's own path ($(cat "$TMP"/steep_* | paste -sd+ | bc) of the 56 refused, their ground too steep): all founded, the fire burning, nobody died or was said to be starving ($(cat "$TMP"/empty_* | paste -sd+ | bc) member-hours with an empty belly at an hourly look), no tree left to fell on them, no pit by them; $(ls "$TMP" | grep -c '^walled_') of them walled by the band, nothing of their walls left to lay"
 fi
 
+# ---- 2a. the same sites, and the four of 2b, with the square of fifteen metres and no stockpile
+site15() {  # X Y WAY
+  local L="$TMP/site15_$1_$2_$3.log"
+  $BIN/colony_run --seed 1 --square $1 $2 $3 --day 20 --time 7 --log-hours 1 --who --winter-store 10 --reserve meat 60 $J13 --days 12 --square-pits --box-stats > "$L" 2>&1
+  local f burnt living starving to_fell pits wall_left
+  # (the founding's own line: "this colony was not founded on a square" is the pit look's, of one refused)
+  f=$(grep -c '^the colony founded on a square' "$L")
+  if [ "$f" != 1 ]; then
+    # (refused for its fall: said, and counted; anything else fails)
+    if grep -q 'the square refused: the ground rises and falls too much for it' "$L"; then
+      touch "$TMP/refused15_$1_$2_$3"
+    else
+      echo "FAIL: a square of fifteen metres at $1 $2 turned $3 was not founded, and not for its ground's fall: $(grep -i 'refused\|raised' "$L" | head -n 1 | cut -c1-160)"
+      touch "$TMP/failed15"
+    fi
+    return
+  fi
+  burnt=$(grep '^food' "$L" | tail -n 1 | grep -o 'burnt [0-9]*' | grep -o '[0-9]*')
+  living=$(grep '^colony:' "$L" | tail -n 1 | grep -o '[0-9]* living')
+  starving=$(grep -c 'starving\|has died of hunger' "$L")
+  to_fell=$(grep '^square pits: of' "$L" | sed 's/.*north, \([0-9]*\) still to fell for it.*/\1/')
+  pits=$(grep '^square pits: of' "$L" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
+  wall_left=$(grep 'at the end: its walls:' "$L" | sed 's/.*its walls: \([0-9]*\) blocks of stone still to lay, \([0-9]*\) of earth.*/\1 \2/')
+  if [ "${burnt:-0}" -lt 10 ] || [ "$living" != "13 living" ] || [ "$starving" != 0 ] \
+     || [ "${to_fell:-9}" != 0 ] || [ "${pits:-9}" != 0 ] || [ "${wall_left:-9}" != "0 0" ] \
+     || ! grep -q 'square pits: of [0-9]* spots within 1[13] m of its middle' "$L"; then
+    echo "FAIL: a square of fifteen metres at $1 $2 turned $3: ${burnt:-0} logs burnt, $living, $starving lines of someone starving, ${to_fell:-?} trees still to fell on it, ${pits:-?} pits within reach of its path's corners (the look must say 11 or 13 m), of its walls (stone, earth) ${wall_left:-?} left to lay"
+    touch "$TMP/failed15"
+  fi
+  grep 'at the end: its walls:' "$L" | grep -q -v '; 0 block columns of wall' && touch "$TMP/walled15_$1_$2_$3"
+}
+for s in "1172 1092" "1160 1090" "1186 1068" "1150 1062" "1000 912" "1010 890"; do for w in 0 1; do site15 $s $w & done; done
+for s in "1118 1058 0" "1098 1058 1" "1140 920 0" "1178 1038 0"; do site15 $s & done
+wait
+made15=$((16 - $(ls "$TMP" | grep -c '^refused15_')))
+if [ -e "$TMP/failed15" ] || [ $made15 -lt 12 ]; then
+  [ $made15 -ge 12 ] || echo "FAIL: only $made15 of the sixteen sites take a square of fifteen metres (twelve at the least: fourteen did)"
+  FAIL=1
+else
+  echo "the same sites and the four under trees with the square of fifteen metres, no stockpile, twelve days: $made15 of sixteen founded (the others refused, their ground rising and falling more than a square takes), the fire burning, nobody died or was said to be starving, no tree left to fell on them, no pit as far as their paths' corners; $(ls "$TMP" | grep -c '^walled15_') of them walled by the band, nothing of their walls left to lay"
+fi
+
 # ---- 2b. squares whose middle lies under a tree
 under() {  # X Y WAY
   local L="$TMP/under_$1_$2_$3.log" X=$1 Y=$2 BOX
@@ -332,7 +568,7 @@ under() {  # X Y WAY
   living=$(grep '^colony:' "$L" | tail -n 1 | grep -o '[0-9]* living')
   starving=$(grep -c 'starving\|has died of hunger' "$L")
   grep -c '^  who: [A-Za-z]*, *-\{0,1\}0 % fed: .*(at [-0-9.]* [-0-9.]* [-0-9.]*)$' "$L" > "$TMP/uempty_$1_$2_$3"
-  pits=$(grep '^square pits' "$L" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
+  pits=$(grep '^square pits: of' "$L" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
   air=$(grep '^feet' "$L" | tail -n 1 | sed 's/.* and \([0-9]*\) more than a step.*/\1/')
   worst=$(grep '^feet' "$L" | tail -n 1 | sed 's/.*the worst \([0-9.]*\) m.*/\1/')
   if [ "$f" != 1 ] || [ "$piles" != 1 ] || [ "$living" != "13 living" ] || [ "$starving" != 0 ] || [ "${pits:-9}" != 0 ] \
@@ -392,8 +628,8 @@ fi
 # ---- 4. a square founded round its trees, run on as trees are felled for squares
 $BIN/colony_run --seed 1 $ARGS --no-square-fell $COMMON $J13 --days 2 --save "$TMP/left.castle" > "$TMP/left.log" 2>&1
 $BIN/colony_run --seed 1 --load "$TMP/left.castle" --log-hours 1 --who --days 12 --square-pits > "$TMP/left_on.log" 2>&1
-standing=$(grep '^square pits' "$TMP/left_on.log" | sed 's/.*back from; \([0-9]*\) trees standing within.*/\1/')
-pits=$(grep '^square pits' "$TMP/left_on.log" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
+standing=$(grep '^square pits: of' "$TMP/left_on.log" | sed 's/.*back from; \([0-9]*\) trees standing within.*/\1/')
+pits=$(grep '^square pits: of' "$TMP/left_on.log" | sed 's/.*from its fire, \([0-9]*\) cannot be got back from.*/\1/')
 felled=$(grep '^colony:' "$TMP/left_on.log" | tail -n 1 | grep -o '[0-9]* of [0-9]* trees felled' | cut -d' ' -f1)
 if [ "${standing:-0}" -ge 1 ] && [ "${pits:-9}" = 0 ] && [ "${felled:-0}" -ge 5 ]; then
   echo "a square founded round its tree, saved and run on twelve days: the tree stands still ($felled felled elsewhere), no pit by it"
@@ -453,15 +689,23 @@ else
 fi
 
 # ---- 7. a stockpile put down over the standing cart
+# (the band at the stake at once, its cart where Place_Cart puts it, --no-arrival: the boxes below are
+# put down over that place, and with the arrival of 2026-11-25 the lord's cart can stand elsewhere at
+# the founding: at 832 964 it is walked in from the south-south-west to another place; and --cart-pull:
+# since the stable of 2026-11-25 the band no longer pulls the lord's cart into a stockpile, which these
+# three were written with; --pile-flat after $COMMON, whose --no-pile-flat it undoes: this part is the
+# one-level rule's own, on by default since 2026-12-11; the load says nothing, the rule being saved since
+# blob 73)
 overcart() {  # NAME X Y WAY BX BY BW
-  local T="$TMP/cart_$1" A="--square $2 $3 $4 --pile-flat --later 48 stockpile-box $5 $6 $7"; mkdir -p "$T"
-  $BIN/colony_run --seed 1 $A $COMMON $J13 --days 3 --box-stats --flat-scan > "$T/straight.log" 2>&1
-  $BIN/colony_run --seed 1 $A $COMMON $J13 --days 2.0208334 --save "$T/half.castle" > "$T/half.log" 2>&1
-  $BIN/colony_run --seed 1 --load "$T/half.castle" --pile-flat --log-hours 1 --who --days 0.9791666 > "$T/on.log" 2>&1     # (the rule is not saved)
+  local T="$TMP/cart_$1" A="--square $2 $3 $4 --no-arrival --cart-pull --later 48 stockpile-box $5 $6 $7"; mkdir -p "$T"
+  $BIN/colony_run --seed 1 $A $COMMON --pile-flat $J13 --days 3 --box-stats --flat-scan > "$T/straight.log" 2>&1
+  $BIN/colony_run --seed 1 $A $COMMON --pile-flat $J13 --days 2.0208334 --save "$T/half.castle" > "$T/half.log" 2>&1
+  $BIN/colony_run --seed 1 --load "$T/half.castle" --log-hours 1 --who --days 0.9791666 > "$T/on.log" 2>&1
   local want got left still dead
   want=$(grep '^state:' "$T/straight.log" | awk '{print $2}')
   got=$(grep '^state:' "$T/on.log" | awk '{print $2}')
-  left=$(grep '^later.*stockpile made one level' "$T/straight.log" | sed 's/.*moved, *\([0-9]*\) columns left as they lie.*/\1/')
+  # (its line as it is put down: the band's to make, Set_Pile_Labour, "to be made one level by the band")
+  left=$(grep '^later.*stockpile \(to be \)\?made one level' "$T/straight.log" | sed 's/.*, *\([0-9]*\) columns left as they lie.*/\1/')
   still=$(grep "by the rule's own reading" "$T/straight.log" | sed 's/.*at its level, *\([0-9]*\) to move still.*/\1/' | awk '{n+=$1} END {print n+0}')
   dead=$(grep -c 'has died' "$T/straight.log")
   if [ "$(grep -c '^later.*stockpile put down' "$T/straight.log")" = 1 ] && [ "${left:-0}" -ge 32 ] && [ "$still" = 0 ] \

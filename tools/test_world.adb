@@ -1,15 +1,12 @@
-with Interfaces;
+with Ada.Unchecked_Deallocation;
 with Castle.Nav;
 with Castle.Colony;
 
 package body Test_World is
 
-   type Grid_Access is access Grid;
    G : constant Grid_Access := new Grid'[others => [others => [others => Air]]];
    --  (each block's state, as the world keeps it: a dressed roof's, a piece's; 0 for whatever is set or
    --  filled by material alone)
-   type State_Grid is array (Grid'Range (1), Grid'Range (2), Grid'Range (3)) of Interfaces.Unsigned_8;
-   type State_Access is access State_Grid;
    SG : constant State_Access := new State_Grid'[others => [others => [others => 0]]];
 
    Stacks : constant := W_B / 32;
@@ -110,14 +107,28 @@ package body Test_World is
    function Walk_Blocks is new Castle.Rays.Walk (Stops_Ray);
    function Cast (From, Dir : Vec3; Max_M : Float) return Castle.Rays.Hit is (Walk_Blocks (From, Dir, Max_M));
 
-   procedure Take (S : out Snapshot) is
+   overriding procedure Finalize (S : in out Snapshot) is
+      procedure Free is new Ada.Unchecked_Deallocation (Grid, Grid_Access);
+      procedure Free is new Ada.Unchecked_Deallocation (State_Grid, State_Access);
    begin
-      S := new Grid'(G.all);
+      Free (S.Materials);
+      Free (S.States);
+   end Finalize;
+
+   procedure Take (S : in out Snapshot) is
+   begin
+      if S.Materials = null then
+         S.Materials := new Grid;
+         S.States := new State_Grid;
+      end if;
+      S.Materials.all := G.all;
+      S.States.all := SG.all;
    end Take;
 
    procedure Give_Back (S : Snapshot) is
    begin
-      G.all := S.all;
+      G.all := S.Materials.all;
+      SG.all := S.States.all;
       Changed_World;
    end Give_Back;
 

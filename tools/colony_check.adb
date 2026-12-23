@@ -34,8 +34,17 @@ with Ada.Real_Time;    use Ada.Real_Time;
 with Ada.Numerics.Elementary_Functions; use Ada.Numerics.Elementary_Functions;
 with Castle.Blocks;    use Castle.Blocks;
 with Castle.Math;      use Castle.Math;
+with Castle.Meat_Ages;
+with Castle.Cart_Turns;
 with Castle.Colony;    use Castle.Colony;
 with Castle.Actions;
+with Castle.Arable;
+with Castle.Design;
+with Castle.Goods;
+with Castle.Equipment;
+with Castle.Workrooms;
+with Castle.Job_Ladder;
+with Castle.Recipes;
 with Castle.Views;
 with Castle.Scenario;
 with Castle.Text;      use Castle.Text;
@@ -46,6 +55,7 @@ with Castle.Buildings;
 with Castle.Hash;
 with Castle.Animals;
 with Castle.Deer;
+with Castle.Doors;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
@@ -63,6 +73,61 @@ procedure Colony_Check is
       end if;
    end Check;
 
+   --  The trough's view against its blocks (John, 2026-11-27: "We need to fix the bowl that they eat
+   --  from, make it a bit larger and shaped better": the game draws boards round the crate of plank from
+   --  Manger's Top, Out_Turn, Long and Deep alone, Castle.Props.Trough).  Going along its length from the
+   --  middle of its top, every block column inside its ends is plank, two blocks deep, and the columns
+   --  past each end are not; going out from its wall, the columns past its depth are air; the other way
+   --  stands a wall higher than the trough. A plank wall shares the
+   --  trough's material, so test headroom and height on both sides.
+   --  Proved by cutting, 2026-11-27: with Out_Turn made the path's way in both layouts (the old Turn) the
+   --  shelter's lines fail and the stalls' pass; with it made the way across the path in both, the
+   --  stalls' fail and the shelter's pass; turned half about, or with Long 1.5 or Deep 0.75, all four fail.
+   function Trough_View_Off (M : Manger_View := Manger) return String is
+      Ox : constant Float := Cos (M.Out_Turn);
+      Oy : constant Float := Sin (M.Out_Turn);
+      Bz : constant Integer := Integer (Float'Rounding (M.Top.Z * 4.0)) - 1;     --  (its upper blocks' row)
+      Nl : constant Integer := Integer (Float'Rounding (M.Long * 4.0));
+      Nd : constant Integer := Integer (Float'Rounding (M.Deep * 4.0));
+      --  (the column I along it from its end and J out from its wall, 1 .. Nl by 1 .. Nd, at row Z)
+      function At_Col (I, J, Z : Integer) return Material is
+         A : constant Float := (Float (I) - 0.5) * 0.25 - M.Long / 2.0;
+         O : constant Float := (Float (J) - 0.5) * 0.25 - M.Deep / 2.0;
+      begin
+         return Material_At (Integer (Float'Floor ((M.Top.X + Oy * A + Ox * O) * 4.0)),
+                             Integer (Float'Floor ((M.Top.Y - Ox * A + Oy * O) * 4.0)), Z);
+      end At_Col;
+   begin
+      if not M.Here or else Nl < 1 or else Nd < 1 then
+         return "no trough, or none with a length and a depth";
+      end if;
+      for I in 0 .. Nl + 1 loop
+         for J in 0 .. Nd + 1 loop
+            if I in 1 .. Nl and then J in 1 .. Nd then
+               if At_Col (I, J, Bz) /= Plank or else At_Col (I, J, Bz - 1) /= Plank then
+                  return "column" & I'Image & J'Image & " of its length and depth is not two blocks of plank";
+               end if;
+               if At_Col (I, J, Bz + 1) /= Air then
+                  return "no room above the feed, at" & I'Image & J'Image;
+               end if;
+            elsif J in 1 .. Nd then
+               if At_Col (I, J, Bz) = Plank or else At_Col (I, J, Bz - 1) = Plank then
+                  return "plank past its end, at" & I'Image & J'Image;
+               end if;
+            elsif I in 1 .. Nl and then J = Nd + 1 then
+               if At_Col (I, J, Bz) /= Air or else At_Col (I, J, Bz - 1) /= Air then
+                  return "no air past its depth, at" & I'Image;
+               end if;
+            elsif I in 1 .. Nl and then J = 0 then
+               if (for some Z in Bz - 1 .. Bz + 1 => At_Col (I, J, Z) not in Log | Plank | Daub) then
+                  return "no wall behind it, at" & I'Image;
+               end if;
+            end if;
+         end loop;
+      end loop;
+      return "";
+   end Trough_View_Off;
+
    --  Every section starts at the pace the band worked and walked at until
    --  2026-11-12 (the sections are tuned at it: how long a trip takes, what
    --  is done by when), unless the pace is what it checks.
@@ -78,6 +143,9 @@ procedure Colony_Check is
    procedure Reset is
    begin
       Castle.Colony.Reset;
+      Set_Task_Tools (False);  --  historical fixtures issue the whole trade's kit
+      Set_Tool_Wear (0);       --  historical fixtures predate use counts
+      Set_Tool_Making (False);
       Set_Pace (1.0);
       Set_Cook_Hold (False);
       Set_Curing (False);
@@ -100,12 +168,31 @@ procedure Colony_Check is
       Set_Wood_Reach (False);          --  (and a forester's trees no further than the work radius, as before 2026-11-19)
       Set_House_Turn (False);          --  (and no house turned to a path at 45 degrees)
       Castle.Actions.Path_Snap := False;   --  (and a path ordered along the line as it is given)
+      Castle.Actions.Path_Cut := False;    --  (and whole, over ground it cannot be laid on too, as before 2026-11-27)
       Castle.Actions.Dev_Jobs := False; --  (and a person's menu the opening jobs alone, as the player is to have it)
+      Castle.Actions.Document_Names := False;   --  (and a job's name as it read before 2026-12-08: "Forester")
+      Castle.Actions.Document_Skills := False;  --  (and a skill as it read: "Forestry: 36 %")
+      Castle.Actions.Document_Things := False;  --  (and a thing's name as it read before 2026-12-09: "Stone")
       Set_One_Stockpile (False);       --  (and the player's stockpile zoned corner to corner, as often as asked)
       Set_Stores_Move (True);          --  (and every stockpile closed when the storehouse stands, as before 2026-11-19)
       Set_Box_Place (False);           --  (and no stockpile put down whole with its path, as before 2026-11-20)
       Set_Yard_Box (False);            --  (nor the stockyard: zoned corner to corner, as before 2026-11-21)
       Set_Store_Size (40, 20, 18);     --  (and its storehouse 10 m by 5 m, 4.5 m of staging before it, as before)
+      Set_Staging (False);             --  (and no places on that staging: the band brings things into its yard)
+      Set_Stockhands (False);          --  (and no stockhands: its porters are its stockman and porters)
+      Set_Rely (False);                --  (and the cook taking from the stockyard itself, as before 2026-12-07)
+      Set_Rely_Build (False);          --  (and a builder, and whoever has a bed to make, as before 2026-12-08)
+      Set_Rely_Beds (False);
+      Set_Rely_Stable (False);
+      Set_Rely_Fit (False);            --  (and the carpenter, a builder at its roof and the hungry, as before 2026-12-08)
+      Set_Rely_Ladder (False);
+      Set_Rely_Food (False);
+      Set_Yard_Replace (False);        --  (and the stockyard placed once, as before 2026-12-08)
+      Set_Stable_Replace (False);      --  (and the stable)
+      Set_Haul_Carts (False);          --  (nor a stockhand's cart: by hand alone)
+      Set_Cart_Sixteen (False);        --  (and a cart taking eight loads, as before 2026-12-09)
+      Set_Paths_Beside (False);        --  (and a zone taking the path it is put down along, whosever it is)
+      Set_Cart_Roads (False);          --  (and a cart's own way chosen by its length alone)
       Set_Cart_Search (False);         --  (and the lord's cart brought to the one place before it, or not at all)
       Set_Store_Stacks (False);        --  (and a place in the storehouse its own, one barrel to a place)
       Castle.Actions.Square_Stake := False;   --  (and the homestake the player raises a post, the camp zoned apart)
@@ -115,17 +202,33 @@ procedure Colony_Check is
       Set_Path_Through (False);        --  (and a path ordered through housing refused, as before 2026-11-20)
       Set_Square_Walls (False);        --  (and a square's banks left earth, its path brought level column by column)
       Set_Square_Wide (False);         --  (and a square founded ten metres, twelve with its path, as before 2026-11-21)
+      Set_Square_Fifteen (False);      --  (and, where a section founds the wider one, eleven metres, as before 2026-12-09)
+      Set_Corner_Store (False);        --  (and with no places in its corners)
+      Set_Floor_Load (False);          --  (and whoever carries earth to a hollow leaving off on the way, as before 2026-12-09)
       Set_Square_Outside (False);      --  (and its walls on its own outermost quarter metre, its path a fixed ring)
       Set_Yard_Stair_Corner (False);   --  (and a stockyard's stair at the middle of its storehouse's front, as before)
       Set_Yard_Floor_Low (False);      --  (and its floor chosen from the land under it, as before 2026-11-22)
       Set_Path_Steps (False);          --  (and the square's path left as it lies where a levelled stretch ends)
       Set_Corner_Whole (False);        --  (and the square metre where two sides' paths cross laid as it was)
       Set_Strip_Wait (False);          --  (and a column of two sides' strips walled by whichever path is laid first)
+      Set_Pile_Ring (False);           --  (and a stockpile put down with the path along its front alone, as before 2026-12-10)
+      Set_Pile_Purpose (False);              --  and no stockpile designated for a purpose, unless that is what is checked
+      Set_Yard_Fire (False);                 --  nor a lumber yard given a campfire, unless that is
+      Set_Local_First (False);               --  and a cart's load off a camp all to the staging, as before 2026-12-10
+      Set_Drop_Floor (False);                --  and a hovel's drop at the highest floor there, as before 2026-12-11
+      Set_Strip_Rock (False);          --  (and one beside a rock in its path's line capped before its own path is laid, as before 2026-12-10)
+      Set_Stand_Home (False);          --  (and a place to stand at for stone taken whether or not it can be got home from)
+      Set_Rock_Hollow (False);         --  (and a hollow of a square's floor shut in by standing rock dug with the rest)
+      Set_Slice_Left (False);          --  (and a column of a slice of the square's path left as the land lies raised in a hollow)
       Set_Corner_Steps (False);        --  (and no step of stone in it)
       Set_Reach_Out (False);           --  (and a builder standing on the ground it makes ready, as before 2026-11-23)
       Set_Zigzag (False);              --  (and a storehouse's ground worked every row from the same end)
       Set_Paths_Meet (False);          --  (and a path left as it was laid where it meets trodden ground)
       Set_Door_Meet (False);           --  (and a door's way as it was planned when its hovel was placed)
+      Set_Door_Treads (False);
+      Set_Landing_Walls (False);      --  (a later landing leaves the opposite bank as built)
+      Set_Path_Clear (False);          --  (and a path laid round what stands on it, as before 2026-11-27)
+      Set_Stable_Turn (False);         --  (and a stable refused beside a path at 45 degrees, as before 2026-11-27)
       Set_Build_Help (False);          --  (and one builder a house)
       Set_Kill_Home (False);           --  (and a deer put down when its carrier is given another job)
       Set_Place_Level (False);         --  (and a stockpile's place as its ground lies)
@@ -133,6 +236,28 @@ procedure Colony_Check is
       Set_Step_At_Edge (False);        --  (and a walker's height changed at the next point of its way)
       Set_Pile_Flat (False);           --  (and a stockpile's ground as it lies, each place made level by itself)
       Set_Steep_Refuse (False);        --  (and a stockpile put down however steep its ground)
+      Set_Pile_Fall (False);           --  (and one to be made one level however far its ground falls)
+      Set_Pile_Walls (False);          --  (and one made one level left with its banks bare, as before 2026-12-11)
+      Set_Pile_Labour (False);         --  (and made so in the instant it is put down, by nobody, as it was first built)
+      Set_Pile_Rim (False);            --  (and put down against its paths, its walls under their footpath, as before 2026-12-12)
+      Set_Wall_Steps (False);          --  (and its walls sheer in a strip of one ring, as on the morning of 2026-12-12)
+      Set_Feet_Down (False);           --  (one who stops over a hole in its cell left there, as before 2026-12-12)
+      Set_Stable_Roots (False);        --  (the land under a tree rooted beside a stable read two blocks low, as before 2026-12-12)
+      Set_Stable_Rim (False);          --  (a stable put down against its path and walled on its own edge, as before 2026-12-13)
+      Set_Front_Search (False);        --  (a box drawn to the nearest front whether or not it can be put down there, as before then)
+      Set_Join_Level (False);          --  (two paths side by side each brought to its own line, as before then)
+      Set_Deep_Strips (False);         --  (a strip three rings wide at the most, as before that night)
+      Set_Site_Steps (False);          --  (a hovel's site walled on its own rim however high, as before 2026-12-14)
+      Set_Site_Inward (False);         --  (and its wall at a path on its rim alone, as before the second piece of that day)
+      Set_Site_Setback (False);        --  (the first usable lot even when the path's bank needs a second lift)
+      Set_Site_Crown (False);          --  (the second lift reaches the full height of the bank)
+      Set_Logs_Reach (False);          --  (a felled tree's logs at the highest floor beyond its trunk whatever it is, as before then)
+      Set_Yard_Rim (False);            --  (a stockyard put down against its path and walled on its own rim, as before that evening)
+      Set_Stair_Landing (False);       --  (the path before a stair left as it lies, as before the afternoon of 2026-12-12)
+      Set_Shafts_Ground (False);       --  (a horse backed into the shafts on the cart's own level, as before that afternoon)
+      Set_Arrival (False);             --  (and the band at the stake the moment it is raised, as before 2026-11-25)
+      Set_Zone_Level (True);           --  (a zone's ground made at its path's height: on, as the game has it; the
+                                       --  colony's own Reset leaves it as it is, and a blob loaded may have had it off)
    end Reset;
 
    --  Every ladder made is stored, in somebody's arms, standing at a house, or
@@ -209,6 +334,7 @@ procedure Colony_Check is
       In_Cell (Broadleaf, 232, 200, 1, 16),
       In_Cell (Broadleaf, 208, 248, 1, 16)];
    Use_Far : Boolean := False;
+   Apple_Only : Boolean := False;
    Far_N   : Positive := The_Far'Last;      --  (how many of them there are)
 
    --  A bough of every tree at one place, as a tree's shape may say it has
@@ -227,8 +353,28 @@ procedure Colony_Check is
      [(100 / Tree_Cell_B, 100 / Tree_Cell_B, (True, Conifer, 100, 100, Ground_Row + Knoll_B, 2, 24))];
    Use_Knoll, Knoll_Thick : Boolean := False;
 
+   --  For the stable's ground: one broadleaf wherever the section puts it (on its fence's line, its foot a
+   --  row over the meadow; on an islet in its pen).
+   The_Stable_Tree : Tree_List (1 .. 1) := [In_Cell (Broadleaf, 100, 100, 1, 16)];
+   Use_Stable_Tree : Boolean := False;
+
+   --  A wood beside the stockpile by the stake: twelve broadleaves four metres apart, seven to twenty-one metres
+   --  from its ground (a stockpile designated a lumber yard, 2026-12-10: Castle.Colony.Yard_Wood_Trees of them
+   --  within Yard_Wood_M are a forest).
+   The_Grove : constant Tree_List :=
+     [In_Cell (Broadleaf, 120, 88, 1, 16), In_Cell (Broadleaf, 136, 88, 1, 16), In_Cell (Broadleaf, 152, 88, 1, 16),
+      In_Cell (Broadleaf, 168, 88, 1, 16), In_Cell (Broadleaf, 120, 104, 1, 16), In_Cell (Broadleaf, 136, 104, 1, 16),
+      In_Cell (Broadleaf, 152, 104, 1, 16), In_Cell (Broadleaf, 168, 104, 1, 16), In_Cell (Broadleaf, 120, 120, 1, 16),
+      In_Cell (Broadleaf, 136, 120, 1, 16), In_Cell (Broadleaf, 152, 120, 1, 16), In_Cell (Broadleaf, 168, 120, 1, 16)];
+   Use_Grove : Boolean := False;
+   Grove_And_Oak : Boolean := False;  --  also one by the stake, outside the distant yard's forest
+
    function Active return Tree_List is
-     (if Use_Knoll then (if Knoll_Thick then The_Thick_Knoll else The_Knoll)
+     (if Grove_And_Oak then The_Grove & In_Cell (Broadleaf, 64, 80, 1, 16)
+      elsif Use_Grove then The_Grove
+      elsif Use_Stable_Tree then The_Stable_Tree
+      elsif Use_Knoll then (if Knoll_Thick then The_Thick_Knoll else The_Knoll)
+      elsif Apple_Only then The_Trees (3 .. 3)
       elsif Use_Far then The_Far (1 .. Far_N) elsif Use_Pair then The_Pair else The_Trees);
 
    function Find (I, J : Integer) return Tree_Info is
@@ -518,6 +664,88 @@ procedure Colony_Check is
       end loop;
    end Count_Pits;
 
+   --  These byte counts reconstruct saves written before version 110.
+   --  They end at Ladder, even when today's carts carry more kinds.
+   Old_Kinds : constant := Item_Kind'Pos (Ladder) + 1;
+
+   --  What blob 59 added at the blob's end, as the colony stands: a byte, the switch; a byte and two for
+   --  each kind of thing for each cart; four bytes for each train under way.
+   function Tail_59 return Natural is
+      Under_Way : Natural := 0;
+   begin
+      for I in 1 .. Members loop
+         if Leading_Horse (I) > 0 then
+            Under_Way := Under_Way + 1;
+         end if;
+      end loop;
+      return 1 + Cart_Count * (1 + 2 * Old_Kinds) + 4 * Under_Way;
+   end Tail_59;
+
+   --  What blob 60 added after 59's: a byte each, the switches of a stockhand's cart clear of the pen, of a
+   --  cart's own way, of eight ways for a cart's shafts and of the stockhands' rounds with the horses.
+   function Tail_60 return Natural is (4);
+   --  What blob 61 added after 60's: a byte, the switch of a cart's bed and its horse clear.
+   function Tail_61 return Natural is (1);
+   --  What blob 62 added after 61's: a byte each, the switches of the turn about at the end of the path and of
+   --  taking goods out, and two a train under way (the hovel it delivers to).
+   function Tail_62 return Natural is
+      Under_Way : Natural := 0;
+   begin
+      for I in 1 .. Members loop
+         if Leading_Horse (I) > 0 then
+            Under_Way := Under_Way + 1;
+         end if;
+      end loop;
+      return 2 + 2 * Under_Way;
+   end Tail_62;
+   --  What blob 63 added after 62's: a byte, the switch of the turn about by hand, and one a train under way (the
+   --  side of its cart it turns it about on).
+   function Tail_63 return Natural is
+      Under_Way : Natural := 0;
+   begin
+      for I in 1 .. Members loop
+         if Leading_Horse (I) > 0 then
+            Under_Way := Under_Way + 1;
+         end if;
+      end loop;
+      return 1 + Under_Way;
+   end Tail_63;
+   --  What blob 64 added after 63's: a byte, the switch of being slower to get hungry.
+   function Tail_64 return Natural is (1);
+   --  What blob 65 added after 64's: a byte, the switch of stew more filling.
+   function Tail_65 return Natural is (1);
+   --  What blob 66 added after 65's and blob 69 took out again: a byte, the switch of the builders there helping
+   --  unload (and one a builder unloading a cart: none in these worlds).  Nothing of it is in a blob of 69: the
+   --  blobs of 66 to 68 made below from this one have the byte put in where it was (With_66).
+   function Tail_66 return Natural is (0);
+   --  What blob 67 added after 66's: a byte, the switch of the carpenter left out of the builders.
+   function Tail_67 return Natural is (1);
+   --  What blob 68 added after 67's: a byte, the switch of eating ahead of hunger.
+   function Tail_68 return Natural is (1);
+   --  What blob 70 added after 68's (69 added nothing: it took 66's out): two bytes, the switches of paths side by
+   --  side and of a cart keeping to a road.
+   function Tail_70 return Natural is (2);
+   --  What blob 71 added after 70's: a byte, the switch of a stockpile designated for a purpose, and a byte a zone
+   --  (what it is designated for).
+   function Tail_71 return Natural is (1 + Zone_Count);
+   --  What blob 72 added after 71's: a byte, the switch of a lumber yard's campfire, a byte a zone (whether it
+   --  has one), and twenty-seven a campfire (its place, what its building has, whether it stands, how it burns,
+   --  the logs it has taken).
+   function Tail_72 return Natural is
+      N : Natural := 1 + Zone_Count;
+   begin
+      for Z in 1 .. Zone_Count loop
+         if Yard_Fire (Z).Set then
+            N := N + 27;
+         end if;
+      end loop;
+      return N;
+   end Tail_72;
+   --  What blob 73 added after 72's: two bytes, the switches of a stockpile made one level and of its banks walled.
+   function Tail_73 return Natural is (2);
+   --  What blob 74 added after 73's: a byte, the switch of a stockpile's ground made level by the band.
+   function Tail_74 return Natural is (1);
+
    procedure Set_Up (With_Stockpile : Boolean := True; With_Trees : Boolean := False;
                      With_Porter_Ground : Boolean := False; With_Needs : Boolean := False;
                      With_Field : Boolean := False; With_Bushes : Boolean := True;
@@ -525,7 +753,9 @@ procedure Colony_Check is
                      With_Skills : Boolean := False; With_Demand : Boolean := False;
                      With_Labour : Boolean := False; With_Flight : Boolean := False;
                      With_Beds : Boolean := False; With_Curing : Boolean := False;
-                     Bush_X, Bush_Y : Float := -1.0) is      --  (one more bush, there, before the stake)
+                     With_New_Hunger : Boolean := False;
+                     Bush_X, Bush_Y : Float := -1.0;      --  (one more bush, there, before the stake)
+                     With_Families : Boolean := False) is
       Laid, Cells : Natural;
    begin
       Reset;
@@ -534,6 +764,14 @@ procedure Colony_Check is
       Castle.Herds.Set_Scatter (not With_Flight);   --  the herds as they were, unless their flight together is
       Set_Labour (With_Labour);   --  the camp as it was (it stands at once, its fire feeds itself), unless its labour is
       Set_Needs (With_Needs);   --  the work alone, unless the needs are what is checked
+      Set_Slower_Hunger (With_New_Hunger);   --  and the band as hungry as it was, unless its slower hunger is,
+      Set_Fuller_Stew (With_New_Hunger);     --  and its stew as filling, unless its fuller stew is,
+      Set_Eat_Ahead (With_New_Hunger);       --  and eating only once hungry, unless its eating ahead is
+      Set_Path_Pull (False);                 --  and its ways chosen by their time alone (a laid path's pull: tools/path_pull.sh)
+      Set_Build_Drawn (False);               --  and a building at 45 degrees built by its blocks as they stand (tools/build_drawn.sh)
+      Set_Stable_Walls (False);              --  a stable's banks left bare earth (tools/zone_edges.sh)
+      Set_Path_Verge (False);                --  and the ground between a path and a zone beside it left as it lies (tools/path_verge.sh)
+      Set_Bed_Free (False);                  --  and whoever a cart's bed shuts in left there
       Set_Skills (With_Skills); --  and at the one pace, unless the skills are
       Set_Demand_Chain (With_Demand);   --  and whether or not it is asked for, unless the demand chain is
       Meadow;
@@ -572,7 +810,10 @@ procedure Colony_Check is
          Porter_Ground;
       end if;
       Hours := 16.0 * 24.0;
-      Place_Stake (Stake_P, 6, 42);
+      if With_Families then
+         Set_Task_Tools (True);
+      end if;
+      Place_Stake (Stake_P, 6, 42, With_Households => With_Families);
       Lay_Path ((20.5, 17.5, Ground_M), (40.0, 17.5, Ground_M), Laid);
       if With_Stockpile then
          Zone_Stockpile (21.0, 15.0, 25.0, 17.0, Cells);
@@ -684,9 +925,3298 @@ procedure Colony_Check is
    Raw_Confidence : Float := 0.0;   --  the band's at the end of two days on raw berries
    Ok_All : Boolean := True;
 
-begin
-   Attach;
+   --  A zone's ground made at its path's height (John, 2026-11-27: "we need to fix the zone height, instead
+   --  of filling in a couple of blocks it brings the entire zone down a block level", and "the zone height
+   --  applies to the hovels, stable, and stockyard for now, so it doesn't get built under the path when
+   --  raising it is the preferred method, zones on a downward slope get a different treatment").  The
+   --  hovel's and the stable's lines; the stockyard's are with its floor's, below.
+   --  What fails with what cut (each cut made in a copy and the whole check run, 2026-11-27): the lines say
+   --  so themselves.  With the land's row given for the row to be laid, the raise cut from Try_Lot, the
+   --  stable's level left unfixed in Place_Box and the stockyard's clause cut from Floor_By_Path, eight lines
+   --  fail (the path's, the raised lot's, its save's, its pits', the stable's three, the stockyard's below);
+   --  with the two tests of the fill cut (every floor under its path raised), the falling lot's and the
+   --  stable's under its path all over, and eight lines of the older hillsides besides (stairs where none
+   --  were, 44 and 46 steps left bare).  **The older hillsides run with the rule on, and found a fault of
+   --  it**: a hovel drawn turned, raised to the row where its way as drawn comes to its path, had its
+   --  door's way straight out made to that row too, two blocks over the path there, bare (2 of 1122 and 2 of
+   --  2776 steps): its straight way goes by the path's row straight out (Read_Level, Try_Lot).
+   procedure Level_Checks is
+      Top : constant Integer := Ground_Row - 1;                   --  the meadow's top row
+      --  the top of the ground at a block column
+      function Top_At (Bx, By : Integer) return Integer is
+      begin
+         for Z in reverse 1 .. Top + 12 loop
+            if Class_Of (Get (Bx, By, Z)) = Solid then
+               return Z;
+            end if;
+         end loop;
+         return 0;
+      end Top_At;
+      --  the land east of X lowered (Rows < 0) or raised that many rows, over the housing's whole width and
+      --  out past it (so that nothing of it is a hollow closed all round)
+      procedure Shift (X : Float; Rows : Integer) is
+      begin
+         for Bx in B (X) .. B (60.0) - 1 loop
+            for By in B (19.0) .. B (46.0) - 1 loop
+               declare
+                  T : constant Integer := Top_At (Bx, By);
+               begin
+                  for Z in T + Rows + 1 .. T loop
+                     Set (Bx, By, Z, Air);
+                  end loop;
+                  for Z in T .. T + Rows - 1 loop
+                     Set (Bx, By, Z, Dirt);
+                  end loop;
+                  Set (Bx, By, T + Rows, Grass);
+               end;
+            end loop;
+         end loop;
+         Changed_World;
+      end Shift;
+   begin
+      Put_Line ("a zone's ground made at its path's height:");
+      --  the row a path will be laid at, asked before it is laid, is the row it is then laid at: over a hump
+      --  half a metre long and a dent (both gone from the path's line), and up a step (which it keeps)
+      declare
+         Laid : Natural;
+         X0 : constant Integer := B (44.0) - 6;
+         Y0 : constant Integer := B (20.0) - 2;
+         To_Be : array (0 .. 11, 0 .. 159) of Integer := [others => [others => -1]];
+         N, Unlaid, Same, Not_Land : Natural := 0;
+      begin
+         Set_Up (With_Stockpile => False, With_Bushes => False);
+         Set_Labour (True);                     --  (a path ordered is planned, and laid afterwards)
+         Set_Path_Level (True);
+         Fill (42.0, 30.0, 46.0, 30.5, Top, Top, Dirt);
+         Fill (42.0, 30.0, 46.0, 30.5, Top + 1, Top + 1, Grass);
+         Fill (42.0, 36.0, 46.0, 36.5, Top, Top, Air);
+         Fill (42.0, 44.0, 46.0, 60.0, Top, Top, Dirt);
+         Fill (42.0, 44.0, 46.0, 60.0, Top + 1, Top + 1, Grass);
+         Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+         for I in To_Be'Range (1) loop
+            for J in To_Be'Range (2) loop
+               To_Be (I, J) := Path_Row_At (X0 + I, Y0 + J);
+               if To_Be (I, J) >= 0 then
+                  N := N + 1;
+                  if Get (X0 + I, Y0 + J, Top_At (X0 + I, Y0 + J)) /= Footpath then
+                     Unlaid := Unlaid + 1;
+                  end if;
+                  if To_Be (I, J) /= Top_At (X0 + I, Y0 + J) then
+                     Not_Land := Not_Land + 1;
+                  end if;
+               end if;
+            end loop;
+         end loop;
+         Build_Paths_Now;
+         for I in To_Be'Range (1) loop
+            for J in To_Be'Range (2) loop
+               if To_Be (I, J) >= 0 and then To_Be (I, J) = Top_At (X0 + I, Y0 + J)
+                 and then Get (X0 + I, Y0 + J, Top_At (X0 + I, Y0 + J)) = Footpath
+               then
+                  Same := Same + 1;
+               end if;
+            end loop;
+         end loop;
+         Check (N > 500 and then Unlaid = N and then Same = N and then Not_Land >= 8,
+                "the row a path will be laid at, asked before any of it is laid, is the row it is laid at: "
+                & Img (Same) & " of " & Img (N) & " block columns of a path over a hump, a dent and a step ("
+                & Img (Unlaid) & " of them still to lay when asked; at " & Img (Not_Land)
+                & " the row is not the land's: this fails with the land's row given in its place)");
+      end;
+      --  a hovel's lot of level ground, a seventh of it a row lower along its back and out past it (no hollow):
+      --  with the rule its floor is at its path's row and the low ground is filled; without it the whole lot
+      --  is dug down a row, under its path
+      declare
+         type Bytes_Access is access Bytes;
+         Laid, Lots, Placed : Natural;
+         Lot  : Lot_Corners;
+         Back : Float;
+         L    : array (Boolean) of Level_View;
+         Mid_Dug, Low_Filled : array (Boolean) of Boolean := [others => False];
+         Ready : array (Boolean) of Natural := [others => 0];
+         No_Way, Site_S : Natural := 0;
+         Spots, Pits : Natural := 0;
+         Stones : Natural := 0;
+         Data : Bytes_Access;
+         Snap : Snapshot;
+         Saved_H : Long_Float := 0.0;
+         At_S, Ran : Natural := 0;
+         Loaded, Run_On : Boolean := False;
+         Mx, My, Lx : Integer := 0;
+         procedure Place (On : Boolean) is
+         begin
+            Set_Up (With_Bushes => False);
+            Set_Zone_Level (On);
+            Shift (Back - 0.5, -1);
+            Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+            Zone_Housing (44.6, 22.0, 55.0, 43.0, Lots);
+            Set_Job (3, Forester);
+            Supply (Straw, 60, Placed);
+            Supply (Wood, 10, Placed);
+            Run (3);
+         end Place;
+      begin
+         --  where the first hovel stands on the meadow as it is
+         Set_Up (With_Bushes => False);
+         Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+         Zone_Housing (44.6, 22.0, 55.0, 43.0, Lots);
+         Set_Job (3, Forester);
+         Run (3);
+         Lot := House_At (1).Corner;
+         Back := Float'Max (Lot (1).X, Lot (3).X);
+         Mx := B ((Lot (1).X + Lot (3).X) / 2.0);
+         My := B ((Lot (1).Y + Lot (3).Y) / 2.0);
+         Lx := B (Back) + 1;
+         for On in Boolean loop
+            Place (On);
+            L (On) := House_Level (1);
+            for S in 1 .. 3_000 loop
+               Run (1);
+               if On then
+                  Ran := S;
+                  for I in 1 .. Members loop
+                     if Person (I).Site = 1 then
+                        Site_S := Site_S + 1;
+                        if not Castle.Nav."=" (Castle.Nav.Plan (Where (I), Stake).Result, Castle.Nav.Found) then
+                           No_Way := No_Way + 1;
+                        end if;
+                     end if;
+                  end loop;
+                  --  (saved with its ground half made: the first second some of its low ground is filled)
+                  if Data = null and then House_Count >= 1 and then House_At (1).Phase = Ground
+                    and then Get (Lx, My, Top) /= Air
+                  then
+                     Data := new Bytes'(Save);
+                     Saved_H := Hours;
+                     Take (Snap);
+                     At_S := S;
+                  end if;
+               end if;
+               if House_Count >= 1 and then House_At (1).Phase /= Ground then
+                  Ready (On) := S;
+                  exit;
+               end if;
+            end loop;
+            Mid_Dug (On) := Get (Mx, My, Top) = Air;
+            Low_Filled (On) := Get (Lx, My, Top) /= Air;
+            if On and then Data /= null then
+               declare
+                  Straight : constant Bytes := Save;
+                  Ok : Boolean;
+               begin
+                  Give_Back (Snap);
+                  Hours := Saved_H;
+                  Load (Data.all, Ok);
+                  Loaded := Ok and then Save = Data.all and then Zone_Level
+                    and then Natural (Data (Data'First)) = 76;
+                  Run (Ran - At_S);
+                  Run_On := Save = Straight;
+               end;
+               Build_Homes_Now;
+               Run (2);
+               Count_Pits (1, Spots, Pits);
+               Stones := House_At (1).Got (Stone);
+            end if;
+         end loop;
+         Check (L (True).Known and then L (True).Was = Top - 1 and then L (True).Row = Top and then L (True).Floor = Top
+                and then L (True).Why = Raised and then L (True).At_Floor.Cut = 0
+                and then 8 * L (True).At_Floor.Fill_C >= L (True).At_Floor.Columns
+                and then Ready (True) > 0 and then not Mid_Dug (True) and then Low_Filled (True),
+                "a lot of level ground with " & Img (L (True).At_Floor.Fill_C) & " of its " & Img (L (True).At_Floor.Columns)
+                & " block columns a row lower along its back: its floor is made at its path's row (" & Img (L (True).Floor)
+                & "), the low ground filled and nothing dug (ready in " & Img (Ready (True)) & " s; this fails with the"
+                & " rule's raise cut from Try_Lot)");
+         Check (L (False).Known and then L (False).Floor = Top - 1 and then L (False).Why = Raised and then L (False).To = Top
+                and then L (False).At_Floor.Fill = 0 and then 2 * L (False).At_Floor.Cut_C > L (False).At_Floor.Columns
+                and then Ready (False) > 0 and then Mid_Dug (False),
+                "with the rule off (Set_Zone_Level) the same lot is dug down a row, " & Img (L (False).At_Floor.Cut_C)
+                & " of its columns, to a floor a row under its path (" & Img (L (False).Floor) & "): the game as it was");
+         Check (Site_S > 60 and then No_Way = 0,
+                "while the raised lot's ground was made its builders had a way to the stake every second ("
+                & Img (No_Way) & " without, of " & Img (Site_S) & " builder-seconds: a watch over the raised lot, no cut"
+                & " of the rule fails it)");
+         Check (Data /= null and then Loaded and then Run_On,
+                "saved with its low ground half filled (" & Img (At_S) & " s in), it loads to the same bytes, as version 76"
+                & " with the rule on, and runs on " & Img (Ran - At_S) & " s to the colony never saved");
+         Check (Spots > 100 and then Pits = 0,
+                "the raised hovel built: of " & Img (Spots) & " spots within three metres of it that can be got to, "
+                & Img (Pits) & " have no way back to the stake (" & Img (Stones) & " stones in its ground: a watch too)");
+      end;
+      --  ground that falls away from its path four rows, and ground that rises from it: left exactly as they
+      --  were made
+      declare
+         Laid, Lots : Natural;
+         F : array (Boolean, Boolean) of Level_View;      --  (falling?, the rule on?)
+      begin
+         for Falling in Boolean loop
+            for On in Boolean loop
+               Set_Up (With_Bushes => False);
+               Set_Zone_Level (On);
+               for K in 0 .. 3 loop
+                  Shift (46.5 + 1.5 * Float (K), (if Falling then -1 else 1));
+               end loop;
+               Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+               Zone_Housing (44.6, 22.0, 55.0, 43.0, Lots);
+               Set_Job (3, Forester);
+               Run (3);
+               F (Falling, On) := (if House_Count >= 1 then House_Level (1) else (others => <>));
+            end loop;
+         end loop;
+         Check (F (True, True).Known and then F (True, False).Known and then F (True, True).Floor = F (True, False).Floor
+                and then F (True, True).Floor < F (True, True).Row and then F (True, True).Why in Too_Deep | Earth_Short
+                and then F (True, True).To < 0,
+                "a lot falling four rows from its path: its floor is where it was chosen with the rule on and off ("
+                & Img (F (True, True).Floor) & " and " & Img (F (True, False).Floor) & ", its path at "
+                & Img (F (True, True).Row) & ": at that row the fill would be " & Img (F (True, True).At_Path.Deep)
+                & " deep, " & Img (F (True, True).At_Path.Fill) & " blocks for " & Img (F (True, True).At_Path.Cut)
+                & " dug off; this fails with the two tests of the fill cut)");
+         Check (F (False, True).Known and then F (False, False).Known
+                and then F (False, True).Floor = F (False, False).Floor and then F (False, True).Floor > F (False, True).Row
+                and then F (False, True).Why = Over_Path,
+                "a lot rising four rows from its path: cut into the rise as before, its floor the same with the rule on"
+                & " and off (" & Img (F (False, True).Floor) & ", over its path at " & Img (F (False, True).Row)
+                & "; the rule never lowers a floor: nothing cut from it fails this)");
+      end;
+      --  the stable built flat: its level is the higher of the row it had and its path's row to be, where
+      --  that fills holes only; fixed when it is placed and kept with it
+      declare
+         Fr : constant Vec3 := (40.0, 42.0, Ground_M);
+         Cells, Placed : Natural;
+         Bx0, By0 : Integer := Integer'Last;
+         Bx1, By1 : Integer := Integer'First;
+         Yard_Y0 : Integer := Integer'Last;
+         South : Boolean;                               --  its path lies along its south side
+         --  (the meadow with the band on it; then the stable's first Deep metres from its path a row lower, or
+         --  all of it with All_Of; then the stable put down)
+         procedure Scene (On : Boolean; Deep : Float; All_Of : Boolean := False) is
+         begin
+            Reset;
+            Hours := 16.0 * 24.0 + 9.0;
+            Set_Curing (True);
+            Set_Needs (False);
+            Set_Demand_Chain (False);
+            Set_Stable_Stalls (True);
+            Set_Stable_Flat (True);
+            Set_Zone_Level (On);
+            Meadow;
+            Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+            Set_Job (1, Forester);
+            for I in 2 .. 13 loop
+               Set_Job (I, Gatherer);
+            end loop;
+            --  Start with tools issued. The v55 fixture below predates
+            --  ownership and cannot encode a pending trip to the rack.
+            Run (1);
+            Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);
+            Supply (Wood, 12, Placed);
+            Supply (Straw, 30, Placed);
+            if Deep > 0.0 or else All_Of then
+               declare
+                  Ya : constant Float := (if All_Of then Float (By0) * 0.25
+                                          elsif South then Float (By0) * 0.25 else Float (By1 + 1) * 0.25 - Deep);
+                  Yb : constant Float := (if All_Of then Float (By1 + 1) * 0.25
+                                          elsif South then Float (By0) * 0.25 + Deep else Float (By1 + 1) * 0.25);
+               begin
+                  Fill (Float (Bx0) * 0.25, Ya, Float (Bx1 + 1) * 0.25, Yb, Top, Top, Air);
+                  Fill (Float (Bx0) * 0.25, Ya, Float (Bx1 + 1) * 0.25, Yb, Top - 1, Top - 1, Grass);
+               end;
+            end if;
+            --  Versions 55 and 76 both use the fixed two-stall plan.
+            Set_Pastures (False);
+            Place_Box (Stable_Box, Fr, 0, Cells);
+            Set_Pastures (True);
+         end Scene;
+         On_L, Off_L, Under_On, Under_Off : Level_View;
+         On_F, Off_F, Under_On_F, Under_Off_F, Kept_F, Loaded_F, Old_F : Integer := -99;
+         Same, Old_Ok : Boolean := False;
+         Ditch_Top, Mid_Top, Took : Integer := 0;
+      begin
+         Scene (True, 0.0);
+         for Bx in B (Fr.X - 16.0) .. B (Fr.X + 16.0) loop
+            for By in B (Fr.Y - 16.0) .. B (Fr.Y + 16.0) loop
+               if Stable > 0 and then Zone_On ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) = Stable then
+                  Bx0 := Integer'Min (Bx0, Bx);  Bx1 := Integer'Max (Bx1, Bx);
+                  By0 := Integer'Min (By0, By);  By1 := Integer'Max (By1, By);
+                  if Stable_Part_At ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) = Yard then
+                     Yard_Y0 := Integer'Min (Yard_Y0, By);
+                  end if;
+               end if;
+            end loop;
+         end loop;
+         South := Yard_Y0 = By0;
+         --  a ditch along its path's edge, three quarters of a metre of its yard a row lower
+         Scene (False, 0.75);
+         Off_L := Stable_Level;
+         Off_F := Stable_Floor;
+         Scene (True, 0.75);
+         On_L := Stable_Level;
+         On_F := Stable_Floor;
+         Check (Cells = 2000 and then Off_L.Known and then Off_F = Top - 1 and then Off_L.At_Floor.Cut_C > 1_800
+                and then Off_L.Why = Raised and then Off_L.To = Top
+                and then On_L.Known and then On_F = Top and then On_L.Was = Top - 1 and then On_L.Why = Raised
+                and then On_L.At_Floor.Cut = 0 and then On_L.At_Floor.Fill_C in 80 .. 160,
+                "the stable on level ground with a ditch along its path's edge: its level is its path's row ("
+                & Img (On_F) & "), " & Img (On_L.At_Floor.Fill_C) & " block columns filled and none dug; with the rule off"
+                & " the row its yard's edge had (" & Img (Off_F) & "), " & Img (Off_L.At_Floor.Cut_C) & " of its 2000 dug"
+                & " down a row (this fails with the level left unfixed in Place_Box)");
+         --  kept with the zone: the switch turned afterwards does not move it; saved, loaded, the same; a
+         --  blob of 55, the one before the rule (this one without its last bytes: the rule's three, 57's one
+         --  after them, 58's three after that and 59's one and thirty-three a cart, two here, and a train's four,
+         --  none or more: counted by Tail_59; and 60's after those, Tail_60, 61's, Tail_61, 62's, Tail_62, 63's, Tail_63, 64's, Tail_64, 65's, Tail_65, 66's, Tail_66, 67's, Tail_67, 68's, Tail_68, 70's, Tail_70, 71's, Tail_71, 72's, Tail_72, and 73's, Tail_73), gives it the row it had
+         Set_Zone_Level (False);
+         Kept_F := Stable_Floor;
+         Set_Zone_Level (True);
+         declare
+            Data : constant Bytes := Save;
+            Old  : Bytes := Data (Data'First .. Data'Last - 7 - Tail_59 - Tail_60 - Tail_61 - Tail_62 - Tail_63 - Tail_64
+                                   - Tail_65 - Tail_66 - Tail_67 - Tail_68 - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70);
+            Ok   : Boolean;
+         begin
+            Load (Data, Ok);
+            Same := Ok and then Save = Data and then Natural (Data (Data'First)) = 76 and then Zone_Level;
+            Loaded_F := Stable_Floor;
+            Old (Old'First) := 55;
+            Load (Old, Old_Ok);
+            Old_F := Stable_Floor;
+            Load (Data, Ok);
+         end;
+         Check (Kept_F = Top and then Same and then Loaded_F = Top and then Old_Ok and then Old_F = Top - 1,
+                "its level is kept with it: the same with the switch turned off afterwards (" & Img (Kept_F)
+                & "), saved and loaded the same bytes and the same level (" & Img (Loaded_F) & "); a blob of 55, which has"
+                & " none, loads and gives it the row it had (" & Img (Old_F) & ")");
+         --  and the band makes it so: the ditch filled, the rest not dug
+         for S in 1 .. 4 * 3_600 loop
+            Run (1);
+            Took := S;
+            exit when Pen_At.Ground_Left = 0;
+         end loop;
+         Ditch_Top := Top_At ((Bx0 + Bx1) / 2, (if South then By0 else By1));
+         Mid_Top := Top_At ((Bx0 + Bx1) / 2, (By0 + By1) / 2);
+         Check (Pen_At.Ground_Left = 0 and then Ditch_Top = Top and then Mid_Top = Top,
+                "the band makes its ground level there in " & Img (Took) & " s: the ditch filled to " & Img (Ditch_Top)
+                & ", the middle of its ground left at " & Img (Mid_Top));
+         --  its whole ground a row under its path: the earth is not there, and it is left as it was made
+         Scene (False, 0.0, All_Of => True);
+         Under_Off := Stable_Level;
+         Under_Off_F := Stable_Floor;
+         Scene (True, 0.0, All_Of => True);
+         Under_On := Stable_Level;
+         Under_On_F := Stable_Floor;
+         Check (Under_On.Known and then Under_Off.Known and then Under_On_F = Top - 1 and then Under_Off_F = Top - 1
+                and then Under_On.Row = Top and then Under_On.Why = Earth_Short and then Under_On.To < 0,
+                "the stable on ground lying a row under its path all over: left at the row it had with the rule on and"
+                & " off (" & Img (Under_On_F) & " and " & Img (Under_Off_F) & ", its path at " & Img (Under_On.Row)
+                & ": the fill would take " & Img (Under_On.At_Path.Fill) & " blocks with " & Img (Under_On.At_Path.Cut)
+                & " dug off; this fails with the two tests of the fill cut)");
+      end;
+      Set_Zone_Level (True);
+   end Level_Checks;
 
+   ------------------------------------------------------------------ a felled tree's logs within reach, 2026-12-14
+   --  (Castle.Colony.Set_Logs_Reach.)  The broadleaf at 25 25 with a wall of stone two metres high round it, a
+   --  metre and a quarter from its middle, open on its west side: a forester comes in by the gap and fells it
+   --  from there, and its logs fall a metre beyond the trunk, on the wall's top, where nobody can come.
+   procedure Logs_Reach_Checks is
+      type Seen is record
+         Felled   : Boolean := False;
+         Up       : Natural := 0;       --  logs lying more than a metre and a half over the meadow at the end
+         Lying    : Natural := 0;       --  logs lying anywhere at the end
+         Stored   : Natural := 0;
+         Short    : Natural := 0;       --  searches that ended short of their goal
+      end record;
+      function Tried (Rule : Boolean) return Seen is
+         R  : Seen;
+         Cx : constant Float := 25.125;       --  the middle of its trunk (block column 100 100)
+         Cy : constant Float := 25.125;
+      begin
+         Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+         Set_Up (With_Trees => True);
+         Set_Logs_Reach (Rule);
+         for X in B (Cx - 1.75) .. B (Cx + 1.75) loop
+            for Y in B (Cy - 1.75) .. B (Cy + 1.75) loop
+               declare
+                  Dx : constant Float := (Float (X) + 0.5) * 0.25 - Cx;
+                  Dy : constant Float := (Float (Y) + 0.5) * 0.25 - Cy;
+                  D  : constant Float := Sqrt (Dx * Dx + Dy * Dy);
+               begin
+                  --  (a ring three quarters of a metre thick; the gap a metre and a half wide, on its west side)
+                  if D in 0.9 .. 1.6 and then not (Dx < 0.0 and then abs Dy < 0.75) then
+                     Fill (Float (X) * 0.25, Float (Y) * 0.25, Float (X + 1) * 0.25, Float (Y + 1) * 0.25,
+                           Ground_Row, Ground_Row + 7, Fieldstone);
+                  end if;
+               end;
+            end loop;
+         end loop;
+         Changed_World;
+         Set_Job (1, Forester);
+         Castle.Nav.Reset_Totals;
+         declare
+            Mine : Natural := 0;
+         begin
+            for K in 1 .. Tree_Count loop
+               if Tree_At (K).Bx = 100 and then Tree_At (K).By = 100 then
+                  Mine := K;
+               end if;
+            end loop;
+            for S in 1 .. 1_500 loop
+               Run (1);
+            end loop;
+            R.Felled := Mine > 0 and then Tree_Down (Mine);
+         end;
+         R.Lying := Logs_Lying;
+         R.Stored := Stored (Wood);
+         R.Short := Castle.Nav.Totals.Short_Plans;
+         for K in 1 .. Pile_Count loop
+            if Pile_At (K).Count > 0 and then Pile_At (K).Centre.Z > Ground_M + 1.5 then
+               R.Up := R.Up + Pile_At (K).Count;
+            end if;
+         end loop;
+         return R;
+      end Tried;
+      Off, On : Seen;
+   begin
+      New_Line;
+      Put_Line ("a felled tree's logs within reach (2026-12-14):");
+      Off := Tried (Rule => False);
+      On := Tried (Rule => True);
+      Check (Off.Felled and then Off.Up >= 1 and then Off.Lying = Off.Up and then Off.Short >= 10,
+             "a tree ringed by a wall two metres high, felled from within it, without the rule (Set_Logs_Reach off): its "
+             & Img (Off.Up) & " logs lie on the wall's top to the end of a day, " & Img (Off.Stored) & " stored of the others', and "
+             & Img (Off.Short) & " searches ended short of where they were to go");
+      Check (On.Felled and then On.Up = 0 and then On.Lying = 0 and then On.Stored = Off.Stored + Off.Up
+             and then 4 * On.Short <= Off.Short,
+             "with the rule they lie at the feller's feet and are carried in: none lying (" & Img (On.Lying) & "), "
+             & Img (On.Stored) & " stored, " & Img (On.Short) & " searches ended short");
+      Set_Logs_Reach (False);
+   end Logs_Reach_Checks;
+
+   ------------------------------------------------------------------ a stockyard keeps a strip for its walls, 2026-12-14, evening
+   --  (Castle.Colony.Set_Yard_Rim; rule 3 of the rule set: "it is the rule for ALL retaining walls".)  A
+   --  stockyard put down whole on the level meadow, north of its own path; then with the land behind it six
+   --  blocks higher, from the line its back edge lies on without the rule: its ground made on the spot with the
+   --  rule and without, and by the band, saved with its strip's wall part made.
+   procedure Yard_Rim_Checks is
+      type Bytes_Access is access Bytes;
+      Mid   : constant Vec3 := (40.1, 42.3, Ground_M);
+      Cells : Natural := 0;
+      --  The meadow, the stake at 20 20, the path along y = 17.5; Asked: the second morning come, so that a
+      --  stockyard put down has its storehouse begun at once.  Rise: the land north of Bank_Y so many blocks
+      --  higher.  Band: with the demand chain, a stockpile south of the path and stone in it.  Labour: the camp's
+      --  labour too, so that a path is laid by the band and not as it is ordered.
+      procedure Found (Rim : Boolean; Rise : Natural := 0; Bank_Y : Float := 0.0; Asked : Boolean := True;
+                       Band : Boolean := False; Labour : Boolean := False) is
+         Pile, Placed : Natural;
+      begin
+         Set_Up (With_Stockpile => False, With_Bushes => False, With_Curing => Band, With_Labour => Labour);
+         Set_Box_Place (True);
+         Set_Yard_Box (True);
+         Set_Storehouse (True);
+         Set_Path_Verge (True);
+         Set_Wall_Steps (True);
+         Set_Deep_Strips (True);
+         Set_Yard_Rim (Rim);
+         if Band then
+            Set_Demand_Chain (True);
+            Set_Stockman (True);
+            Set_Carpenter (True);
+         end if;
+         if Rise > 0 then
+            Fill (20.0, Bank_Y, 62.0, 63.0, Ground_Row, Ground_Row + Rise - 2, Dirt);
+            Fill (20.0, Bank_Y, 62.0, 63.0, Ground_Row + Rise - 1, Ground_Row + Rise - 1, Grass);
+            Changed_World;
+         end if;
+         if Asked then
+            Run (1);
+            Hours := 17.0 * 24.0 + 7.5;
+            Run (2);
+         end if;
+         if Band then
+            Zone_Stockpile (22.0, 13.0, 32.0, 17.0, Pile);
+         end if;
+         Place_Box (Stockyard_Box, Mid, 0, Cells);
+         if Band then
+            Supply (Berries, 600, Placed);
+            Supply (Wood, 80, Placed);
+            Supply (Straw, 130, Placed);
+            Supply (Stone, 300, Placed);
+            Set_Job (3, Forester);
+            Set_Job (4, Porter);
+            Set_Job (5, Porter);
+            Set_Skill (5, Portering, 0.9);
+         end if;
+         Run (2);
+      end Found;
+      --  (block column Xm of the row of block columns that lies D columns north of a line at Y: its ground's top
+      --  over the meadow's, and whether that top is laid stone)
+      Xm : constant Integer := B (40.1);
+      function Up (Y : Float; D : Integer) return Integer is (Ground_Top (Xm, B (Y) + D) - (Ground_Row - 1));
+      function Is_Stone (Y : Float; D : Integer) return Boolean is
+        (Get (Xm, B (Y) + D, Ground_Top (Xm, B (Y) + D)) = Fieldstone);
+      P_Off, P_On, P_Bank : Placement;
+      V_Off, V_On, V_Bank, V_Sheer : Zone_View;
+      L_Off, L_On : Store_Lie;
+      R_Level, R_Laid, R_Bank, R_Part : Rim_Count;
+      S_Bank, S_Sheer : Zone_Sheer_View;
+      Cells_Off, Cells_On : Natural := 0;
+      Data  : Bytes_Access;
+      Same, Kept, Stands_On, Stands_Off : Boolean := False;
+      Back  : Float;                     --  the line its back edge lies on without the rule
+      Front_Kept, Front_Path, Front_Laid : Boolean := False;
+      Part_Same, Part_Made : Boolean := False;
+      Part_S : Natural := 0;
+   begin
+      Put_Line ("a stockyard keeps a strip for its walls:");
+      --  on the level meadow
+      Found (Rim => False);
+      P_Off := Box_At (Stockyard_Box, Mid, 0);
+      V_Off := Zone_At (Stockyard);
+      L_Off := Storehouse_Lie;
+      Cells_Off := Cells;
+      Back := P_Off.Corner (4).Y;
+      Found (Rim => True);
+      P_On := Box_At (Stockyard_Box, Mid, 0);
+      V_On := Zone_At (Stockyard);
+      L_On := Storehouse_Lie;
+      Cells_On := Cells;
+      R_Level := Pile_Rim_Count (Stockyard);
+      Data := new Bytes'(Save);
+      declare
+         Ok : Boolean;
+      begin
+         Load (Data.all, Ok);
+         Same := Ok and then Save = Data.all;
+         Kept := Ok and then Stockyard > 0 and then Zone_At (Stockyard).Rim = V_On.Rim and then Zone_At (Stockyard).Stepped;
+      end;
+      Build_Paths_Now;
+      R_Laid := Pile_Rim_Count (Stockyard);
+      Check (V_Off.Rim = 0 and then not V_Off.Stepped and then V_On.Rim = 1 and then V_On.Stepped
+             and then abs (Flat (P_On.Corner (1), P_Off.Corner (1)) - 0.25) < 0.001
+             and then Flat (P_On.Front, P_Off.Front) < 0.001 and then Cells_Off = 400 and then Cells_On = 400
+             and then Storehouse > 0 and then L_On = L_Off and then R_Level.Walls = 0,
+             "on the level meadow: a strip of one ring, its walls to be stepped in it; its box a block column further"
+             & " from its path (" & Img (Flat (P_On.Corner (1), P_Off.Corner (1)), 2) & " m), its front's point on its"
+             & " path's line still; its four hundred places (" & Img (Cells_On) & "), its storehouse begun and lying in"
+             & " its yard as without the rule; no wall planned (" & Img (R_Level.Walls) & "); with Set_Yard_Rim off no"
+             & " strip (" & Img (V_Off.Rim) & " rings)");
+      Check (R_Laid.Waits = 0 and then R_Laid.Walls = 0 and then R_Laid.Beyond_Laid >= 80 and then R_Laid.Beyond_Off = 0,
+             "its path laid: the strip before its front is the path's ground at the path's row (" & Img (R_Laid.Beyond_Laid)
+             & " block columns laid so," & R_Laid.Beyond_Off'Image & " at another row," & R_Laid.Waits'Image
+             & " waiting;" & R_Laid.Beyond_Land'Image & " on its other sides left as the land lies)");
+      Check (Same and then Kept,
+             "saved and loaded: the same bytes, its strip of" & V_On.Rim'Image & " ring and its walls stepped still");
+
+      --  The whole yard is flat, so its own rise says nothing about
+      --  the wall needed to meet its path. Exercise both signs at the
+      --  last permitted row and one row beyond it.
+      for Cut in Boolean loop
+         for Depth in 12 .. 13 loop
+            Set_Up (With_Stockpile => False, With_Bushes => False);
+            Set_Box_Place (True);
+            Set_Yard_Box (True);
+            Set_Storehouse (True);
+            Set_Yard_Level (True);
+            Set_Yard_Stair_Corner (True);
+            Set_Yard_Floor_Low (True);
+            Set_Zone_Level (True);
+            declare
+               Fy : constant Float := Box_At (Stockyard_Box, Mid, 0).Corner (1).Y;
+               Top : constant Integer := Ground_Row - 1 + (if Cut then Depth else -Depth);
+               Plan : Box_Plan;
+            begin
+               if Cut then
+                  Fill (20.0, Fy, 62.0, 63.0, Ground_Row, Top - 1, Dirt);
+               else
+                  Fill (20.0, Fy, 62.0, 63.0, Top + 1, Ground_Row - 1, Air);
+               end if;
+               Fill (20.0, Fy, 62.0, 63.0, Top, Top, Grass);
+               Changed_World;
+               Index_All;
+               Run (1);
+               Hours := 17.0 * 24.0 + 7.5;
+               Run (2);
+               Plan := Plan_Box (Stockyard_Box, Mid, 0);
+               Place_Box (Stockyard_Box, Mid, 0, Cells);
+               Check (Plan.Lot.Ok = (Depth = 12) and then
+                      (if Depth = 12 then Cells = 400 and then Storehouse > 0
+                       and then House_Level (Storehouse).By_Path
+                       and then (if Cut then House_Level (Storehouse).At_Floor.Deep_Cut
+                                 else House_Level (Storehouse).At_Floor.Deep) = Depth
+                       else Cells = 0 and then Storehouse = 0 and then Stockyard = 0),
+                      "a level yard " & Img (Depth) & " rows " & (if Cut then "above" else "below")
+                      & " its path observes the 3 m bank limit at preview and placement");
+            end;
+         end loop;
+      end loop;
+
+      --  A high bluff entirely beyond a flat lot used to receive a
+      --  wall after the forecast ran out of rings.
+      Set_Up (With_Stockpile => False, With_Bushes => False);
+      Set_Box_Place (True);
+      Set_Yard_Box (True);
+      Set_Storehouse (True);
+      Set_Wall_Steps (True);
+      Set_Deep_Strips (True);
+      Set_Yard_Rim (True);
+      declare
+         P : constant Placement := Box_At (Stockyard_Box, Mid, 0);
+         Edge : constant Float := Float'Max (P.Corner (1).X, P.Corner (2).X);
+         Y : constant Float := (P.Corner (1).Y + P.Corner (4).Y) / 2.0;
+      begin
+         Fill (Edge, Y - 2.0, Edge + 4.0, Y + 2.0, Ground_Row, Ground_Row + 39, Dirt);
+         Changed_World;
+         Index_All;
+         Place_Box (Stockyard_Box, Mid, 0, Cells);
+         Check (Cells = 0 and then Stockyard = 0 and then Ada.Strings.Fixed.Index (Box_Refusal, "banks") > 0,
+                "a 10 m bluff beyond the stockyard strip cannot become its retaining wall");
+      end;
+
+      --  its strip is kept whole until its storehouse is begun: its floor is its storehouse's
+      Found (Rim => True, Asked => False);
+      Build_Paths_Now;
+      declare
+         Fy : constant Float := Box_At (Stockyard_Box, Mid, 0).Corner (1).Y;      --  its front edge
+      begin
+         Front_Kept := Storehouse = 0 and then Get (Xm, B (Fy) - 1, Ground_Top (Xm, B (Fy) - 1)) /= Footpath;
+         Front_Path := Get (Xm, B (Fy) - 2, Ground_Top (Xm, B (Fy) - 2)) = Footpath;
+         Run (1);
+         Hours := 17.0 * 24.0 + 7.5;
+         Run (2);
+         Build_Paths_Now;
+         Front_Laid := Storehouse > 0 and then Get (Xm, B (Fy) - 1, Ground_Top (Xm, B (Fy) - 1)) = Footpath;
+      end;
+      Check (Front_Kept and then Front_Path and then Front_Laid,
+             "put down before its storehouse is asked for, its path laid: the strip before its front is left as it"
+             & " lies (" & Front_Kept'Image & "), the path beyond it laid (" & Front_Path'Image & "); the storehouse"
+             & " begun and the path gone over again, it is laid (" & Front_Laid'Image & ")");
+
+      --  the land behind it six blocks higher: made on the spot, with the rule and without
+      Found (Rim => True, Rise => 6, Bank_Y => Back);
+      P_Bank := Box_At (Stockyard_Box, Mid, 0);
+      V_Bank := Zone_At (Stockyard);
+      Build_Paths_Now;
+      Build_Homes_Now;
+      Stands_On := Storehouse > 0 and then House_At (Storehouse).Phase = Standing;
+      --  Walk a full stack's footprint under the actual roof. Sample
+      --  just inside each cut edge and across every quarter-metre post.
+      declare
+         Places, Strikes : Natural := 0;
+      begin
+         for K in 1 .. Cell_Count loop
+            if Cell_At (K).Fit = Cover then
+               declare
+                  Pad : constant Stack_Bed := Stack_At (K);
+                  X : constant Vec3 := (Cos (Pad.Turn), Sin (Pad.Turn), 0.0);
+                  Y : constant Vec3 := (-X.Y, X.X, 0.0);
+               begin
+                  Places := Places + 1;
+                  for I in -4 .. 4 loop
+                     for J in -4 .. 4 loop
+                        declare
+                           Pt : constant Vec3 := Pad.Centre + X * (Float (I) * (Pad.Length - 0.02) / 8.0)
+                             + Y * (Float (J) * (Pad.Width - 0.02) / 8.0);
+                        begin
+                           for Row in B (Pt.Z + 0.01) .. B (Pt.Z + 1.86) loop
+                              if Get (B (Pt.X), B (Pt.Y), Row) /= Air then
+                                 Strikes := Strikes + 1;
+                              end if;
+                           end loop;
+                        end;
+                     end loop;
+                  end loop;
+               end;
+            end if;
+         end loop;
+         Check (Places > 0 and then Strikes = 0,
+                "covered stacks clear the shed and back fence in" & Places'Image & " places, hits" & Strikes'Image);
+      end;
+      R_Bank := Pile_Rim_Count (Stockyard);
+      S_Bank := Zone_Sheer_Count (Stockyard);
+      declare
+         Yb : constant Float := P_Bank.Corner (4).Y;      --  its back edge with the rule
+      begin
+         Check (Stands_On and then V_Bank.Rim = 2 and then R_Bank.Walls > 0 and then R_Bank.Walls_Done = R_Bank.Walls
+                and then R_Bank.Short = 0 and then R_Bank.Waits = 0 and then R_Bank.Lifts = 2
+                and then S_Bank.Sheer = 2 and then S_Bank.Most = 6 and then abs (Float (S_Bank.Most_Y) * 0.25 - Back) < 0.75
+                and then S_Bank.Stone >= R_Bank.Walls
+                and then Up (Yb, -1) = 0 and then not Is_Stone (Yb, -1)
+                and then Up (Yb, 0) = 4 and then Is_Stone (Yb, 0) and then Up (Yb, 1) = 6 and then Is_Stone (Yb, 1)
+                and then Up (Yb, 2) = 6 and then not Is_Stone (Yb, 2),
+                "the land behind it six blocks higher, made on the spot: a strip of" & V_Bank.Rim'Image & " rings,"
+                & R_Bank.Walls'Image & " block columns of wall in it (" & Img (R_Bank.Lifts) & " lifts),"
+                & R_Bank.Walls_Done'Image & " with nothing more to dig or lay," & R_Bank.Short'Image
+                & " steeper than a ring a lift; behind the middle of its back edge the yard's own column at its floor"
+                & " and no stone (" & Img (Up (Yb, -1)) & "), then a ledge of stone four blocks up (" & Img (Up (Yb, 0))
+                & "), then stone to the land's top, six (" & Img (Up (Yb, 1)) & "), then the land (" & Img (Up (Yb, 2))
+                & "); no stone sheer for more than a lift but where the made-up bank's own end, a cliff of six blocks,"
+                & " crosses the strip beside its two ends (" & Img (S_Bank.Sheer) & " of" & S_Bank.Stone'Image
+                & ", block column" & S_Bank.Most_X'Image & S_Bank.Most_Y'Image & ")");
+      end;
+      Found (Rim => False, Rise => 6, Bank_Y => Back);
+      V_Sheer := Zone_At (Stockyard);
+      Build_Paths_Now;
+      Build_Homes_Now;
+      Stands_Off := Storehouse > 0 and then House_At (Storehouse).Phase = Standing;
+      S_Sheer := Zone_Sheer_Count (Stockyard);
+      Check (Stands_Off and then V_Sheer.Rim = 0 and then S_Sheer.Sheer >= 60 and then S_Sheer.Most = 6
+             and then Up (Back, -1) = 6 and then Is_Stone (Back, -1),
+             "with Set_Yard_Rim off: no strip, the yard's own back row a wall of stone six blocks over its floor ("
+             & Img (Up (Back, -1)) & ")," & S_Sheer.Sheer'Image & " of" & S_Sheer.Stone'Image
+             & " block columns of stone sheer for more than a lift, the most" & S_Sheer.Most'Image & " blocks");
+
+      --  by the band, saved with its strip's wall part made
+      Found (Rim => True, Rise => 6, Bank_Y => Back, Band => True);
+      for S in 1 .. 30_000 loop
+         Run (1);
+         if S mod 60 = 0 then
+            R_Part := Pile_Rim_Count (Stockyard);
+            if R_Part.Walls > 0 and then R_Part.Walls_Done in R_Part.Walls / 4 .. R_Part.Walls - 1
+              and then Zone_Sheer_Count (Stockyard).Stone >= 20
+            then
+               Part_Made := True;
+               Part_S := S;
+               Data := new Bytes'(Save);
+               declare
+                  Ok : Boolean;
+               begin
+                  Load (Data.all, Ok);
+                  Part_Same := Ok and then Save = Data.all;
+               end;
+               exit;
+            end if;
+         end if;
+      end loop;
+      Check (Part_Made and then Part_Same,
+             "by the band, saved once a quarter of its strip's wall is made (" & Img (R_Part.Walls_Done) & " of"
+             & R_Part.Walls'Image & " block columns, after" & Part_S'Image & " colony seconds) and loaded: the same bytes");
+
+      --  a path ordered along the top of the bank behind it, where nobody can come to lay it (the bank's top is
+      --  six blocks over the meadow on every side, and a ledge of its wall four): its strip does not wait for it
+      Found (Rim => True, Rise => 6, Bank_Y => Back, Band => True, Labour => True);
+      declare
+         Yb   : constant Float := P_Bank.Corner (4).Y;        --  its back edge; its strip is the half metre beyond
+         Laid : Natural;
+         Stood_At : Natural := 0;
+         R    : Rim_Count;
+      begin
+         Lay_Path ((32.0, Yb + 1.0, Ground_M + 1.5), (48.0, Yb + 1.0, Ground_M + 1.5), Laid);
+         for S in 1 .. 150_000 loop
+            Run (1);
+            if Storehouse > 0 and then House_At (Storehouse).Phase = Standing then
+               Stood_At := S;
+               exit;
+            end if;
+         end loop;
+         R := Pile_Rim_Count (Stockyard);
+         Check (Laid > 0 and then Stood_At > 0 and then Get (Xm, B (Yb) + 2, Ground_Top (Xm, B (Yb) + 2)) /= Footpath
+                and then R.Walls > 0 and then R.Walls_Done = R.Walls and then R.Waits = 0
+                and then Up (Yb, 0) = 4 and then Is_Stone (Yb, 0) and then Up (Yb, 1) = 6 and then Is_Stone (Yb, 1),
+                "a path ordered along the top of the bank behind it, where nobody can come to lay it (" & Img (Laid)
+                & " blocks of it to lay; at the end the block column of it behind the yard's middle is "
+                & (if Get (Xm, B (Yb) + 2, Ground_Top (Xm, B (Yb) + 2)) = Footpath then "LAID" else "unlaid")
+                & "): its storehouse stands all the same (after" & Stood_At'Image
+                & " colony seconds), all" & R.Walls'Image & " block columns of its strip's wall made (" & Img (R.Walls_Done)
+                & "), against the land as it lies (" & Img (Up (Yb, 0)) & " and " & Img (Up (Yb, 1)) & " blocks up behind its"
+                & " back edge)," & R.Waits'Image & " waiting");
+      end;
+      Set_Yard_Rim (False);
+      Set_Deep_Strips (False);
+      Set_Wall_Steps (False);
+      Set_Path_Verge (False);
+      Set_Storehouse (False);
+      Set_Yard_Box (False);
+      Set_Box_Place (False);
+   end Yard_Rim_Checks;
+
+   ------------------------------------------------------------------ a hovel's walls stepped, 2026-12-14
+   --  (Castle.Colony.Set_Site_Steps; rule 3 of the rule set, John, 2026-12-12: "the retaining wall is stepped
+   --  like the sqaure, it is the rule for ALL retaining walls".)  Hovels on a made-up hillside that rises a
+   --  block every metre, three ways: uphill of a path that runs along the hill (the land behind each stands
+   --  more than a lift over its floor); beside a path that runs up it (each floor more than a lift over the
+   --  last one's); downhill of the path along the hill (the path's bank held back by their front rims: left
+   --  as it was).  Their ground made on the spot in both orders, with the rule and without, and by the band.
+   --  And one on the level meadow with the land behind it dug six blocks lower: its site held up.
+   procedure Site_Step_Checks is
+      type Tally is record
+         Houses, Sheer, Stone, Most, Off, Steps, Bare, Spots, Pits, Sides, Raw, Proud : Natural := 0;
+         By_Path, By_Land, By_Site : Natural := 0;     --  sides of sheer block columns: against a path, land, another's site
+         Sig : Long_Long_Integer := 0;                 --  the ground of the hillside: every top and whether it is laid stone
+         Ready : Boolean := False;
+      end record;
+      type How_Built is (On_The_Spot, Last_First, By_The_Band);
+      type Which_Row is (Uphill, Downhill, Up_The_Hill);
+      type Bytes_Access is access Bytes;
+      Data : Bytes_Access;
+      Saved_Same, Saved_Part : Boolean := False;
+      procedure Read (T : in out Tally) is
+         Zs : array (1 .. 8) of Natural := [others => 0];
+         Zn : Natural := 0;
+      begin
+         T.Houses := House_Count;
+         T.Ready := House_Count > 0 and then (for all H in 1 .. House_Count => House_At (H).Phase /= Ground);
+         for H in 1 .. House_Count loop
+            declare
+               Steps, Bare : Natural;
+            begin
+               Count_Steps (H, Steps, Bare);
+               T.Steps := T.Steps + Steps;
+               T.Bare := T.Bare + Bare;
+               Count_Pits (H, T.Spots, T.Pits);
+               Count_Joins (H, T.Sides, T.Raw, T.Proud);
+               T.Off := T.Off + Site_Off_Plan (H);
+               if Zn < Zs'Last and then not (for some K in 1 .. Zn => Zs (K) = House_At (H).Zone) then
+                  Zn := Zn + 1;
+                  Zs (Zn) := House_At (H).Zone;
+               end if;
+            end;
+         end loop;
+         for K in 1 .. Zn loop
+            declare
+               S : constant Zone_Sheer_View := Zone_Sheer_Count (Zs (K));
+            begin
+               T.Sheer := T.Sheer + S.Sheer;
+               T.Stone := T.Stone + S.Stone;
+               T.Most := Natural'Max (T.Most, S.Most);
+               T.By_Path := T.By_Path + S.Back_Beyond (Beyond_Path) + S.Up_Beyond (Beyond_Path);
+               T.By_Land := T.By_Land + S.Back_Beyond (Beyond_Own_Zone) + S.Up_Beyond (Beyond_Own_Zone)
+                 + S.Back_Beyond (Beyond_Nobody) + S.Up_Beyond (Beyond_Nobody);
+               T.By_Site := T.By_Site + S.Back_Beyond (Beyond_Earlier_Site) + S.Up_Beyond (Beyond_Earlier_Site)
+                 + S.Back_Beyond (Beyond_Later_Site) + S.Up_Beyond (Beyond_Later_Site);
+            end;
+         end loop;
+         for X in B (28.0) .. B (64.0) loop
+            for Y in B (20.0) .. B (64.0) loop
+               T.Sig := (T.Sig * 31 + Long_Long_Integer (Ground_Top (X, Y)) * 2
+                         + (if Get (X, Y, Ground_Top (X, Y)) = Fieldstone then 1 else 0)) mod 1_000_000_007;
+            end loop;
+         end loop;
+      end Read;
+      --  (Inward: Set_Site_Inward, the further lifts on the site's own yard.  Steep: the hillside a block every
+      --  seventy-five centimetres, and the path up it shorter, so that two hovels' floors lie three lifts apart.)
+      function Made (Row : Which_Row; Stepped : Boolean; How : How_Built; Inward : Boolean := False;
+                     Steep : Boolean := False) return Tally is
+         T : Tally;
+         Laid, Lots, Placed : Natural;
+         Rise : constant Float := (if Steep then 0.75 else 1.0);
+         function Step_Of (X : Float) return Natural is
+           (if X < 30.0 + Rise then 0 else Natural'Min (22, Natural (Float'Floor ((X - 30.0) / Rise))));
+         function Hill_Z (X : Float) return Float is (Ground_M + 0.25 * Float (Step_Of (X)));
+      begin
+         Reset;
+         Set_Beds (False);
+         Castle.Herds.Set_Scatter (True);
+         Set_Labour (True);
+         Set_Needs (False);
+         Set_Skills (False);
+         Set_Demand_Chain (False);
+         Set_Site_Steps (Stepped);
+         Set_Site_Inward (Inward);
+         Meadow;
+         for K in 1 .. 22 loop
+            Fill (30.0 + Rise * Float (K), 20.0, 64.0, 64.0, Ground_Row + K - 2, Ground_Row + K - 2, Dirt);
+            Fill (30.0 + Rise * Float (K), 20.0, 64.0, 64.0, Ground_Row + K - 1, Ground_Row + K - 1, Grass);
+         end loop;
+         Changed_World;
+         Hours := 16.0 * 24.0;
+         Place_Stake (Stake_P, 12, 42);
+         Lay_Path ((20.5, 17.5, Ground_M), (40.0, 17.5, Ground_M), Laid);
+         Zone_Stockpile (21.0, 15.0, 25.0, 17.0, Placed);
+         if Row = Up_The_Hill and then Steep then
+            Lay_Path ((33.0, 40.0, Hill_Z (33.0)), (47.0, 42.0, Hill_Z (47.0)), Laid);
+         elsif Row = Up_The_Hill then
+            Lay_Path ((33.0, 40.0, Hill_Z (33.0)), (55.0, 43.0, Hill_Z (55.0)), Laid);
+         else
+            Lay_Path ((44.0, 27.0, Hill_Z (44.0)), (48.0, 61.0, Hill_Z (48.0)), Laid);
+         end if;
+         Build_Paths_Now;
+         Index_All;
+         case Row is
+            when Up_The_Hill => Zone_Housing (32.0, 41.0, (if Steep then 50.0 else 58.0), 55.0, Lots);   --  north of the path
+            when Uphill      => Zone_Housing (45.2, 29.0, 62.5, 60.0, Lots);       --  uphill of it
+            when Downhill    => Zone_Housing (43.5, 29.0, 33.0, 60.0, Lots);       --  downhill of it
+         end case;
+         for I in 3 .. 5 loop
+            Set_Job (I, Forester);
+         end loop;
+         Run (2);
+         case How is
+            when On_The_Spot => Build_Homes_Now;
+            when Last_First  => Build_Homes_Now (Last_First => True);
+            when By_The_Band =>
+               Supply (Stone, 400, Placed);
+               for S in 1 .. 4 * 1_440 loop
+                  Run (1);
+                  if Data = null and then House_Count > 0
+                    and then (for some H in 1 .. House_Count => House_At (H).Phase = Ground)
+                    and then Zone_Sheer_Count (House_At (1).Zone).Stone >= 20
+                  then
+                     --  (saved with its ground part made, the first minute twenty block columns of it are topped
+                     --  with laid stone and a hovel's ground is still to make; and loaded: the same bytes; the band
+                     --  goes on from it)
+                     Saved_Part := True;
+                     Data := new Bytes'(Save);
+                     declare
+                        Ok : Boolean;
+                     begin
+                        Load (Data.all, Ok);
+                        Saved_Same := Ok and then Save = Data.all;
+                     end;
+                  end if;
+                  exit when House_Count > 0 and then (for all H in 1 .. House_Count => House_At (H).Phase /= Ground);
+               end loop;
+         end case;
+         Read (T);
+         return T;
+      end Made;
+      --  one hovel on the level meadow, the land behind its ground dug six blocks lower once it is begun: a
+      --  terrace two metres wide, open at its north end by a flight of earth (so that it is no pit)
+      --  With a bank instead, raise a ridge behind the same house.
+      --  Both ends taper one row at a time to the unaltered meadow.
+      function Rear_Bank (Stepped : Boolean; Ridge : Natural := 0; Crown : Boolean := False) return Tally is
+         T : Tally;
+         Laid, Lots : Natural;
+      begin
+         Set_Up (With_Bushes => False, With_Labour => True);
+         Set_Site_Steps (Stepped);
+         Set_Site_Crown (Crown);
+         Build_Paths_Now;
+         Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+         Build_Paths_Now;
+         Zone_Housing (44.6, 22.0, 55.0, 56.0, Lots);
+         Run (3);                                            --  (the first is begun)
+         if House_Count = 0 then
+            return T;
+         end if;
+         declare
+            V  : constant House_View := House_At (1);
+            Xb : constant Integer := B (Float'Max (V.Corner (3).X, V.Corner (4).X) - 0.01);   --  its back wall's block column
+            Y0 : constant Float := Float'Min (V.Corner (3).Y, V.Corner (4).Y) - 1.5;
+            Y1 : constant Float := Float'Max (V.Corner (3).Y, V.Corner (4).Y) + 1.5;
+            X0 : constant Float := Float (Xb + 3) * 0.25 + 0.01;     --  from the block column beyond its ground's rim
+         begin
+            if Ridge = 0 then
+               Fill (X0, Y0, X0 + 2.0, Y1, Ground_Row - 6, Ground_Row - 1, Air);
+               for K in 1 .. 5 loop
+                  Fill (X0, Y1 + 0.5 * Float (K - 1), X0 + 2.0, Y1 + 0.5 * Float (K), Ground_Row - 6 + K, Ground_Row - 1, Air);
+               end loop;
+            else
+               for K in 1 .. Ridge loop
+                  Fill (X0, Y0 + 1.0 + 0.25 * Float (K), X0 + 5.0, Y1 - 1.0 - 0.25 * Float (K),
+                        Ground_Row + K - 1, Ground_Row + K - 1, Dirt);
+               end loop;
+            end if;
+         end;
+         Changed_World;
+         Build_Homes_Now;
+         Read (T);
+         return T;
+      end Rear_Bank;
+      Off_A, On_A, On_A_Last, Off_B, On_B, On_B_Last, On_B_Band, Off_C, On_C, Off_D, On_D : Tally;
+      function Clean (T : Tally) return Boolean is
+        (T.Sheer = 0 and then T.Off = 0 and then T.Bare = 0 and then T.Pits = 0 and then T.Raw = 0 and then T.Proud = 0);
+   begin
+      New_Line;
+      Put_Line ("a hovel's walls stepped (2026-12-14):");
+      Off_A := Made (Row => Uphill, Stepped => False, How => On_The_Spot);
+      On_A := Made (Row => Uphill, Stepped => True, How => On_The_Spot);
+      On_A_Last := Made (Row => Uphill, Stepped => True, How => Last_First);
+      Check (Off_A.Houses >= 3 and then Off_A.Sheer >= 20 and then Off_A.By_Land >= 20 and then Off_A.Off = 0,
+             "hovels uphill of a path along a hillside of a block a metre, each walled on its own rim (Set_Site_Steps"
+             & " off): " & Img (Off_A.Sheer) & " block columns of stone stand sheer for more than a lift, the highest"
+             & Off_A.Most'Image & " blocks, against the land behind them (" & Img (Off_A.By_Land) & " of their sides)");
+      Check (On_A.Houses = Off_A.Houses and then Clean (On_A) and then On_A.Stone > Off_A.Stone and then On_A.Steps > 100
+             and then On_A.Spots > 1_000,
+             "with the rule the rim is a lift and the land's column behind it holds the rest: none sheer (" & Img (On_A.Sheer)
+             & " of " & Img (On_A.Stone) & " block columns topped with stone, " & Img (Off_A.Stone) & " before); planned"
+             & " again as built no block column asks anything (" & Img (On_A.Off) & "); every step walled (" & Img (On_A.Bare)
+             & " of " & Img (On_A.Steps) & " bare), no yard a pit (" & Img (On_A.Pits) & " of " & Img (On_A.Spots)
+             & " spots), nothing raw or proud between two (" & Img (On_A.Raw) & ", " & Img (On_A.Proud) & ")");
+      Check (On_A_Last.Houses = On_A.Houses and then Clean (On_A_Last) and then On_A_Last.Sig = On_A.Sig,
+             "the last hovel's ground made first: the same ground, every block column's top and whether it is stone");
+      Off_B := Made (Row => Up_The_Hill, Stepped => False, How => On_The_Spot);
+      On_B := Made (Row => Up_The_Hill, Stepped => True, How => On_The_Spot);
+      On_B_Last := Made (Row => Up_The_Hill, Stepped => True, How => Last_First);
+      Check (Off_B.Houses >= 3 and then Off_B.Sheer >= 20 and then Off_B.By_Site >= 20 and then Off_B.Off = 0,
+             "hovels beside a path up that hillside, each floor more than a lift over the last one's, without the rule: "
+             & Img (Off_B.Sheer) & " block columns sheer, the highest" & Off_B.Most'Image & " blocks, between two sites ("
+             & Img (Off_B.By_Site) & " of their sides)");
+      Check (On_B.Houses = Off_B.Houses and then Clean (On_B) and then On_B.Stone > Off_B.Stone and then On_B.Sides >= 2,
+             "with the rule the first lift stands on the lower site's rim and the rest is the higher site's rim: none"
+             & " sheer (" & Img (On_B.Sheer) & " of " & Img (On_B.Stone) & " block columns topped with stone); none asks"
+             & " anything planned again (" & Img (On_B.Off) & "); " & Img (On_B.Bare) & " of " & Img (On_B.Steps)
+             & " steps bare, " & Img (On_B.Pits) & " of " & Img (On_B.Spots) & " spots a pit, " & Img (On_B.Raw)
+             & " block columns raw and " & Img (On_B.Proud) & " proud between two");
+      Check (On_B_Last.Houses = On_B.Houses and then Clean (On_B_Last) and then On_B_Last.Sig = On_B.Sig,
+             "the last hovel's ground made first: the same ground");
+      On_B_Band := Made (Row => Up_The_Hill, Stepped => True, How => By_The_Band);
+      Check (On_B_Band.Houses = On_B.Houses and then On_B_Band.Ready and then Clean (On_B_Band) and then On_B_Band.Sig = On_B.Sig,
+             "made by the band, a bout at a time: every hovel's ground ready, and the same ground as made on the spot ("
+             & Img (On_B_Band.Sheer) & " sheer, " & Img (On_B_Band.Off) & " off their plan, " & Img (On_B_Band.Pits) & " of "
+             & Img (On_B_Band.Spots) & " spots a pit)");
+      Check (Saved_Part and then Saved_Same,
+             "saved with that ground part made and loaded: the same bytes (a site keeps nothing of its walls: what is"
+             & " built reads as built)");
+      Off_C := Made (Row => Downhill, Stepped => False, How => On_The_Spot);
+      On_C := Made (Row => Downhill, Stepped => True, How => On_The_Spot);
+      Check (Off_C.Houses >= 3 and then Off_C.Sheer > 0 and then Off_C.By_Path > 0 and then Off_C.By_Land = 0
+             and then On_C.Sheer = Off_C.Sheer and then On_C.By_Path = Off_C.By_Path and then On_C.By_Land = 0
+             and then On_C.Off = 0 and then On_C.Bare = 0 and then On_C.Pits = 0,
+             "hovels downhill of the path along the hill, their front rims holding the path's bank: left as it was, the"
+             & " block column beyond being the path's (" & Img (On_C.Sheer) & " block columns sheer with the rule, "
+             & Img (Off_C.Sheer) & " without, all against the path)");
+      Off_D := Rear_Bank (Stepped => False);
+      On_D := Rear_Bank (Stepped => True);
+      Check (Off_D.Houses >= 1 and then Off_D.Sheer >= 10 and then Off_D.Most = 6 and then Off_D.By_Land >= 10,
+             "a hovel on the level meadow with the land behind it dug six blocks lower, without the rule: its rim stands "
+             & Img (Off_D.Most) & " blocks of stone sheer over that land on " & Img (Off_D.Sheer) & " block columns");
+      Check (On_D.Houses = Off_D.Houses and then On_D.Sheer = 0 and then On_D.Off = 0 and then On_D.Pits = 0
+             and then On_D.Bare <= Off_D.Bare and then On_D.Stone > Off_D.Stone,
+             "with the rule the rim is the last lift and the land's column beside it a ledge of stone a lift over the"
+             & " lower ground: none sheer (" & Img (On_D.Sheer) & " of " & Img (On_D.Stone) & " block columns topped with"
+             & " stone), none asks anything planned again (" & Img (On_D.Off) & "), no pit (" & Img (On_D.Pits) & " of "
+             & Img (On_D.Spots) & " spots)");
+      declare
+         High : constant Tally := Rear_Bank (True, Ridge => 9);
+         Low  : constant Tally := Rear_Bank (True, Ridge => 9, Crown => True);
+         Tall : constant Tally := Rear_Bank (True, Ridge => 10, Crown => True);
+      begin
+         Check (High.Sheer > 0 and then High.Most = 5 and then Low.Houses = High.Houses
+                and then Clean (Low) and then Tall.Most = 6 and then Tall.Bare = 0,
+                "two metre lifts can leave one step of earth above them, never two. Greatest faces"
+                & High.Most'Image & Low.Most'Image & Tall.Most'Image & ", bare"
+                & Low.Bare'Image & Tall.Bare'Image & ", off plan" & Low.Off'Image);
+      end;
+      --  the further lifts inward, on the site's own yard (Set_Site_Inward)
+      declare
+         In_C : constant Tally := Made (Row => Downhill, Stepped => True, How => On_The_Spot, Inward => True);
+         In_C_Last : constant Tally := Made (Row => Downhill, Stepped => True, How => Last_First, Inward => True);
+         In_C_Band : constant Tally := Made (Row => Downhill, Stepped => True, How => By_The_Band, Inward => True);
+         On_S : constant Tally := Made (Row => Up_The_Hill, Stepped => True, How => On_The_Spot, Steep => True);
+         In_S : constant Tally := Made (Row => Up_The_Hill, Stepped => True, How => On_The_Spot, Inward => True, Steep => True);
+         In_S_Last : constant Tally := Made (Row => Up_The_Hill, Stepped => True, How => Last_First, Inward => True, Steep => True);
+      begin
+         Check (In_C.Houses = Off_C.Houses and then Clean (In_C) and then In_C.Stone > On_C.Stone and then On_C.Sheer > 0
+                and then In_C.Spots > 1_000,
+                "the further lifts inward, on the site's own yard (Set_Site_Inward): the hovels downhill of the path, their"
+                & " front rims holding its bank, none sheer (" & Img (In_C.Sheer) & " of " & Img (In_C.Stone)
+                & " block columns topped with stone; " & Img (On_C.Sheer) & " with it off); none asks anything planned again ("
+                & Img (In_C.Off) & "), " & Img (In_C.Bare) & " of " & Img (In_C.Steps) & " steps bare, " & Img (In_C.Pits)
+                & " of " & Img (In_C.Spots) & " spots a pit");
+         Check (Clean (In_C_Last) and then In_C_Last.Sig = In_C.Sig and then In_C_Band.Ready and then Clean (In_C_Band)
+                and then In_C_Band.Sig = In_C.Sig,
+                "the last hovel's ground made first, and all of it made by the band: the same ground each way ("
+                & Img (In_C_Band.Pits) & " of " & Img (In_C_Band.Spots) & " spots a pit with the band about)");
+         Check (On_S.Houses >= 2 and then On_S.Sheer >= 10 and then On_S.By_Site >= 10 and then In_S.Houses = On_S.Houses
+                and then Clean (In_S) and then In_S.Stone > On_S.Stone,
+                "two hovels beside a path up a hillside of a block every seventy-five centimetres, their floors three lifts"
+                & " apart: with the first lift on the lower site's rim and the rest on the higher one's rim alone, "
+                & Img (On_S.Sheer) & " block columns sheer (" & Img (On_S.By_Site) & " sides between the two); with the"
+                & " further lifts on the higher site's yard none (" & Img (In_S.Sheer) & " of " & Img (In_S.Stone) & "), none"
+                & " off its plan (" & Img (In_S.Off) & "), " & Img (In_S.Bare) & " steps bare, " & Img (In_S.Pits) & " of "
+                & Img (In_S.Spots) & " spots a pit");
+         Check (Clean (In_S_Last) and then In_S_Last.Sig = In_S.Sig,
+                "the higher hovel's ground made first: the same ground");
+      end;
+      --  A level landing, two stone treads and a path on the same
+      --  row as the top tread. The old final pass shaves both off.
+      for Keep in Boolean loop
+         declare
+            Laid, Lots, Stone_Tops : Natural := 0;
+            Edge : constant Integer := B (43.5);
+         begin
+            Reset;
+            Set_Labour (True);
+            Set_Zone_Level (False);
+            Set_Door_Meet (True);
+            Set_Door_Treads (Keep);
+            Set_Path_Level (True);
+            Set_Paths_Meet (True);
+            Set_Stair_Landing (True);
+            Meadow;
+            Fill (43.25, 19.0, 45.0, 59.0, Ground_Row, Ground_Row + 1, Dirt);
+            Changed_World;
+            Hours := 16.0 * 24.0;
+            Place_Stake (Stake_P, 6, 3);
+            Lay_Path ((44.0, 20.0, Ground_M + 0.5), (44.0, 58.0, Ground_M + 0.5), Laid);
+            Build_Paths_Now;
+            Zone_Housing (43.5, 29.0, 33.0, 40.0, Lots);
+            Build_Homes_Now (As_Laid => True);
+            if House_Count = 1 then
+               declare
+                  Mid : constant Integer := B (House_At (1).Door.Y);
+               begin
+                  for Y in Mid - 2 .. Mid + 1 loop
+                     for X in Edge - 2 .. Edge - 1 loop
+                        if Get (X, Y, Ground_Row + (X - (Edge - 2))) = Fieldstone then
+                           Stone_Tops := Stone_Tops + 1;
+                        end if;
+                     end loop;
+                  end loop;
+               end;
+            end if;
+            Check (Lots = 1 and then House_Count = 1 and then House_Design (1).Door_Run = 5
+                   and then Stair_Landings.Ways = 1 and then Stair_Landings.Uneven = 0
+                   and then Stone_Tops = (if Keep then 8 else 0),
+                   "a graded flight meeting its path, keep treads " & Keep'Image
+                   & "," & Lots'Image & " lots," & Stone_Tops'Image & " of eight stone treads");
+            --  The same lane relaid at floor level no longer meets
+            --  the old stair. Regrade it across all four columns.
+            if Keep and then House_Count = 1 then
+               declare
+                  Mid : constant Integer := B (House_At (1).Door.Y);
+               begin
+                  for X in Edge .. Edge + 3 loop
+                     for Y in Mid - 6 .. Mid + 5 loop
+                        Set (X, Y, Ground_Row + 1, Air);
+                        Set (X, Y, Ground_Row, Air);
+                        Set (X, Y, Ground_Row - 1, Grass);
+                     end loop;
+                  end loop;
+                  Set_Path_Verge (Path_Verge);
+                  Run (1);
+                  Build_Paths_Now;
+                  Check (Stair_Landings.Ways = 1 and then Stair_Landings.Uneven = 0
+                         and then (for all Y in Mid - 2 .. Mid + 1 =>
+                           (for all X in Edge - 2 .. Edge + 3 =>
+                             Ground_Top (X, Y) = Ground_Row - 1 and then Get (X, Y, Ground_Row - 1) = Footpath)),
+                         "the lower path still remakes the old flight across the whole doorway");
+               end;
+            end if;
+         end;
+      end loop;
+      --  Two faults from docs/production/Timber_review.md, Steps on the hill.
+      --  The first house has already paid for a bank beside the rise
+      --  4,5,5,4 (or a footing beside the hollow -3,-2,-2,-3).
+      --  Only the middle two columns will change when the lane is cut.
+      declare
+         Edge : constant Integer := B (43.5);
+         Y0   : constant Integer := B (34.0);
+         Pad  : constant := Ground_Row - 1;
+         procedure Later_Landing (Hollow, Repair : Boolean) is
+            Laid, Lots, Lifted, Added, Cuts : Natural;
+            Row : constant Integer := Pad + (if Hollow then -3 else 4);
+            Label : constant String := (if Hollow then "exposed footings" else "an extra ledge")
+              & ", repair " & Repair'Image;
+            function Wall (Remade : Boolean) return Boolean is
+            begin
+               for Y in Y0 .. Y0 + 3 loop
+                  declare
+                     Old : constant Boolean := not Remade and then Y in Y0 + 1 .. Y0 + 2;
+                     Bank : constant Integer := Row + Boolean'Pos (Old);
+                     Ledge : constant Integer := (if Old and then not Hollow then Row else Pad);
+                  begin
+                     if Ground_Top (Edge - 1, Y) /= Integer'Max (Pad, Bank)
+                       or else (for some Z in Integer'Min (Pad, Bank) + 1 .. Integer'Max (Pad, Bank) =>
+                                  Get (Edge - 1, Y, Z) /= Fieldstone)
+                       or else (Hollow and then Get (Edge - 1, Y, Bank) = Fieldstone)
+                       or else Ground_Top (Edge - 2, Y) /= Ledge
+                       or else (for some Z in Pad + 1 .. Ledge => Get (Edge - 2, Y, Z) /= Fieldstone)
+                     then
+                        return False;
+                     end if;
+                  end;
+               end loop;
+               return True;
+            end Wall;
+            function Sound return Boolean is
+              (House_Count = 2 and then Stair_Landings.Ways = 2 and then Stair_Landings.Uneven = 0
+               and then (for all X in Edge .. Edge + 3 =>
+                 (for all Y in Y0 .. Y0 + 3 => Ground_Top (X, Y) = Row and then Get (X, Y, Row) = Footpath))
+               and then Wall (Repair) and then Site_Off_Plan (1) = (if Repair then 0 elsif Hollow then 2 else 4)
+               and then Site_Off_Plan (2) = 0
+               and then (for all H in 1 .. 2 => Zone_Sheer_Count (House_At (H).Zone).Sheer = 0)
+               and then Landing_Blocks_Lifted = Lifted + (if Repair and not Hollow then 10 else 0)
+               and then Landing_Blocks_Laid = Added + (if Repair and Hollow then 2 else 0));
+         begin
+            Reset;
+            Set_Labour (True);
+            Set_Site_Steps (True);
+            Set_Site_Inward (True);
+            Set_Site_Setback (True);
+            Set_Door_Meet (True);
+            Set_Door_Treads (True);
+            Set_Stair_Landing (True);
+            Set_Landing_Walls (Repair);
+            Meadow;
+            for K in 1 .. (if Hollow then 2 else 5) loop
+               declare
+                  Z : constant Integer := (if Hollow then Ground_Row - K else Pad + K);
+               begin
+                  Fill (43.25, 33.0 + 0.25 * Float (K), 64.0, 36.0 - 0.25 * Float (K), Z, Z, (if Hollow then Air else Grass));
+               end;
+            end loop;
+            if Hollow then
+               Fill (43.25, 34.0, 64.0, 34.25, Row + 1, Row + 1, Air);
+               Fill (43.25, 34.75, 64.0, 35.0, Row + 1, Row + 1, Air);
+            end if;
+            Hours := 16.0 * 24.0;
+            Place_Stake (Stake_P, 6, 3);
+            Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+            Build_Paths_Now;
+            Index_All;
+            Zone_Housing (43.5, 29.0, 33.0, 40.0, Lots);
+            Build_Homes_Now (As_Laid => True);
+            Check (House_Count = 1 and then House_At (1).Got (Stone) > 0 and then Site_Off_Plan (1) = 0
+                   and then Wall (False) and then Ground_Top (Edge, Y0 + 1) = Row + 1,
+                   "first house has a complete stone bank before the opposite landing, " & Label);
+            Lifted := Landing_Blocks_Lifted;
+            Added := Landing_Blocks_Laid;
+            Cuts := Landing_Columns_Cut;
+            Zone_Housing (44.6, 31.0, 55.0, 42.0, Lots);
+            Build_Homes_Now (As_Laid => True);
+            Check (Landing_Columns_Cut = Cuts + 8 and then Sound,
+                   "opposite landing cuts eight path columns and retains both corners, " & Label
+                   & ", lifted" & Integer'Image (Landing_Blocks_Lifted - Lifted)
+                   & ", laid" & Integer'Image (Landing_Blocks_Laid - Added));
+            --  Pave the same metre again. No second charge or recovery.
+            Fill (43.5, 34.0, 44.5, 35.0, Row, Row, Grass);
+            Build_Paths_Now;
+            Check (Landing_Columns_Cut = Cuts + 8 and then Sound, "same path relaid without any more work on the wall, " & Label);
+         end Later_Landing;
+      begin
+         for Repair in Boolean loop
+            Later_Landing (Hollow => False, Repair => Repair);
+            Later_Landing (Hollow => True, Repair => Repair);
+         end loop;
+         Set_Landing_Walls (False);
+      end;
+      --  Seed 3 puts the first hovel two columns west of the path. The column
+      --  under the eaves must stay open. The path climbs past one jamb but is
+      --  level at the door. A ditch just behind the back apron can box it in.
+      declare
+         procedure Narrow (Rule : Boolean; Rise : Positive; Boxed : Boolean := False;
+                           Shift_Along : Integer := 0) is
+            Laid, Lots : Natural;
+            T : Tally;
+            Shift : constant Boolean := Rule and then Rise > Square_Lift_B and then not Boxed;
+            Run_B : constant := 2;
+            Peak_X : constant Integer := B (43.5);
+            Peak_Y : constant Integer := B (34.25);
+         begin
+            Reset;
+            Set_Labour (True);
+            Set_Site_Steps (True);
+            Set_Site_Inward (True);
+            Set_Site_Setback (Rule);
+            Meadow;
+            for K in 1 .. Rise loop
+               Fill (43.25, 33.0 + 0.25 * Float (K), 64.0, 36.0 - 0.25 * Float (K),
+                     Ground_Row + K - 1, Ground_Row + K - 1, Grass);
+            end loop;
+            if Boxed then
+               Fill (36.25, 29.0, 36.5, 40.0, Ground_Row - 1, Ground_Row - 1, Water);
+            elsif Shift_Along = 1 then
+               Fill (36.25, 29.5, 36.5, 29.75, Ground_Row - 1, Ground_Row - 1, Water);
+            elsif Shift_Along = -1 then
+               Fill (36.25, 35.5, 36.5, 35.75, Ground_Row - 1, Ground_Row - 1, Water);
+            end if;
+            Hours := 16.0 * 24.0;
+            Place_Stake (Stake_P, 6, 3);
+            Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+            Build_Paths_Now;
+            Index_All;
+            Zone_Housing (43.5, 29.0, 33.0, 40.0, Lots);
+            declare
+               F : constant Castle.Buildings.House := (if Lots = 1 then Lot_Design (1) else (others => <>));
+            begin
+               Build_Homes_Now;
+               Read (T);
+               Check (Lots = 1 and then F.Door_Run = Run_B + Boolean'Pos (Shift)
+                      and then F.Fy = B (30.0) + Shift_Along
+                      and then T.Houses = 1 and then T.Ready and then House_Design (1).Fx = F.Fx
+                      and then House_Design (1).Fy = F.Fy and then House_At (1).Rise = 0
+                      and then Ground_Top (F.Fx + 1, Peak_Y) = Ground_Row - 1
+                      and then Get (Peak_X, Peak_Y, Ground_Row + Rise - 1) = Footpath
+                      and then (if Shift or else Rise <= Square_Lift_B then Clean (T)
+                                else T.Sheer > 0 and then T.Most = Rise and then T.By_Path > 0),
+                      "a narrow yard below a path rising" & Rise'Image & " blocks, setback " & Rule'Image
+                      & ", boxed " & Boxed'Image & ", sideways" & Shift_Along'Image & "," & Lots'Image & " lots," & F.Door_Run'Image
+                      & " columns before the door," & T.Sheer'Image & " sheer," & T.Off'Image & " off plan");
+            end;
+         end Narrow;
+      begin
+         Narrow (False, 5);
+         Narrow (True, 5);
+         Narrow (True, 4);
+         Narrow (True, 5, Boxed => True);
+         Narrow (True, 5, Shift_Along => 1);
+         Narrow (True, 5, Shift_Along => -1);
+      end;
+      Set_Site_Setback (False);
+      Set_Site_Inward (False);
+      Set_Site_Steps (False);
+      Set_Labour (False);
+   end Site_Step_Checks;
+
+   procedure Kit_Checks is
+      package EQ renames Castle.Equipment;
+      use type EQ.Kit;
+      use type EQ.Action;
+      use type EQ.Hand_Work;
+      use type EQ.Tool;
+      use type EQ.Project;
+      use type EQ.Ingredient;
+
+      procedure Step is
+      begin
+         Hours := Hours + Long_Float (Tick_S) / 60.0;
+         Advance (Tick_S, Hours);
+      end Step;
+
+      procedure Replay (I : Positive; What : String) is
+         Work : constant EQ.Hand_Work := Kitchen_And_Kit (I);
+         Kit : constant EQ.Kit := Owned_Kit (I);
+         Claim : constant EQ.Kit := Claimed_Kit (I);
+         Wanted : constant EQ.Kit := Requested_Kit (I);
+         Data : constant Bytes := Save;
+         Ok : Boolean;
+      begin
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Owned_Kit (I) = Kit and then Claimed_Kit (I) = Claim
+                and then Wanted = Requested_Kit (I) and then Work = Kitchen_And_Kit (I),
+                What & " resumes with the same hands, duty and stock");
+      end Replay;
+
+      procedure Until_Work (I : Positive; Kind : EQ.Action) is
+      begin
+         for K in 1 .. 90 * Tick_Hz loop
+            Step;
+            exit when Kitchen_And_Kit (I).Kind = Kind and then Kitchen_And_Kit (I).Progress > 0.3;
+         end loop;
+         Check (Kitchen_And_Kit (I).Kind = Kind, "worker" & I'Image & " reaches " & Kind'Image);
+      end Until_Work;
+
+      Placed : Natural;
+      Ok : Boolean;
+   begin
+      Put_Line ("returning job tools and lifting food for the pot:");
+      declare
+         package WR renames Castle.Workrooms;
+         use type WR.Store_Stage;
+         Returns_Match : Boolean := True;
+      begin
+         for Stage in WR.Store_Stage loop
+            for N in 0 .. (if Stage = WR.Covered then EQ.Rack_Count'Last else 0) loop
+               declare
+                  S : constant WR.Timber_Store := (WR.Right_Wall, Stage, N);
+               begin
+                  Returns_Match := Returns_Match and then WR.Loose_Logs (S) = (if Stage = WR.Frame_Log then 1 else N)
+                    and then WR.Loose_Straw (S) = (if Stage = WR.Roof_Straw then 1 else 0);
+               end;
+            end loop;
+         end loop;
+         Check (Returns_Match, "taking down a timber store recovers only loose stock and unfitted materials");
+      end;
+      declare
+         package R renames Castle.Recipes;
+         package D renames Castle.Design;
+         use type R.Maker_Kind;
+         use type D.Building_Ref;
+      begin
+         for P in R.Joinery_Project loop
+            declare
+               Row : D.Recipe_Row renames D.Recipe_Rows (R.Shop_Row (P));
+               Maker : constant R.Maker := R.Made_By (R.Shop_Row (P));
+               Result : constant D.Thing_Id :=
+                 (case P is
+                     when EQ.Workbench => D.Thing_Workbench, when EQ.Make_Bucket => D.Thing_Bucket,
+                     when EQ.Carve_Ladle | EQ.Carve_Roll => D.Thing_Tools,
+                     when EQ.Make_Table => D.Thing_Trestle_Table, when EQ.Make_Stool => D.Thing_Stool,
+                     when EQ.Make_Shelves => D.Thing_Shelves,
+                     when EQ.Make_Smoking_Rack => D.Thing_Smoking_Rack);
+            begin
+               Check (Maker.Kind = R.By_Trade and then Maker.Trade = As_Carpenter
+                      and then Row.At_Place = D.Bld_Carpenter_Workshop and then R.Filled (Row.Inputs) = 1
+                      and then R.As_Kind (Row.Inputs (1)) = Wood and then R.Filled (Row.Needs) = 0
+                      and then R.Timber (P) = (case P is
+                         when EQ.Workbench => 4, when EQ.Make_Table => 3, when EQ.Make_Stool => 1, when others => 2)
+                      and then R.Filled (Row.Outputs) = 1 and then Row.Outputs (1).N = 1
+                      and then Row.Outputs (1).Any (Result), P'Image & " matches the carpenter's design recipe");
+            end;
+         end loop;
+      end;
+      Set_Up (With_Bushes => False);
+      Set_Tool_Making (True);
+      Step;
+      Set_Job (1, Cook);
+      Set_Job (2, Cook);
+      Check (Tools_Short (EQ.Ladle) = 1 and then not Bench_Built and then Bench_Wood = 0
+             and then Bench_Order = EQ.No_Project, "two cooks need one more ladle, no workshop yet");
+      Set_Job (1, Porter);
+      for J in 2 .. 5 loop
+         Set_Job (J, Porter);
+      end loop;
+      Check (Tools_Short (EQ.Ladle) = 0 and then Tools_Short (EQ.Bucket) = 1 and then Tools_Short (EQ.Pickaxe) = 1,
+             "only genuine shortages survive a change of work");
+      Run (30);
+      Check (Tools_Made (EQ.Bucket) = 0 and then Kit_Supply (EQ.Bucket) = EQ.Opening (EQ.Bucket),
+             "the square cannot issue a fifth bucket without a carpenter");
+      Set_Up (With_Bushes => False);
+      Step;
+      declare
+         P : constant Vec3 := Kit_Hook (EQ.Bow) - (0.0, 0.0, 0.88);
+         Waited, Overlap : Boolean := False;
+      begin
+         for J in 1 .. 2 loop
+            Hold_Still (J, P + (2.5, (if J = 1 then -0.3 else 0.3), 0.0), 0.0);
+            Set_Job (J, Hunter);
+         end loop;
+         for K in 1 .. 20 * Tick_Hz loop
+            Step;
+            Overlap := Overlap or else
+              (Kitchen_And_Kit (1).Kind = EQ.Take_Tool and then Kitchen_And_Kit (2).Kind = EQ.Take_Tool);
+            for J in 1 .. 2 loop
+               if not Waited and then Status (J) = "waiting for room at the tool rack" then
+                  Waited := Claimed_Kit (J) (EQ.Bow) and then Doing (J) = Standing;
+                  Replay (J, "a wait beside an occupied hook");
+               end if;
+            end loop;
+            exit when Owned_Kit (1) (EQ.Bow) and then Owned_Kit (2) (EQ.Bow);
+         end loop;
+         Check (Waited and then not Overlap and then Owned_Kit (1) (EQ.Bow) and then Owned_Kit (2) (EQ.Bow),
+                "two hunters keep their claims and take turns at the same hook");
+      end;
+      Set_Up (With_Bushes => False);
+      Set_Job (1, Hunter);
+      Set_Job (2, Hunter);
+      Set_Job (5, Forester);
+      Step;
+      Set_Job (3, Hunter);
+      Set_Job (4, Hunter);
+      Step;
+      Check (Claimed_Kit (3) (EQ.Bow) and then not Claimed_Kit (4) (EQ.Bow)
+             and then Kit_On_Rack (EQ.Bow) = 1 and then Owned_Kit (3) = EQ.Empty,
+             "only one of two hunters reserves the last bow and it stays on the rack");
+      Replay (3, "the walk to the last bow");
+      Until_Work (3, EQ.Take_Tool);
+      Replay (3, "a pickup");
+      Set_Job (3, Gatherer);
+      Check (Claimed_Kit (3) = EQ.Empty and then Owned_Kit (3) = EQ.Empty,
+             "a cancelled pickup releases the bow before it changes hands");
+      Until_Work (4, EQ.Take_Tool);
+      for K in 1 .. Tick_Hz loop
+         Step;
+      end loop;
+      Check (Owned_Kit (4) = Kit_For (Hunter) and then Kit_On_Rack (EQ.Bow) = 0,
+             "the waiting hunter takes the last bow");
+      Set_Job (5, Porter);
+      Until_Work (5, EQ.Return_Tool);
+      Check (Kitchen_And_Kit (5).Which = EQ.Axe and then Owned_Kit (5) = Kit_For (Forester),
+             "a reassigned builder still owns the axe and tools at the start of the return");
+      Replay (5, "a return");
+      Set_Job (5, Forester);
+      Check (Owned_Kit (5) = Kit_For (Forester) and then Claimed_Kit (5) = EQ.Empty,
+             "cancelling the return keeps both tools");
+      Set_Job (5, Porter);
+      Until_Work (5, EQ.Take_Tool);
+      Check (Owned_Kit (5) = EQ.Empty and then Kit_On_Rack (EQ.Axe) = EQ.Opening (EQ.Axe)
+             and then Kit_On_Rack (EQ.Builders_Roll) = EQ.Opening (EQ.Builders_Roll),
+             "the old tools are returned before collecting new ones");
+      for K in 1 .. 5 * Tick_Hz loop
+         Step;
+      end loop;
+      Check (Owned_Kit (5) = Kit_For (Porter), "the porter has a bucket and pickaxe");
+      Set_Job (5, Unassigned);
+      for K in 1 .. 12 * Tick_Hz loop
+         Step;
+      end loop;
+      Check (Owned_Kit (5) = EQ.Empty, "leaving work returns the tools");
+
+      Set_Up (With_Needs => True, With_Bushes => False);
+      Hours := 16.0 * 24.0 + 7.0;
+      Step;
+      Set_Job (1, Forester);
+      Step;
+      Check (Claimed_Kit (1) (EQ.Builders_Roll), "the builder's tools are reserved while walking");
+      Hours := 17.0 * 24.0 + 1.0;
+      Step;
+      Check (Claimed_Kit (1) = EQ.Empty and then Kit_On_Rack (EQ.Builders_Roll) = EQ.Opening (EQ.Builders_Roll),
+             "bedtime releases an uncollected roll");
+      Hours := 17.0 * 24.0 + 9.0;
+      Until_Work (1, EQ.Take_Tool);
+
+      Set_Up (With_Beds => True, With_Bushes => False);
+      Hours := 16.0 * 24.0 + 7.0;
+      Zone_Camp ((27.0, 38.0, Ground_M), Ok);
+      Build_Camp_Now;
+      Supply (Straw, 12, Placed);
+      for J in 1 .. 4 loop
+         Set_Job (J, Hunter);
+      end loop;
+      Run (120);
+      Check (Has_Bed (4) and then not Owned_Kit (4) (EQ.Bow) and then Kit_On_Rack (EQ.Bow) = 0,
+             "the fourth hunter makes a bed while all three bows are out");
+
+      Set_Up (With_Bushes => False);
+      declare
+         P : constant Vec3 := Kit_Rack;
+      begin
+         Step;
+         Fill (P.X - 1.2, P.Y - 1.2, P.X + 1.2, P.Y + 1.2, Ground_Row, Ground_Row + 12, Granite);
+         Changed_World;
+         Set_Job (1, Hunter);
+         Run (12);
+         Check (Owned_Kit (1) = EQ.Empty and then Claimed_Kit (1) = EQ.Empty,
+                "a blocked rack neither issues nor holds a bow");
+         Fill (P.X - 1.2, P.Y - 1.2, P.X + 1.2, P.Y + 1.2, Ground_Row, Ground_Row + 12, Air);
+         Changed_World;
+         Until_Work (1, EQ.Take_Tool);
+      end;
+
+      --  The next pot has one shared allowance for fish and joints.
+      Set_Up (With_Needs => True);
+      Set_Cook_Hold (True);
+      Zone_Camp ((30.0, 24.0, Ground_M), Ok);
+      Set_Job (1, Cook);
+      Supply (Berries, 300, Placed);
+      Supply (Meat, 2, Placed);
+      Supply (Fish, 4, Placed);
+      Check (Ok and then Placed = 4 and then Cook_Held (Berries)
+             = (Cook_Keeps - 2 * Stew_Food (Meat) - 4 * Stew_Food (Fish)) / Stew_Food (Berries),
+             "the cook leaves surplus berries for the households when fish and meat share the pot");
+      Supply (Fish, 16, Placed);
+      Check (Placed = 16 and then Cook_Held (Berries) = Cook_Keeps / 2 / Stew_Food (Berries),
+             "a full catch still leaves half the pot for greens");
+
+      --  Re-read after each change without advancing the colony clock.
+      --  Fish fill the next pot but cannot enlarge a winter surplus.
+      Set_Winter_Store (10);
+      Check (Store_Held_Days = 0.0 and then Winter_Held (Fish) = 0,
+             "the catch cannot put berries aside while the free day is short");
+      Supply (Vegetables, 100, Placed);
+      declare
+         Surplus : constant Integer :=
+           300 * Stew_Food (Berries) + 100 * Stew_Food (Vegetables) - Food_A_Day;
+         Roots : constant Natural := (Surplus + Stew_Food (Vegetables) - 1) / Stew_Food (Vegetables);
+         Kept : constant Natural := 2 * Stew_Food (Meat) + Roots * Stew_Food (Vegetables);
+      begin
+         Check (Placed = 100 and then Winter_Held (Meat) = 2 and then Winter_Held (Vegetables) = Roots
+                and then Winter_Held (Berries) = 0 and then Winter_Held (Fish) = 0
+                and then Store_Held_Days = Float (Kept) / Float (Food_A_Day),
+                "the winter order holds both joints then whole roots and reports the same days");
+         Check (Cook_Held (Vegetables) = 57 and then Cook_Held (Berries) = 0,
+                "the cook uses fish and unreserved roots from the same stock");
+         Set_Winter_Store (0);
+         Check (Store_Held_Days = 0.0 and then Winter_Held (Meat) = 0 and then Winter_Held (Vegetables) = 0,
+                "lifting the winter order frees the same goods immediately");
+      end;
+      Set_Cook_Hold (False);
+      Check (Cook_Held (Vegetables) = 0, "the cook releases the roots before the next tick");
+
+      for Joints in Boolean loop
+         Set_Up (With_Stockpile => False, With_Needs => True);
+         Hours := 16.0 * 24.0 + 7.0;
+         --  The first pile is enclosed after delivery. All other food
+         --  and firewood are across the path, still in reach.
+         Zone_Stockpile (33.0, 15.0, 35.0, 17.0, Placed);
+         Supply (Fish, 4 * Cell_Limit (Fish), Placed);
+         Check (Placed = 4 * Cell_Limit (Fish), "four places full of fish");
+         Zone_Stockpile (21.0, 15.0, 25.0, 17.0, Placed);
+         Zone_Camp ((30.0, 24.0, Ground_M), Ok);
+         if Joints then
+            Supply (Meat, 8, Placed);
+         end if;
+         Supply (Berries, 60, Placed);
+         Supply (Wood, 3, Placed);
+         Fill (32.0, 14.0, 36.0, 18.0, Ground_Row, Ground_Row + 12, Granite);
+         Fill (33.0, 15.0, 35.0, 17.0, Ground_Row, Ground_Row + 12, Air);
+         Changed_World;
+         Set_Job (1, Cook);
+         Until_Work (1, EQ.Lift_Food);
+         Check (Ok and then Kitchen_And_Kit (1).Food = (if Joints then EQ.Red_Meat else EQ.Fruit)
+                and then Stored (Fish) = 4 * Cell_Limit (Fish),
+                "the blocked catch leaves a way to " & (if Joints then "meat" else "berries"));
+      end loop;
+
+      Set_Up (With_Needs => True, With_Trees => True);
+      Hours := 16.0 * 24.0 + 7.0;
+      Zone_Camp ((30.0, 24.0, Ground_M), Ok);
+      Supply (Meat, 8, Placed);
+      Supply (Berries, 60, Placed);
+      Supply (Wood, 3, Placed);
+      Set_Job (1, Cook);
+      Until_Work (1, EQ.Lift_Food);
+      Check (Kitchen_And_Kit (1).Food = EQ.Red_Meat and then Stored (Meat) = 8 and then Carried (1) = 0,
+             "the cook reaches for a reserved joint still in storage");
+      Replay (1, "the cook's reach");
+      Until_Work (1, EQ.Carry_Food);
+      Check (Carrying (1) = Meat and then Stored (Meat) + Carried (1) = 8,
+             "the meat leaves storage as the cook lifts it");
+      Replay (1, "the lift");
+      Set_Job (1, Gatherer);
+      Set_Job (2, Cook);
+      Until_Work (1, EQ.Return_Tool);
+      Check (Stored (Meat) = 8 and then Carried (1) = 0 and then Put_In_Pot (Meat) = 0
+             and then Owned_Kit (1) (EQ.Ladle) and then Claimed_Kit (2) = EQ.Empty,
+             "the old cook puts the meat back before returning the only ladle");
+      Until_Work (2, EQ.Take_Tool);
+      Check (not Owned_Kit (1) (EQ.Ladle) and then Claimed_Kit (2) (EQ.Ladle),
+             "the replacement cook can now take the ladle");
+      Until_Work (2, EQ.Tip_Food);
+      Replay (2, "the meat over the pot");
+      Check (Put_In_Pot (Meat) = 0 and then Carrying (2) = Meat and then Carried (2) > 0, "no meat is credited early");
+      Until_Work (2, EQ.Stir_Pot);
+      Check (Put_In_Pot (Meat) > 0 and then Put_In_Pot (Meat) + Stored (Meat) = 8
+             and then Owned_Kit (2) (EQ.Ladle), "the new cook stirs the meat with the returned ladle");
+      Replay (2, "stirring");
+      Check (Tool_Uses (2) (EQ.Ladle) = 0, "lifting, tipping and unfinished stirring leave the ladle unchanged");
+      Set_Tool_Wear (EQ.Service_After (EQ.Ladle));
+      Until_Work (2, EQ.Return_Tool);
+      Check (Tool_Uses (2) (EQ.Ladle) = EQ.Service_After (EQ.Ladle)
+             and then Owned_Kit (2) (EQ.Ladle) and then Kit_On_Rack (EQ.Ladle) = 0,
+             "the finished pot wears the only ladle and its cook brings it back");
+      Replay (2, "a worn ladle on its way back");
+      Until_Work (2, EQ.Service_Tool);
+      Replay (2, "partway through servicing the only ladle");
+      Set_Job (2, Gatherer);
+      Check (Tool_Services = 0 and then not Claimed_Kit (2) (EQ.Ladle)
+             and then Hook_Uses (EQ.Ladle, 1) = EQ.Service_After (EQ.Ladle),
+             "cancelling service leaves the worn ladle on its hook");
+      Set_Job (3, Cook);
+      Until_Work (3, EQ.Service_Tool);
+      Until_Work (3, EQ.Take_Tool);
+      Check (Tool_Services = 1 and then Kit_On_Rack (EQ.Ladle) = 1 and then Hook_Uses (EQ.Ladle, 1) = 0,
+             "the new cook finishes servicing the ladle before taking it");
+      Run (1);
+      Check (Owned_Kit (3) (EQ.Ladle) and then Kit_On_Rack (EQ.Ladle) = 0
+             and then Tool_Uses (3) (EQ.Ladle) = 0, "service gives back one sound ladle");
+
+      --  A pair of fish that turns back is on the pile or in both hands
+      --  on every tick, never neither and never both.
+      Set_Up (With_Needs => True, With_Trees => True);
+      Hours := 16.0 * 24.0 + 7.0;
+      Zone_Camp ((30.0, 24.0, Ground_M), Ok);
+      Supply (Fish, 8, Placed);
+      Supply (Berries, 60, Placed);
+      Supply (Wood, 3, Placed);
+      Set_Job (1, Cook);
+      for K in 1 .. 90 * Tick_Hz loop
+         Step;
+         exit when Carried (1) > 0 and then Carrying (1) = Fish;
+      end loop;
+      Check (Ok and then Carrying (1) = Fish and then Carried (1) = Carry_Limit (Fish)
+             and then Stored (Fish) + Carried (1) = 8, "the cook lifts a pair of fish off the pile");
+      Set_Job (1, Gatherer);
+      declare
+         Seen, Whole : Boolean := True;
+         Lowest : Float := 1.0;
+         Ticks_Held : Natural := 0;
+      begin
+         for K in 1 .. 60 * Tick_Hz loop
+            exit when Carried (1) = 0;
+            declare
+               Work : constant EQ.Hand_Work := Kitchen_And_Kit (1);
+            begin
+               Ticks_Held := Ticks_Held + 1;
+               Seen := Seen and then Work.Kind = EQ.Carry_Food and then Work.Food = EQ.River_Fish
+                 and then Work.Amount = Carried (1);
+               Whole := Whole and then Carrying (1) = Fish and then Stored (Fish) + Carried (1) = 8;
+               Lowest := Float'Min (Lowest, Work.Progress);
+            end;
+            if Ticks_Held = 5 then
+               Replay (1, "a pair of fish on its way back");
+            end if;
+            Step;
+         end loop;
+         Check (Seen and then Ticks_Held > Tick_Hz / 2, "the fish stay in both hands on the way back to the pile");
+         Check (Whole and then Carried (1) = 0 and then Stored (Fish) = 8 and then Put_In_Pot (Fish) = 0,
+                "every fish is on the pile or in the hands, and all are back at the end");
+         Check (Lowest < 0.1, "the hands reach down to the pile before they let go");
+         Check (Kitchen_And_Kit (1).Food /= EQ.River_Fish or else Kitchen_And_Kit (1).Amount = 0,
+                "no fish is left in the hands once the pile has them");
+      end;
+
+      Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+      --  Someone else finishes the path while the forester heads to
+      --  the rack. The next job is a tree, so keep the axe in hand.
+      Set_Up (With_Trees => True, With_Labour => True, With_Bushes => False);
+      Set_Task_Tools (True);
+      for J in 1 .. Members loop
+         Set_Job (J, (if J = 1 then Forester else Gatherer));
+      end loop;
+      Step;
+      Check (Requested_Kit (1) = EQ.Kit'[EQ.Shovel => True, others => False]
+             and then Owned_Kit (1) (EQ.Axe) and then Doing (1) = Walking,
+             "the forester sets off to exchange the axe for a path shovel");
+      Build_Paths_Now;
+      Replay (1, "the completed path on the walk to the hook");
+      declare
+         Kept : Boolean := True;
+      begin
+         for S in 1 .. 120 * Tick_Hz loop
+            Step;
+            Kept := Kept and then Owned_Kit (1) (EQ.Axe)
+              and then Kitchen_And_Kit (1).Kind not in EQ.Return_Tool | EQ.Take_Tool;
+            exit when Doing (1) = Chopping;
+         end loop;
+         Check (Kept and then Doing (1) = Chopping, "the next tree needs the axe already on the belt");
+      end;
+
+      --  One stretch, one shovel. Count completed metres, including a
+      --  load in the middle of work and a return of a partly worn tool.
+      Set_Up (With_Labour => True, With_Bushes => False);
+      Set_Task_Tools (True);
+      Set_Extra_Hands (1);
+      Set_Tool_Wear (1);
+      for J in 1 .. Members loop
+         Set_Job (J, Gatherer);
+      end loop;
+      declare
+         Spades : constant Positive := EQ.Opening (EQ.Shovel);
+         Length : constant Natural := Paths_To_Lay;
+         Saved, Back : Boolean := False;
+         Loans : Natural := 0;
+         Held : Boolean := False;
+         Count : Natural := 0;
+         Accurate : Boolean := True;
+      begin
+         Step;
+         Check (Claimed_Kit (1) (EQ.Shovel) and then Kit_On_Rack (EQ.Shovel) = Spades,
+                "claiming a shovel leaves it on the rack until the reach");
+         Replay (1, "the shovel claim");
+         for K in 1 .. 300 * Tick_Hz loop
+            Step;
+            if Owned_Kit (1) (EQ.Shovel) and then not Held then
+               Loans := Loans + 1;
+            end if;
+            Held := Owned_Kit (1) (EQ.Shovel);
+            if Held then
+               Accurate := Accurate and then Kit_On_Rack (EQ.Shovel) = Spades - 1;
+               Count := Tool_Uses (1) (EQ.Shovel);
+            end if;
+            if Shovelling (1) then
+               Accurate := Accurate and then Held;
+               if not Saved and then Count >= 2 then
+                  Replay (1, "a third metre with the same shovel");
+                  Saved := True;
+               end if;
+            elsif not Back and then Kitchen_And_Kit (1).Kind = EQ.Return_Tool then
+               Replay (1, "the last shovel on the way back to the hook");
+               Back := True;
+            end if;
+            exit when Back and then not Held;
+         end loop;
+         Check (Saved and then Back and then Accurate and then Loans = 1 and then Count = Length
+                and then Paths_To_Lay = 0 and then Kit_On_Rack (EQ.Shovel) = Spades
+                and then Hook_Uses (EQ.Shovel, Spades) = Count,
+                "one loan pays for" & Count'Image & " of" & Length'Image & " metres and returns with its wear");
+      end;
+      --  Force one metre to wear the edge out. Once every spare has
+      --  been used, the next digger must service a real hook on the rack.
+      Set_Up (With_Labour => True, With_Bushes => False);
+      Set_Task_Tools (True);
+      Set_Extra_Hands (1);
+      Set_Tool_Wear (EQ.Service_After (EQ.Shovel));
+      for J in 1 .. Members loop
+         Set_Job (J, Gatherer);
+      end loop;
+      declare
+         Spades : constant Positive := EQ.Opening (EQ.Shovel);
+         Length : constant Positive := Paths_To_Lay;
+         Saved : Boolean := False;
+      begin
+         for K in 1 .. 600 * Tick_Hz loop
+            Step;
+            if not Saved then
+               for J in 1 .. Members loop
+                  if Kitchen_And_Kit (J).Kind = EQ.Service_Tool and then Kitchen_And_Kit (J).Progress > 0.3 then
+                     Check (Kitchen_And_Kit (J).Which = EQ.Shovel and then Claimed_Kit (J) (EQ.Shovel)
+                            and then Paths_To_Lay = Length - Spades and then Tool_Services = 0,
+                            "the digger uses all sound spares before tending the first worn shovel");
+                     Replay (J, "a worn shovel partway through service");
+                     Saved := True;
+                     exit;
+                  end if;
+               end loop;
+            end if;
+            exit when Paths_To_Lay = 0 and then Kit_On_Rack (EQ.Shovel) = Spades;
+         end loop;
+         Check (Saved and then Paths_To_Lay = 0 and then Tool_Services = Length - Spades
+                and then Kit_On_Rack (EQ.Shovel) = Spades
+                and then (for all S in 1 .. Spades => Hook_Uses (EQ.Shovel, S) = EQ.Service_After (EQ.Shovel)),
+                "each later metre needs one service and all worn shovels come home");
+      end;
+
+      Set_Up (With_Labour => True, With_Bushes => False);
+      Set_Task_Tools (True);
+      Set_Site_Tools (False);
+      Set_Extra_Hands (1);
+      for J in 1 .. Members loop
+         Set_Job (J, Gatherer);
+      end loop;
+      for K in 1 .. 60 * Tick_Hz loop
+         Step;
+         exit when Shovelling (1);
+      end loop;
+      Replay (1, "a six-tool save during path work");
+      Check (Shovelling (1) and then not Site_Tools and then Kit_On_Rack (EQ.Shovel) = 0
+             and then not Owned_Kit (1) (EQ.Shovel), "the earlier path rule digs without a loan");
+      Set_Site_Tools (True);
+      Set_Extra_Hands (0);
+
+      Set_Up (With_Bushes => False, With_Grain => True);
+      Set_Task_Tools (True);
+      Set_Tool_Wear (1);
+      Set_Job (1, Porter);
+      declare
+         Hooks : constant Positive := EQ.Opening (EQ.Sickle);
+         Held : constant EQ.Kit := [EQ.Sickle => True, others => False];
+         Start : Vec3;
+      begin
+         Until_Work (1, EQ.Take_Tool);
+         Check (Claimed_Kit (1) = Held and then Kit_On_Rack (EQ.Sickle) = Hooks,
+                "the reaper reserves only a sickle and leaves it on the hook until pickup");
+         Replay (1, "the reach for the sickle");
+         Until_Work (1, EQ.Reap_Straw);
+         Start := Where (1);
+         Check (Owned_Kit (1) = Held and then Tool_Uses (1) (EQ.Sickle) = 0 and then Carried (1) = 0
+                and then Kitchen_And_Kit (1).Food = EQ.Grain and then Kitchen_And_Kit (1).Target.Z = Ground_M + 0.125,
+                "the first stroke aims at the root and has yet to earn straw or wear");
+         Replay (1, "the first cut");
+         for K in 1 .. 60 * Tick_Hz loop
+            Step;
+            exit when Kitchen_And_Kit (1).Kind = EQ.Reap_Straw and then Carried (1) > 0 and then Where (1) /= Start;
+         end loop;
+         declare
+            N : constant Natural := Carried (1);
+         begin
+            Check (N in 1 .. 5 and then Kitchen_And_Kit (1).Kind = EQ.Reap_Straw
+                   and then Kitchen_And_Kit (1).Amount = N and then Where (1) /= Start
+                   and then Owned_Kit (1) = Held and then Kit_On_Rack (EQ.Sickle) = Hooks - 1
+                   and then Tool_Uses (1) (EQ.Sickle) = N and then Grain_Carried (1) = N * Grain_Per_Plant,
+                   "stepping to the next stalk keeps the same sickle and counts only completed cuts");
+            Replay (1, "a partly filled bundle on the ground");
+            Set_Job (1, Gatherer);
+            Until_Work (1, EQ.Return_Tool);
+            Replay (1, "a sickle returned after changing jobs");
+            Run (90);
+            Check (Owned_Kit (1) = EQ.Empty and then Kit_On_Rack (EQ.Sickle) = Hooks
+                   and then Hook_Uses (EQ.Sickle, Hooks) = N and then Stored (Straw) = N
+                   and then Stored (Grain) = N * Grain_Per_Plant
+                   and then Count_In (B (29.0), B (25.0), B (34.0), B (29.0), Ground_Row, Ground_Row + 2,
+                                      Wild_Grain) = 2 * (12 - N),
+                   "changing jobs stores the cut plants once and returns the used sickle");
+         end;
+      end;
+
+      --  Four porters, three hooks, one cut per sharpening. Leave
+      --  enough daylight for all twelve grain plants and their loads.
+      Set_Up (With_Bushes => False, With_Grain => True);
+      Set_Task_Tools (True);
+      Set_Tool_Wear (EQ.Service_After (EQ.Sickle));
+      for J in 1 .. 4 loop
+         Set_Job (J, Porter);
+      end loop;
+      declare
+         Max_Out, Out_Now : Natural := 0;
+         Honest : Boolean := True;
+         Saved : Boolean := False;
+      begin
+         for K in 1 .. 480 * Tick_Hz loop
+            Step;
+            Out_Now := 0;
+            for J in 1 .. 4 loop
+               if Owned_Kit (J) (EQ.Sickle) or else Claimed_Kit (J) (EQ.Sickle) then
+                  Out_Now := Out_Now + 1;
+               end if;
+               if Kitchen_And_Kit (J).Kind = EQ.Reap_Straw then
+                  Honest := Honest and then Owned_Kit (J) = EQ.Kit'[EQ.Sickle => True, others => False]
+                    and then Tool_Uses (J) (EQ.Sickle) = 0;
+               elsif not Saved and then Kitchen_And_Kit (J).Kind = EQ.Service_Tool then
+                  Replay (J, "sharpening a sickle while other porters work");
+                  Saved := True;
+               end if;
+            end loop;
+            Max_Out := Natural'Max (Max_Out, Out_Now);
+            exit when Stored (Straw) = 12 and then Out_Now = 0;
+         end loop;
+         Check (Honest and then Saved and then Max_Out = EQ.Opening (EQ.Sickle)
+                and then Stored (Straw) = 12 and then Stored (Grain) = 12 * Grain_Per_Plant
+                and then Kit_On_Rack (EQ.Sickle) = EQ.Opening (EQ.Sickle),
+                "four porters share" & Max_Out'Image & " hooks and bring home" & Stored (Straw)'Image & " sheaves");
+      end;
+
+      --  This camp has no fields or dated meat. The last two bytes
+      --  hold the wear of the last sickle. Prove which hook a valid
+      --  edit affects before trying one use past the service limit.
+      declare
+         Good : constant Bytes := Save;
+         Data : Bytes := Good;
+         Last : constant Positive := Kit_On_Rack (EQ.Sickle);
+         Limit : constant Positive := EQ.Service_After (EQ.Sickle);
+         procedure Set_Wear (N : Natural) is
+         begin
+            Data (Data'Last - 1 .. Data'Last) :=
+              [Interfaces.Unsigned_8 (N mod 256), Interfaces.Unsigned_8 (N / 256)];
+         end Set_Wear;
+      begin
+         Set_Wear (Limit - 1);
+         Load (Data, Ok);
+         Check (Ok and then Hook_Uses (EQ.Sickle, Last) = Limit - 1 and then Save = Data,
+                "the last spare sickle loads one cut short of sharpening");
+         Set_Wear (Limit + 1);
+         Load (Data, Ok);
+         Check (not Ok, "a save with a sickle used past its limit is refused");
+         Load (Good, Ok);
+         Check (Ok and then Save = Good, "the original rack loads intact after the refusal");
+      end;
+
+      Set_Up (With_Bushes => False, With_Grain => True);
+      Set_Task_Tools (True);
+      Set_Sickles (False);
+      Set_Job (1, Porter);
+      Run (60);
+      Replay (1, "a seven-tool save");
+      Run (180);
+      Check (not Sickles and then Kit_On_Rack (EQ.Sickle) = 0 and then Stored (Straw) = 12,
+             "the earlier harvest finishes without a sickle");
+      Set_Sickles (True);
+
+      Set_Up (With_Bushes => False, With_Grain => True);
+      Set_Task_Tools (True);
+      Set_Rack_Orders (False);
+      Set_Job (1, Porter);
+      Until_Work (1, EQ.Take_Tool);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Rack_Orders (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Sickles and then not Rack_Orders
+                and then Claimed_Kit (1) (EQ.Sickle), "a version 94 claim retains the old rack schedule");
+      end;
+      Set_Rack_Orders (True);
+      Set_Climbing (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Climbing (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Rack_Orders and then not Climbing
+                and then Claimed_Kit (1) (EQ.Sickle) and then Ladder_Site (1) = 0,
+                "a version 95 claim retains the old roof timing");
+      end;
+      Set_Climbing (True);
+      Set_Ladder_Handling (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Ladder_Handling (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Climbing and then not Ladder_Handling
+                and then Claimed_Kit (1) (EQ.Sickle) and then Handling_At (1) = 0,
+                "a version 96 claim keeps the old ladder transfer");
+      end;
+      Set_Ladder_Handling (True);
+      Set_Ladder_Logs (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Ladder_Logs (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Ladder_Handling and then not Ladder_Logs
+                and then Claimed_Kit (1) (EQ.Sickle) and then Ladder_Claim (1) = 0,
+                "a version 97 claim keeps the old ladder log timing");
+      end;
+      Set_Ladder_Logs (True);
+      Set_Idle_Returns (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Idle_Returns (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Ladder_Logs and then not Idle_Returns
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 98 claim keeps the old end of a supply trip");
+      end;
+      Set_Idle_Returns (True);
+      Set_Ladder_Returns (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Ladder_Returns (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Idle_Returns and then not Ladder_Returns
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 99 claim keeps the old tool order for a spare ladder");
+      end;
+      Set_Ladder_Returns (True);
+      Set_Frame_Steps (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Frame_Steps (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Ladder_Returns and then not Frame_Steps
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 100 claim keeps the old approach to a timber frame");
+      end;
+      Set_Frame_Steps (True);
+      Set_Gable_Lifts (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Gable_Lifts (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Frame_Steps and then not Gable_Lifts
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 101 claim keeps fitting gables piece by piece");
+      end;
+      Set_Gable_Lifts (True);
+      Set_Forest_Frontage (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Forest_Frontage (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Gable_Lifts and then not Forest_Frontage
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 102 claim keeps the original forest frontage");
+      end;
+      Set_Forest_Frontage (True);
+      Set_Clear_Turns (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Clear_Turns (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Forest_Frontage and then not Clear_Turns
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 103 claim keeps terrain-only turns at a yard");
+      end;
+      Set_Clear_Turns (True);
+      Set_Wait_For_Crock (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Wait_For_Crock (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Clear_Turns and then not Wait_For_Crock
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 104 claim keeps the earlier walk for camp provisions");
+      end;
+      Set_Wait_For_Crock (True);
+      Set_Crock_Steps (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Crock_Steps (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Wait_For_Crock and then not Crock_Steps
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 105 claim keeps the earlier route back to the horse");
+      end;
+      Set_Crock_Steps (True);
+      Set_Cargo_Steps (False);
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Set_Cargo_Steps (True);
+         Load (Data, Ok);
+         Check (Ok and then Data = Save and then Crock_Steps and then not Cargo_Steps
+                and then Claimed_Kit (1) (EQ.Sickle),
+                "a version 106 claim keeps the crock route and the earlier freight walk");
+      end;
+      Set_Cargo_Steps (True);
+
+      --  One pick for two trays. With the quota met, the porter has
+      --  no new trip to trigger a tool change. The next order sends
+      --  another porter to the same rack without losing either tool's wear.
+      Set_Up (With_Porter_Ground => True, With_Bushes => False);
+      Set_Task_Tools (True);
+      Set_Tool_Wear (1);
+      Set_Reserve (Straw, 0);
+      Supply (Stone, Stone_Quota - 8, Placed);
+      Set_Job (1, Porter);
+      declare
+         Picks : constant Positive := EQ.Opening (EQ.Pickaxe);
+         Kept : Boolean := True;
+         Wear : Natural := 0;
+      begin
+         Until_Work (1, EQ.Strike_Stone);
+         for K in 1 .. 180 * Tick_Hz loop
+            Step;
+            exit when Kitchen_And_Kit (1).Kind = EQ.Return_Tool;
+            Kept := Kept and then Owned_Kit (1) (EQ.Pickaxe);
+         end loop;
+         Check (Kept and then Stored (Stone) = Stone_Quota and then Tool_Uses (1) (EQ.Pickaxe) = 8
+                and then Kitchen_And_Kit (1).Kind = EQ.Return_Tool and then Requested_Kit (1) = EQ.Empty,
+                "the porter keeps one pick through both trays and returns it when stores fill");
+         Replay (1, "the last stone delivered and the pick going back");
+         Run (30);
+         Check (Job_Of (1) = Porter and then Owned_Kit (1) = EQ.Empty and then Kit_On_Rack (EQ.Pickaxe) = Picks
+                and then Hook_Uses (EQ.Pickaxe, Picks) = 8 and then Status (1) = "the stocks are full",
+                "the porter rests empty-handed with eight uses on the hook");
+         Set_Job (1, Gatherer);
+         Set_Job (2, Porter);
+         Want (Stone, 4);
+         Until_Work (2, EQ.Strike_Stone);
+         Check (Owned_Kit (2) (EQ.Pickaxe) and then Kit_On_Rack (EQ.Pickaxe) = Picks - 1,
+                "a new order sends the next porter out with a pick");
+         Run (90);
+         for K in 1 .. Picks loop
+            Wear := Wear + Hook_Uses (EQ.Pickaxe, K);
+         end loop;
+         Check (Wear = 12 and then Stored (Stone) = Stone_Quota + 4 and then Owned_Kit (2) = EQ.Empty
+                and then Kit_On_Rack (EQ.Pickaxe) = Picks,
+                "the extra tray fills the new order and the loan ends again");
+      end;
+
+      --  One exposed stone blocks the path. Two crew places are free.
+      --  At most one hand should claim a pick for the same stone.
+      Set_Up (With_Labour => True, With_Bushes => False);
+      Set_Task_Tools (True);
+      Set_Tool_Wear (1);
+      Set_Path_Clear (True);
+      Set (Rock_X, Rock_Y - 2, Ground_Row, Boulder);
+      Changed_World;
+      for J in 1 .. Members loop
+         Set_Job (J, Gatherer);
+      end loop;
+      Lay_Path ((21.0, 25.5, Ground_M), (35.0, 25.5, Ground_M), Placed);
+      Build_Paths_Now;
+      declare
+         Hand, Most : Natural := 0;
+         Struck : Boolean := False;
+      begin
+         for S in 1 .. 120 * Tick_Hz loop
+            Step;
+            declare
+               Out_N : Natural := 0;
+            begin
+               for J in 1 .. Members loop
+                  if Claimed_Kit (J) (EQ.Pickaxe) or else Owned_Kit (J) (EQ.Pickaxe) then
+                     Out_N := Out_N + 1;
+                     if Hand = 0 and then Claimed_Kit (J) (EQ.Pickaxe) then
+                        Hand := J;
+                        Replay (J, "one stone reserved on the walk to a pick");
+                     end if;
+                  end if;
+                  if Kitchen_And_Kit (J).Kind = EQ.Strike_Stone then
+                     Struck := J = Hand;
+                  end if;
+               end loop;
+               Most := Natural'Max (Most, Out_N);
+            end;
+            exit when Stored (Stone) > 0;
+         end loop;
+         Check (Hand > 0 and then Most = 1 and then Struck and then Stored (Stone) = 1,
+                "one pick and one helper clear and store the path stone after loading");
+      end;
+
+      --  A gatherer borrows an axe to clear an oak. End shared work
+      --  during the cut. There are no berries or other jobs to trigger
+      --  a second exchange, so the helper must end the loan on its own.
+      Set_Up (With_Trees => True, With_Labour => True, With_Bushes => False);
+      Set_Task_Tools (True);
+      Set_Tool_Wear (1);
+      Set_Path_Clear (True);
+      for I in 1 .. Members loop
+         Set_Job (I, Gatherer);
+      end loop;
+      Lay_Path ((21.0, 25.5, Ground_M), (35.0, 25.5, Ground_M), Placed);
+      Build_Paths_Now;
+      Run (1);
+      Check (Path_Trees_Left = 1, "the oak is still in the path after laying the clear ground");
+      for K in 1 .. 120 * Tick_Hz loop
+         Step;
+         exit when Doing (1) = Chopping;
+      end loop;
+      Check (Doing (1) = Chopping and then Job_Of (1) = Gatherer and then Owned_Kit (1) (EQ.Axe),
+             "the gatherer borrows an axe for the oak in the path");
+      Set_Labour (False);
+      Until_Work (1, EQ.Return_Tool);
+      Check (Kitchen_And_Kit (1).Which = EQ.Axe and then Tool_Uses (1) (EQ.Axe) > 0
+             and then Requested_Kit (1) = EQ.Empty, "the cut is finished and the borrowed axe is going back");
+      Replay (1, "the helper returning the crew's axe");
+      Run (20);
+      Check (Owned_Kit (1) = EQ.Empty and then Kit_On_Rack (EQ.Axe) = EQ.Opening (EQ.Axe)
+             and then Job_Of (1) = Gatherer, "the helper rests without a crew tool or a change of job");
+
+      Set_Up (With_Trees => True);
+      Set_Task_Tools (True);
+      Set_Tool_Wear (1);
+      Set_Job (1, Forester);
+      Check (Requested_Kit (1) = EQ.Kit'[EQ.Axe => True, others => False]
+             and then Kit_On_Rack (EQ.Builders_Roll) = EQ.Opening (EQ.Builders_Roll),
+             "the cutter leaves all the mallets on their hooks");
+      for S in 1 .. 300 loop
+         Run (1);
+         exit when Doing (1) = Chopping;
+      end loop;
+      Check (Doing (1) = Chopping and then Owned_Kit (1) = EQ.Kit'[EQ.Axe => True, others => False]
+             and then Claimed_Kit (1) = EQ.Empty, "only the axe is carried at the tree");
+      Replay (1, "a felling stroke");
+      for S in 1 .. 300 loop
+         Run (1);
+         exit when Trees_Felled > 0;
+      end loop;
+      Check (Trees_Felled = 1 and then Tool_Uses (1) (EQ.Axe) = 1, "the first felled tree costs one use of the axe");
+      Set_Job (1, Gatherer);
+      Run (60);
+      Check (Kit_On_Rack (EQ.Axe) = 4 and then Hook_Uses (EQ.Axe, 4) = 1,
+             "an axe retains its wear on return");
+      Replay (1, "a partly used axe among three spares");
+      for J in 2 .. 5 loop
+         Set_Job (J, Forester);
+      end loop;
+      for K in 1 .. 90 * Tick_Hz loop
+         Step;
+         exit when Kit_On_Rack (EQ.Axe) = 0;
+      end loop;
+      Check (Kit_On_Rack (EQ.Axe) = 0 and then Kit_On_Rack (EQ.Builders_Roll) = EQ.Opening (EQ.Builders_Roll)
+             and then (for some J in 2 .. 5 => Tool_Uses (J) (EQ.Axe) = 1),
+             "the last forester takes the partly used axe without resetting it");
+      declare
+         package A renames Castle.Actions;
+         use type A.Action;
+         Ground : constant A.Target := (A.The_Ground, 0, (50.0, 40.0, Ground_M));
+         Laid, Lots, Z : Natural;
+         R : A.Result;
+         procedure Designate (On : Boolean) is
+            Menu : constant A.Menu := A.Menu_For (The_Player, Ground);
+         begin
+            for J in 1 .. Menu.N loop
+               if Menu.Items (J).Todo.What = A.Designate_Craft then
+                  A.Perform (Menu.Items (J).Todo, R);
+                  Check (R.Done and then Craft_Quarter (Z) = On,
+                         "the housing menu sets craft use to " & On'Image);
+                  return;
+               end if;
+            end loop;
+            Check (False, "craft quarter missing from housing menu");
+         end Designate;
+         procedure Spare_Set (On : Boolean) is
+            Menu : constant A.Menu := A.Menu_For (The_Player, (A.A_Stockpile, 0, Ground.Point));
+         begin
+            for J in 1 .. Menu.N loop
+               if Menu.Items (J).Todo.What = A.Stock_Furniture then
+                  A.Perform (Menu.Items (J).Todo, R);
+                  Check (R.Done and then Furniture_Reserve = On and then Menu.Items (J).Is_Now /= On,
+                         "the Orders tab sets spare furniture to " & On'Image);
+                  return;
+               end if;
+            end loop;
+            Check (False, "spare furniture missing from Orders");
+         end Spare_Set;
+      begin
+         Set_Up (With_Bushes => False, With_Demand => True, With_Labour => True);
+         Spare_Set (True);
+         Replay (1, "the furniture reserve");
+         Spare_Set (False);
+         Build_Paths_Now;
+         Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+         Build_Paths_Now;
+         Zone_Housing (44.6, 22.0, 55.0, 56.0, Lots);
+         Z := Zone_On (Ground.Point.X, Ground.Point.Y);
+         Check (Lots > 0 and then Z > 0, "a street for a workshop home");
+         A.Perform ((What => A.Designate_Craft, By => The_Player, District => 1, Crafts => True), R);
+         Check (not R.Done and then not Craft_Quarter (1), "a stockpile cannot become a craft quarter");
+         Designate (True);
+         Run (3);
+         Check (Carpenter_House > 0 and then House_At (Carpenter_House).Zone = Z
+                and then not Has_Bench (Carpenter_House), "a new croft reserves a lot before the bench is paid for");
+         Replay (1, "the reserved croft");
+         Designate (False);
+         Check (Carpenter_House = 0 and then House_Count > 0, "closing a quarter leaves the house in place");
+      end;
+   end Kit_Checks;
+
+   procedure Pen_Bank_Checks is
+      Fr : constant Vec3 := (40.0, 42.0, Ground_M);
+      procedure Found (Way : Way_Index; Rise : Integer; Gap : Boolean := False; Banks : Boolean := True) is
+         N : Natural;
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Set_Stable_Walls (True);
+         Set_Stable_Roots (True);
+         Set_Wall_Steps (True);
+         Set_Stable_Rim (True);
+         Set_Stable_Turn (True);
+         Set_Pen_Banks (Banks);
+         Meadow;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Run (1);
+         Set_Job (1, Forester);
+         for I in 2 .. 13 loop
+            Set_Job (I, Gatherer);
+         end loop;
+         Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, N);
+         Supply (Wood, 16, N);
+         Supply (Straw, 30, N);
+         Supply (Stone, 40, N);
+         --  A bank along the back of the paddock, with an optional
+         --  opening two metres from its far corner.
+         declare
+            P : constant Placement := Box_At (Stable_Box, Fr, Way);
+            A : constant Vec3 := P.Corner (3);
+            U : constant Float := (A.X - P.Corner (4).X) / Flat (A, P.Corner (4));
+            V : constant Float := (A.Y - P.Corner (4).Y) / Flat (A, P.Corner (4));
+         begin
+            for X in B (Fr.X - 18.0) .. B (Fr.X + 18.0) loop
+               for Y in B (Fr.Y - 18.0) .. B (Fr.Y + 18.0) loop
+                  declare
+                     Dx : constant Float := (Float (X) + 0.5) * 0.25 - A.X;
+                     Dy : constant Float := (Float (Y) + 0.5) * 0.25 - A.Y;
+                     Along : constant Float := -(Dx * U + Dy * V);
+                  begin
+                     if Dy * U - Dx * V >= -0.25 and then Along in -2.0 .. 10.0
+                       and then not (Gap and then Along in 1.5 .. 2.5)
+                     then
+                        for H in Ground_Row + Integer'Min (0, Rise) .. Ground_Row + Integer'Max (0, Rise) - 1 loop
+                           Set (X, Y, H, (if Rise < 0 then Air else Dirt));
+                        end loop;
+                     end if;
+                  end;
+               end loop;
+            end loop;
+         end;
+         Changed_World;
+         Index_All;
+         Place_Box (Stable_Box, Fr, Way, N);
+      end Found;
+      procedure Build (Way : Way_Index) is
+         type Save_Access is access Bytes;
+         Data : Save_Access;
+         Snap : Snapshot;
+         At_S, End_S : Natural := 0;
+         At_H : Long_Float := 0.0;
+         G : Stable_Ground_View;
+         Ok : Boolean;
+      begin
+         Found (Way, 4, Gap => True);
+         for S in 1 .. 3_600 loop
+            Run (1);
+            End_S := S;
+            if Stable > 0 and then Zone_At (Stable).Built then
+               exit;
+            elsif Data = null and then S mod 2 = 0 and then Stable_Ground.Fenced > 0 then
+               Data := new Bytes'(Save);
+               Take (Snap);
+               At_S := S;
+               At_H := Hours;
+            end if;
+         end loop;
+         G := Stable_Ground;
+         Check (Stable > 0 and then Zone_At (Stable).Built and then G.Fenced + G.Banked = G.Rim
+                and then G.Enclosed = G.Banked and then G.Banked > 0 and then Pen_At.Logs_Got = Pen_At.Logs,
+                "built at bearing" & Way'Image & " with" & G.Fenced'Image & " timber and" & G.Enclosed'Image
+                & " bank columns of" & G.Rim'Image & " in" & End_S'Image & " s, using" & Pen_At.Logs_Got'Image & " logs");
+         declare
+            P : constant Placement := Box_At (Stable_Box, Fr, Way);
+            A : constant Vec3 := P.Corner (3);
+            U : constant Float := (A.X - P.Corner (4).X) / Flat (A, P.Corner (4));
+            V : constant Float := (A.Y - P.Corner (4).Y) / Flat (A, P.Corner (4));
+            In_Pen : constant Vec3 := (A.X - 3.0 * U + 3.0 * V, A.Y - 3.0 * V - 3.0 * U, Ground_M);
+         begin
+            Check (Stable_Part_At (In_Pen.X, In_Pen.Y) = Pen
+                   and then Castle.Nav."=" (Castle.Nav.Plan ((6.0, 32.0, Ground_M), In_Pen).Result, Castle.Nav.Found),
+                   "a route through the stable reaches the paddock");
+         end;
+         if Way mod 2 = 1 then
+            declare
+               Beams : constant Yard_Pieces_View := Pen_Rails;
+               Boundary : constant Stable_Stats_View := Stable_Stats;
+            begin
+               Check (Boundary.Fence_Pieces = 1 and then Boundary.Fence = G.Rim and then Boundary.Banked = G.Banked,
+                      "stone and timber together make a continuous diagonal enclosure");
+               Check (Beams.N_Rails > 0 and then (for all J in 1 .. Beams.N_Rails =>
+                        Flat (Beams.Rails (J).A, Beams.Rails (J).B) <= Pen_Post_M + 0.01
+                        and then Stable_Fence_At (Beams.Rails (J).A.X, Beams.Rails (J).A.Y)
+                        and then Stable_Fence_At (Beams.Rails (J).B.X, Beams.Rails (J).B.Y)),
+                      "each of" & Beams.N_Rails'Image & " diagonal rails joins two real fence posts");
+            end;
+         end if;
+         Ok := Data /= null;
+         if Ok then
+            declare
+               Straight : constant Bytes := Save;
+            begin
+               Set_Pen_Banks (False);
+               Give_Back (Snap);
+               Hours := At_H;
+               Load (Data.all, Ok);
+               Ok := Ok and then Save = Data.all and then Stable_Ground.Banked = G.Banked;
+               Run (End_S - At_S);
+               Ok := Ok and then Save = Straight;
+            end;
+         end if;
+         Check (Ok, "save after the first posts, change the placement switch and build to the same bytes");
+         if Data /= null then
+            Data (Data'Last) := 128;
+            Load (Data.all, Ok);
+            Check (not Ok, "reject a bank outside the saved pen");
+         end if;
+      end Build;
+      Full, Split : Stable_Ground_View;
+      Before, After : Pen_View;
+   begin
+      Check (Pen_Banks, "the retaining wall can enclose the paddock by default");
+      for W in Way_Index loop
+         Found (W, 4, Banks => False);
+         Before := Pen_At;
+         Found (W, 4);
+         Full := Stable_Ground;
+         After := Pen_At;
+         Found (W, 4, Gap => True);
+         Split := Stable_Ground;
+         Check (Stable > 0 and then Split.Banked in 1 .. Full.Banked - 1 and then Split.Enclosed = Split.Banked
+                and then Full.Enclosed = Full.Banked and then Full.Banked < Full.Rim
+                and then After.Blocks < Pen_At.Blocks and then Pen_At.Blocks < Before.Blocks
+                and then After.Logs <= Before.Logs and then After.Sheaves = Before.Sheaves,
+                "bearing" & W'Image & ", a metre of bank closes" & Full.Banked'Image & " columns,"
+                & Split.Banked'Image & " with a break, total blocks" & Before.Blocks'Image & " to" & After.Blocks'Image);
+      end loop;
+      for H in -4 .. 3 loop
+         Found (0, H);
+         Check (Stable > 0 and then Stable_Ground.Banked = 0, "full fence with a difference of " & Img (H) & " rows");
+      end loop;
+      Build (0);
+      Build (1);
+      Set_Pen_Banks (True);
+      Set_Stable_Turn (False);
+      Set_Stable_Rim (False);
+      Set_Wall_Steps (False);
+      Set_Stable_Roots (False);
+      Set_Stable_Walls (False);
+   end Pen_Bank_Checks;
+
+   procedure Earthwork_Checks is
+      Fire : constant Vec3 := (50.0, 30.0, Ground_M);
+      Top : constant Integer := Ground_Row - 1;
+      Ok, Worked, Moved : Boolean;
+      Placed : Natural;
+
+      function No_Loads return Boolean is
+        (Have (Earth) = 0 and then Stored (Earth) = 0
+         and then (for all I in 1 .. Members => Carrying (I) /= Earth)
+         and then (for all C in 1 .. Cell_Count => Cell_At (C).Kind /= Earth));
+
+      procedure Prepare is
+      begin
+         Set_Up (With_Trees => True, With_Porter_Ground => True, With_Labour => True);
+         Hours := 16.0 * 24.0 + 7.0;
+         Build_Paths_Now;
+         Fill (46.0, 26.0, 54.0, 34.0, Top, Top, Dirt);
+         Changed_World;
+      end Prepare;
+   begin
+      Check (not Earth_Loads, "ordinary terraforming starts with no dirt economy");
+      Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+      Prepare;
+      Supply (Earth, 16, Placed);
+      Set_Reserve (Earth, 16);
+      Check (Placed = 0 and then Reserve_Of (Earth) = 0 and then Cell_Limit (Earth) = 0
+             and then Carry_Limit (Earth) = 0 and then not Castle.Goods.Accepts (No_Purpose, Earth),
+             "mixed storage accepts no dirt and no porter can reserve a basket");
+      Zone_Camp (Fire, Ok);
+      --  The chosen floor is still level. Dig a hole after surveying it
+      --  so there is neither a high side to cut nor any turf for fill.
+      Fill (51.0, 30.0, 51.5, 30.5, Top - 1, Top, Air);
+      Changed_World;
+      Worked := False;
+      Moved := False;
+      for S in 1 .. 1_500 loop
+         Run (1);
+         Worked := Worked or else (for some I in 1 .. Members => Digging (I));
+         Moved := Moved or else not No_Loads;
+         exit when Camp_State.Built;
+      end loop;
+      Check (Ok and then Worked and then Camp_State.Built and then not Moved
+             and then Get (B (51.2), B (30.2), Top) = Dirt and then Get (B (51.2), B (30.2), Top - 1) = Dirt,
+             "a worker fills a bare pit without a source or basket (worked " & Worked'Image
+             & ", built " & Camp_State.Built'Image & ", left" & Camp_State.To_Fill'Image & ")");
+
+      for Old in Boolean loop
+         Prepare;
+         Set_Earth_Loads (Old);
+         Fill (51.0, 29.0, 52.5, 31.0, Top + 1, Top + 1, Grass);
+         Fill (51.5, 29.5, 52.0, 30.0, Top + 1, Top + 1, Granite);
+         Changed_World;
+         Zone_Camp (Fire, Ok);
+         Check (Ok and then Camp_State.To_Dig = 44, "only the 44 soil blocks count as shovel work");
+         Supply (Seed_Grain, 12, Placed);
+         if Old then
+            Supply (Earth, 7, Placed);
+         end if;
+         Moved := False;
+         for S in 1 .. 1_500 loop
+            Run (1);
+            if Old and then Earth_Loads and then (for some I in 1 .. Members => Carrying (I) = Earth) then
+               declare
+                  Data : constant Bytes := Save;
+               begin
+                  Set_Earth_Loads (False);
+                  Load (Data, Ok);
+                  Check (Ok and then No_Loads and then Stored (Seed_Grain) = 12,
+                         "loading during an old dirt delivery releases the carrier and cell but keeps the seed");
+                  declare
+                     Current : constant Bytes := Save;
+                  begin
+                     Load (Current, Ok);
+                     Check (Ok and then Save = Current, "the converted save is stable on a second load");
+                  end;
+               end;
+            end if;
+            Moved := Moved or else (not Earth_Loads and then not No_Loads);
+            exit when Camp_State.Built;
+         end loop;
+         Check (not Earth_Loads and then Camp_State.Built and then not Moved and then No_Loads
+                and then Get (B (51.2), B (29.2), Top + 1) = Air
+                and then Get (B (51.7), B (29.7), Top + 1) = Granite,
+                "cut the high side in place, keep the rock and finish with empty hands (built "
+                & Camp_State.Built'Image & ", left" & Camp_State.To_Dig'Image & ")");
+         Set_Earth_Loads (False);
+      end loop;
+   end Earthwork_Checks;
+
+   procedure Raze_Checks is separate;
+   procedure Housing_Surveys is separate;
+   procedure Pasture_Checks is separate;
+   procedure Crew_Checks is separate;
+   procedure Orchard_Checks is separate;
+   procedure Granary_Checks is separate;
+   procedure Hearth_Checks is separate;
+   procedure Square_Walk_Checks is separate;
+   procedure Harvest_Uses is separate;
+   procedure Farm_Forage is separate;
+   procedure Farm_Pots is separate;
+   procedure Expand_Fields is separate;
+   procedure Long_Fields is separate;
+   procedure Winter_Hunt is separate;
+   procedure Growing_Up is separate;
+   procedure Household_Visit is separate;
+   procedure Blocked_Arrival_Checks is separate;
+   procedure Cart_Road_Checks is separate;
+   procedure Rack_Checks is separate;
+
+   procedure Farm_Checks is
+      use Castle.Actions;
+      package A renames Castle.Arable;
+      package EQ renames Castle.Equipment;
+      use type EQ.Action;
+      use type EQ.Ingredient;
+      use type A.Course;
+      use type A.Plan;
+      use type A.Strip;
+      use type A.Yield;
+      R : Result;
+      Added : Natural;
+      procedure Spring_Orders is
+         use type A.Crop_Kind;
+         Data_Ok : Boolean;
+         procedure Grain_Order (Step : Step_Kind) is
+            M : constant Menu := Menu_For (The_Player, (Kind => A_Stockpile, Index => 1, Point => (22.0, 16.0, Ground_M)));
+         begin
+            for K in 1 .. M.N loop
+               if M.Items (K).Todo.What = Set_Reserve and then M.Items (K).Todo.Kind = Grain
+                 and then M.Items (K).Step = Step
+               then
+                  Perform (M.Items (K).Todo, R);
+                  Check (R.Done and then Reserve_Of (Grain) = (if Step = More then Reserve_Step else 0)
+                         and then Ada.Strings.Fixed.Index (Str (M.Items (K).Label), "for cooking") > 0,
+                         "the farm menu adjusts the grain order by ten");
+                  return;
+               end if;
+            end loop;
+            Check (False, "the farm menu offers a grain reserve");
+         end Grain_Order;
+      begin
+         Set_Up (With_Bushes => False, With_Demand => True);
+         Set_Task_Tools (True);
+         Set_Field_Work (False);
+         Set_Pile_Purpose (True);
+         Hours := 60.0 * 24.0 + 7.0;
+         Run (1);
+         Perform ((What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => Farmstead), R);
+         Supply (Vegetable_Seed, 8, Added);
+         Supply (Seed_Grain, 12, Added);
+         Set_Reserve (Straw, 20);
+         Set_Reserve (Vegetables, 10);
+         Run (30);
+         Check (R.Done and then A.Marked (Field_At (1, 1)) and then Field_Work (1, 1) = A.Quick_Vegetables,
+                "fresh food comes before straw on an empty spring farm");
+         Set_Reserve (Vegetables, 0);
+         Run (2);
+         Check (Field_Work (1, 1) = A.Spring_Grain, "a thatch shortage favours spring grain");
+         Set_Reserve (Straw, 0);
+         Run (2);
+         Check (Field_Work (1, 1) = A.Quick_Vegetables, "without a shortage the quick crop wins");
+         Grain_Order (More);
+         Run (2);
+         Check (Field_Work (1, 1) = A.Spring_Grain, "a grain order counts food grain separately from sowing seed");
+         Set_Field_Work (True);
+         Set_Job (1, Gatherer);
+         Check (Demand_For (Grain).Makers = 1 and then Demand_For (Straw).Makers = 1,
+                "a field hand can supply the grain and straw orders");
+         for T in 1 .. 800 loop
+            Run (1);
+            exit when Carrying (1) = Seed_Grain;
+         end loop;
+         Grain_Order (Fewer);
+         Set_Reserve (Vegetables, 10);
+         Run (2);
+         Check (Carrying (1) = Seed_Grain and then Field_At (1, 1).Bed.Crop = A.Bare
+                and then Asked_For (Vegetables) and then not Asked_For (Grain)
+                and then Field_Work (1, 1) = A.Spring_Grain,
+                "new orders cannot change the seed in a pouch on its way to the first row");
+         declare
+            Data : constant Bytes := Save;
+         begin
+            Load (Data, Data_Ok);
+            Check (Data_Ok and then Save = Data and then Field_Work (1, 1) = A.Spring_Grain,
+                   "the same seed is still due after a reload");
+         end;
+         Run (450);
+         declare
+            S : constant A.Strip := Field_At (1, 1);
+         begin
+            Check (S.Bed.Crop = A.Corn and then S.Bed.Sown = S.Bays and then Stored (Seed_Grain) + S.Bays = 12
+                   and then Stored (Vegetable_Seed) = 8, "the whole spring strip takes grain exactly once");
+         end;
+         Harvest_Uses;
+      end Spring_Orders;
+
+      procedure Harvest_Reload (Label : String) is
+         Data : constant Bytes := Save;
+         Ok : Boolean;
+      begin
+         Load (Data, Ok);
+         Check (Ok and then Save = Data and then Natural (Data (Data'First)) = 126, Label);
+      end Harvest_Reload;
+      function Row (Label : String) return Boolean is
+         M : constant Menu := Menu_For (The_Player, (Kind => A_Stockpile, Index => 1, Point => (22.0, 16.0, Ground_M)));
+      begin
+         return (for some K in 1 .. M.N => Str (M.Items (K).Label) = Label);
+      end Row;
+      Yard_Order : constant Order := (What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => Lumber_Yard);
+      Back_Order : constant Order := (What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => No_Purpose);
+   begin
+      Set_Up (With_Bushes => False);
+      Set_Pile_Purpose (False);
+      Check (A.Per_Bay (A.Corn, True) = (18, 1, 3) and then A.Per_Bay (A.Corn, False) = (30, 1, 4)
+             and then A.Per_Bay (A.Corn, False).Food <= Carry_Limit (Grain),
+             "dry and watered wheat each leave one sowing measure and fit in a single basket");
+      Check (A.Per_Bay (A.Roots, True) = (4, 2, 0) and then A.Per_Bay (A.Roots, False) = (6, 2, 0)
+             and then A.Per_Bay (A.Bare, False) = (0, 0, 0),
+             "roots keep their own units and bare earth yields nothing");
+      Check (A.Per_Bay (A.Corn, True, True) = (24, 1, 3)
+             and then A.Per_Bay (A.Roots, True, True) = (5, 2, 0)
+             and then A.Per_Bay (A.Bare, True, True) = (0, 0, 0)
+             and then A.Per_Bay (A.Corn, False, True) = A.Per_Bay (A.Corn, False)
+             and then A.Per_Bay (A.Roots, False, True) = A.Per_Bay (A.Roots, False),
+             "manuring protects part of a short harvest without creating seed, straw or extra wet yield");
+      Check (not Row ("Make this a farmstead"), "turning off designations hides the farmstead order");
+      Set_Pile_Purpose (True);
+      Check (Row ("Make this a farmstead"), "the stockpile menu offers farming away from the wood");
+      Perform ((What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => Farmstead), R);
+      Check (R.Done and then Zone_At (1).Purpose = Farmstead and then Row ("Restore mixed storage")
+             and then not Row ("Make this a farmstead") and then Str (Castle.Views.Zone (1).Title) = "Farmstead",
+             "a farmstead has its own sheet and the player can clear its designation");
+      Supply (Meat, 2, Added);
+      Check (Added = 0 and then Hanging_Room = 0, "the farmstead takes no fresh meat and adds no rail space");
+      Supply (Seed_Grain, 12, Added);
+      Check (Added = 12 and then Zone_At (1).Holds (Seed_Grain) = 12, "seed grain is held for sowing");
+      Supply (Vegetable_Seed, 8, Added);
+      Check (Added = 8 and then Zone_At (1).Holds (Vegetable_Seed) = 8, "vegetable seed is a separate load");
+      declare
+         H : constant A.Holding := A.Start (19);
+         Diagonal : constant A.Strip := (Centre => (30.0, 30.0, Ground_M), Way => 1, others => <>);
+         Straight : constant A.Strip := (Centre => (36.0, 36.0, Ground_M), Way => 0, others => <>);
+      begin
+         Check (A.Phase (H, 1, 19) = A.Spring_Crop and then A.Phase (H, 2, 19) = A.Fallow
+                and then A.Phase (H, 3, 19) = A.Winter_Grain and then A.Phase (H, 2, 30) = A.Winter_Grain
+                and then A.Phase (H, 2, 89) = A.Winter_Grain and then A.Phase (H, 2, 90) = A.Spring_Crop
+                and then A.Phase (H, 2, 150) = A.Fallow, "the three courses advance at autumn sowing, once a year");
+         Check (A.Next_Work (A.Spring_Crop, 19, 12, 8) = A.Quick_Vegetables
+                and then A.Next_Work (A.Spring_Crop, 19, 12, 0) = A.Missing_Seed
+                and then A.Next_Work (A.Spring_Crop, 14, 12, 0) = A.Spring_Grain
+                and then A.Next_Work (A.Spring_Crop, 14, 12, 8, Prefer_Grain => True) = A.Spring_Grain
+                and then A.Next_Work (A.Spring_Crop, 14, 0, 8, Prefer_Grain => True) = A.Quick_Vegetables
+                and then A.Next_Work (A.Spring_Crop, 15, 12, 8, Prefer_Grain => True) = A.Quick_Vegetables
+                and then A.Next_Work (A.Spring_Crop, 21, 0, 8) = A.Wait_For_Spring
+                and then A.Next_Work (A.Fallow, 28, 0, 0) = A.Closing_Cut
+                and then A.Next_Work (A.Winter_Grain, 30, 1, 0) = A.Autumn_Grain,
+                "choose the crop by local seed and season, with a closing cut before winter grain");
+         Check (A.Section (Diagonal, 0) = 1 and then A.Section (Diagonal, 15) = 4
+                and then A.Section (Diagonal, 16) = 4 and then A.Section (Diagonal, 31) = 1
+                and then (for all K in 0 .. A.Area (Diagonal) - 1 =>
+                            A.Inside (Diagonal, A.Row_Centre (Diagonal, K))),
+                "each furrow starts at the end of the preceding one on a diagonal strip");
+         Check ((for all Way in A.Bearing =>
+                    (for all Bays in A.Bay_Count =>
+                      (declare
+                         S : constant A.Strip := (Diagonal with delta Way => Way, Bays => Bays);
+                       begin
+                         (for all K in 0 .. A.Area (S) - 1 =>
+                           A.Reap_Point (S, A.Reap_Order (S, K)) = A.Row_Centre (S, K))))),
+                "every section clears in the hand's walking order at every bearing and length");
+         Check (A.Growth (A.Roots, 19, 19) = 0.0 and then A.Growth (A.Roots, 19, 34) = 1.0
+                and then A.Growth (A.Roots, 20, 34) < 1.0 and then A.Ripe_Day (A.Corn, 30) = 86
+                and then A.Growth (A.Corn, 30, 59) = A.Growth (A.Corn, 30, 60)
+                and then A.Growth (A.Corn, 30, 86) = A.Growth (A.Corn, 60, 86),
+                "later sections ripen later and winter grain waits for spring before heading");
+         Check (A.Overlap (Diagonal, Straight) and then A.Overlap (Straight, Diagonal)
+                and then A.Crosses (Diagonal, (10.0, 30.0, 0.0), (50.0, 30.0, 0.0), 0.5)
+                and then not A.Crosses (Diagonal, (10.0, 42.0, 0.0), (50.0, 42.0, 0.0), 0.5),
+                "a turned strip catches a crossing road with both ends outside and a straight neighbour");
+      end;
+      Set_Field_Work (False);
+      Set_Farm_Strips (False);
+      Run (3);
+      Check (not A.Marked (Field_At (1, 1)), "seed stores alone with field surveys off");
+      Set_Farm_Strips (True);
+      Run (30);
+      declare
+         F : constant A.Lands := [for I in A.Number => Field_At (1, I)];
+         Data : constant Bytes := Save;
+         Ok : Boolean;
+         Laid : Natural;
+         P : constant Vec3 := F (1).Centre;
+      begin
+         Check ((for all N in A.Number => A.Marked (F (N)) = (N <= A.Strips_Per_Group)) and then not A.Overlap (F (1), F (2))
+                and then not A.Overlap (F (1), F (3)) and then not A.Overlap (F (2), F (3))
+                and then Field_Work (1, 1) = A.Quick_Vegetables and then Field_Work (1, 2) = A.Rest_Grass,
+                "a flat meadow has three reachable strips with room to walk between");
+         Load (Data, Ok);
+         Check (Ok and then Save = Data and then Natural (Data (Data'First)) = 123
+                and then (for all I in A.Number => Field_At (1, I) = F (I)),
+                "an exact reload keeps the corners of each strip");
+         if A.Marked (F (1)) then
+            Lay_Path (P - (2.0, 0.0, 0.0), P + (2.0, 0.0, 0.0), Laid);
+            Run (2);
+            Check (Laid > 0 and then Field_At (1, 1) /= F (1) and then Field_At (1, 2) = F (2)
+                   and then Field_At (1, 3) = F (3), "a player path displaces only the strip it crosses");
+         end if;
+      end;
+      Perform (Yard_Order, R);
+      Check (not R.Done and then Zone_At (1).Purpose = Farmstead, "a refused switch leaves the seed reserve intact");
+      Perform (Back_Order, R);
+      Check (R.Done and then Zone_At (1).Purpose = No_Purpose and then Zone_At (1).Holds (Seed_Grain) = 12
+             and then Zone_At (1).Holds (Vegetable_Seed) = 8, "clearing the designation retains both seed loads");
+      Check ((for all N in A.Number => not A.Marked (Field_At (1, N))), "mixed stores leave no field pegs");
+      Spring_Orders;
+      Farm_Pots;
+      Expand_Fields;
+      Long_Fields;
+      Farm_Forage;
+      --  A small farm with a bare or grazed second strip. Resume the
+      --  hands after the autumn boundary so the missed cut is still due.
+      for Grazed in Boolean loop
+         Set_Up (With_Bushes => False);
+         Set_Task_Tools (True);
+         Set_Pile_Purpose (True);
+         Set_Field_Work (False);
+         Perform ((What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => Farmstead), R);
+         Supply (Seed_Grain, 12, Added);
+         Run (30);
+         declare
+            S : A.Strip := Field_At (1, 2);
+            Ok : Boolean;
+         begin
+            if Grazed then
+               Set (B (S.Centre.X), B (S.Centre.Y), Ground_Row, Tall_Grass);
+            end if;
+            Hours := 30.0 * 24.0 + 7.0;
+            Run (2);
+            Check (Field_Work (1, 2) = A.Closing_Cut and then Stored (Seed_Grain) = 12,
+                   "a missed cut takes priority over autumn grain");
+            Set_Field_Work (True);
+            Set_Job (1, Gatherer);
+            Run (520);
+            S := Field_At (1, 2);
+            Check (S.Cut.Mown = A.Area (S) and then A.Hay_Count (S) = Boolean'Pos (Grazed)
+                   and then S.Cut.Cleared /= Grazed and then Stored (Hay) = 0,
+                   "a bare strip clears at once and a single tuft gives just one curing bundle");
+            if Grazed then
+               Check (Field_Work (1, 2) = A.Curing_Hay and then S.Bed.Turned = 0
+                      and then Stored (Seed_Grain) = 12, "wet grass waits on the unploughed strip");
+            end if;
+            declare
+               Data : constant Bytes := Save;
+            begin
+               Load (Data, Ok);
+               Check (Ok and then Save = Data and then Natural (Data (Data'First)) = 125,
+                      "the cut, drying time and cleared ground survive a reload");
+            end;
+            Run (2_100);
+            S := Field_At (1, 2);
+            Check (S.Cut.Cleared and then S.Bed.Sown = S.Bays and then Stored (Hay) = Boolean'Pos (Grazed)
+                   and then Stored (Seed_Grain) + S.Bays = 12,
+                   "hay reaches storage once and the cleared strip takes winter grain");
+            if Grazed then
+               Hours := 85.0 * 24.0 + 7.0;
+               Run (8);
+               Check (Field_Work (1, 2) = A.Growing_Corn and then Stored (Grain) = 0,
+                      "no grain until the next late summer");
+               Hours := 86.0 * 24.0 + 7.0;
+               for T in 1 .. 900 loop
+                  Run (1);
+                  exit when Field_At (1, 2).Bed.Reaped > 0 and then Kitchen_And_Kit (1).Kind = EQ.Reap_Straw;
+               end loop;
+               Check (Field_At (1, 2).Bed.Reaped in 1 .. A.Area_Per_Bay - 1
+                      and then Kitchen_And_Kit (1).Food = EQ.Grain and then Owned_Kit (1) (EQ.Sickle)
+                      and then Stored (Grain) = 0, "a sickle stroke leaves standing grain and no free food");
+               Harvest_Reload ("a partial grain section resumes at the next stalk");
+               for T in 1 .. 150 loop
+                  Run (1);
+                  exit when Carrying (1) = Grain;
+               end loop;
+               Check (Carrying (1) = Grain and then Carried (1) in 18 | 30, "one section travels home with seed set aside");
+               Harvest_Reload ("grain in hand keeps its seed and bundled straw");
+               Run (750);
+               Check (Field_At (1, 2).Last_Harvest = 86 and then Stored (Seed_Grain) = 12
+                      and then Stored (Straw) in 3 * S.Bays .. 4 * S.Bays
+                      and then Stored (Grain) = A.Handfuls_Per_Measure * (2 * Stored (Straw) - 3 * S.Bays),
+                      "each section restores one seed and leaves food grain and building straw");
+            else
+               Hours := 90.0 * 24.0 + 7.0;
+               Run (900);
+               Check (Field_At (1, 2).Last_Harvest = 90 and then Field_Work (1, 2) = A.Harvested,
+                      "an autumn harvest leaves stubble through the winter");
+               Set_Field_Work (False);
+               Supply (Vegetable_Seed, 12, Added);
+               Hours := 120.0 * 24.0 + 7.0;
+               Run (1);
+               Check (Field_Work (1, 2) = A.Quick_Vegetables,
+                      "a late grain harvest leaves next spring open for sowing");
+            end if;
+         end;
+      end loop;
+      Set_Up (With_Bushes => False);
+      Set_Task_Tools (True);
+      Set_Field_Work (True);
+      Set_Pile_Purpose (True);
+      Perform ((What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => Farmstead), R);
+      Supply (Vegetable_Seed, 8, Added);
+      Set_Job (1, Gatherer);
+      Run (650);
+      declare
+         S : constant A.Strip := Field_At (1, 1);
+         Total : Natural;
+      begin
+         Check (S.Bed.Sown = S.Bays and then Stored (Vegetable_Seed) + S.Bays = 8,
+                "each four metres uses one real portion of vegetable seed");
+         Hours := 32.0 * 24.0 + 7.0;
+         for T in 1 .. 300 loop
+            Run (1);
+            exit when Kitchen_And_Kit (1).Kind = EQ.Lift_Food and then Field_At (1, 1).Bed.Reaped > 0;
+         end loop;
+         Check (Field_At (1, 1).Bed.Reaped in 1 .. A.Area_Per_Bay - 1 and then Stored (Vegetables) = 0
+                and then Kitchen_And_Kit (1).Kind = EQ.Lift_Food, "lift roots by hand before filling a basket");
+         for T in 1 .. 200 loop
+            Run (1);
+            exit when Carrying (1) = Vegetables;
+         end loop;
+         Total := Carried (1);
+         Check (Carrying (1) = Vegetables and then Total in 4 | 6, "a whole section fills one basket");
+         Set_Job (1, Porter);
+         Harvest_Reload ("a change of trade keeps the basket and its seed");
+         Run (80);
+         Check (Stored (Vegetables) = Total and then Stored (Vegetable_Seed) + S.Bays = 10,
+                "the new porter finishes the old delivery before taking another job");
+         Set_Job (1, Gatherer);
+         Run (800);
+         Total := Stored (Vegetables);
+         Check (Field_Work (1, 1) = A.Rest_Grass and then Field_At (1, 1).Cut.Summer = 0
+                and then Total in 4 * S.Bays .. 6 * S.Bays and then Stored (Vegetable_Seed) = 8 + S.Bays,
+                "harvest once and leave the new fallow at rest through autumn");
+         Harvest_Reload ("the cleared field remembers its harvest through winter");
+         Hours := 65.0 * 24.0 + 7.0;
+         Run (10);
+         Check (Field_At (1, 1).Last_Harvest = 0 and then Stored (Vegetables) = Total,
+                "spring grass returns without a second vegetable crop");
+         Hours := 86.0 * 24.0 + 7.0;
+         Run (540);
+         Check (Field_At (1, 1).Cut.Green > 0 and then Field_Work (1, 1) = A.Curing_Hay,
+                "the next late summer has actual grass to mow on the old root bed");
+      end;
+      Set_Pile_Purpose (False);
+
+      --  Follow hay separately from construction straw. Keep the
+      --  older small shelter so both horses can reach the trough.
+      declare
+         Old_Stalls : constant Boolean := Stable_Stalls;
+         Old_Horses : constant Boolean := Stable_Horses;
+         Old_Carts : constant Boolean := Stable_Carts;
+         Places : Natural;
+         Ok : Boolean;
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Arrival (True);
+         Set_Arrival_M (40.0);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Set_Stable_Stalls (False);
+         Set_Stable_Carts (True);
+         Set_Stable_Horses (True);
+         Meadow;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Run (1);
+         Set_Job (1, Forester);
+         for I in 2 .. 13 loop
+            Set_Job (I, Gatherer);
+         end loop;
+         Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Places);
+         Supply (Wood, 10, Added);
+         Supply (Straw, 20, Added);
+         Set_Pile_Purpose (True);
+         Set_Field_Work (True);
+         Perform ((What => Designate_Stockpile, By => The_Player, Yard => Zone_Count, As_What => Farmstead), R);
+         Supply (Seed_Grain, 1, Added);
+         Run (45);
+         declare
+            Farm : constant Positive := Zone_Count;
+            S : constant A.Strip := Field_At (Farm, 2);
+            Carried_Hay : Boolean := False;
+         begin
+            Check (R.Done and then Added = 1 and then A.Marked (S), "the farm near the future stable has a fallow strip");
+            if A.Marked (S) then
+               Set (B (S.Centre.X), B (S.Centre.Y), Ground_Row, Tall_Grass);
+            end if;
+            Hours := 26.0 * 24.0 + 7.0;
+            for K in 1 .. 2_400 loop
+               Run (1);
+               Carried_Hay := Carried_Hay or else (for some I in 1 .. Members => Carrying (I) = Hay);
+               exit when Stored (Hay) > 0;
+            end loop;
+            Check (Carried_Hay and then Field_At (Farm, 2).Cut.Cleared and then Zone_At (Farm).Holds (Hay) = 1
+                   and then Stored (Hay) = 1 and then Stored (Straw) = 20,
+                   "one cured load from the grazed strip reaches the farm alongside the building straw");
+         end;
+         Place_Box (Stable_Box, (40.0, 42.0, Ground_M), 0, Places);
+         for K in 1 .. 3_600 loop
+            Run (1);
+            exit when Manger.Hay_In_Trough > 0;
+         end loop;
+         Check (Manger.Here and then Manger.Hay_In_Trough = 1 and then Stored (Hay) = 0,
+                "the stable collects hay while straw is also available");
+         declare
+            Data : constant Bytes := Save;
+            Feed : constant Manger_View := Manger;
+         begin
+            Load (Data, Ok);
+            Check (Ok and then Save = Data and then Manger.Hay_In_Trough = Feed.Hay_In_Trough
+                   and then Manger.Hay_Staged = Feed.Hay_Staged,
+                   "a reload keeps hay separate from straw in the trough and yard");
+         end;
+         for K in 1 .. 2_880 loop
+            Run (1);
+            exit when Manger.Hay_Eaten > 0;
+         end loop;
+         Check (Manger.Hay_Eaten = 1 and then Manger.Hay_In_Trough + Manger.Hay_Staged + Stored (Hay) = 0,
+                "a horse eats the farm's one load and no hay remains");
+         Set_Pile_Purpose (False);
+         Set_Stable_Stalls (Old_Stalls);
+         Set_Stable_Horses (Old_Horses);
+         Set_Stable_Carts (Old_Carts);
+      end;
+   end Farm_Checks;
+
+   procedure Bush_Clearing_Checks is
+      Laid : Natural;
+      Old : constant Boolean := Path_Clear;
+   begin
+      --  Just one fringe of the indexed bush crosses the path. Its
+      --  neighbour across the chunk boundary is added after indexing.
+      Set_Up (With_Bushes => False, With_Labour => True, Bush_X => 24.0, Bush_Y => 26.25);
+      Set_Path_Clear (True);
+      Put_Bush (32.0, 26.25);
+      Set (B (32.0), 104, Ground_Row, Bare_Bush);
+      Set (B (32.0) + 3, 107, Ground_Row + 1, Bare_Bush);
+      Put_Bush (32.0, 28.0);
+      Changed_World;
+      Check (Bush_Count = 1 and then Berries_Left > 0, "one ripe bush indexed before laying the path");
+      Lay_Path ((21.0, 25.5, Ground_M), (35.0, 25.5, Ground_M), Laid);
+      for S in 1 .. 2_000 loop
+         Run (1);
+         exit when Paths_To_Lay = 0;
+      end loop;
+      Check (Laid > 0 and then Paths_To_Lay = 0 and then Bush_Count = 0 and then Berries_Left = 0
+             and then (for all K in 1 .. Bush_Slots => Bush_Reserved_By (K) = 0)
+             and then Count_In (90, 103, 132, 108, Ground_Row, Ground_Row + 3, Berry_Bush) = 0
+             and then Count_In (90, 103, 132, 108, Ground_Row, Ground_Row + 3, Bare_Bush) = 0
+             and then Get (B (32.0), B (28.0), Ground_Row) = Berry_Bush,
+             "cut both bushes whole across the path edge and chunk seams, leaving the next bush untouched");
+      Set_Path_Clear (Old);
+   end Bush_Clearing_Checks;
+
+   procedure Cart_Bends is
+      package CT renames Castle.Cart_Turns;
+      use type CT.Sweep;
+      Centre : constant Vec3 := (840.0, 852.0, 18.0);
+      Wall : array (1 .. 2) of Float := [Cart_Back_M, Horse_Back_M - Cart_Back_M];
+
+      function Inside (K : Positive; X, Y, Margin : Float) return Boolean is
+        (abs (X - Centre.X) <= Margin + 0.125 and then
+           abs (Y - Centre.Y - Wall (K)) <= Margin + 0.125);
+      function Side_Of (N : Natural) return CT.Sweep is (CT.Choose (Centre, 0.0, N, Inside'Access));
+   begin
+      Check (not CT.Doubles_Back ((-0.08, -0.33, 0.25), (-0.99, -0.13, 0.0), 2.35619),
+             "the leader is ahead of the horse even as the shafts face back round the bend");
+      Check (CT.Doubles_Back ((-0.5, 0.0, 0.0), (1.0, 0.0, 0.0), 0.0),
+             "a step back into the horse still calls for a turn");
+      Check (Side_Of (0) = CT.Left and then Side_Of (1) = CT.Right and then Side_Of (2) = CT.Blocked,
+             "leave room on the outer arc for the leader and on the inner arc for the horse");
+      Wall (1) := -Cart_Back_M;
+      Check (Side_Of (1) = CT.Left, "a wall beside the other arc leaves the usual turn open");
+      Wall (1) := 0.95;
+      Check (Side_Of (1) = CT.Blocked, "the bed needs the same space either way");
+      Check (Sin (CT.Bearing (0.0, 0.5, True)) < -0.99 and then Sin (CT.Bearing (0.0, 0.5, False)) > 0.99
+             and then CT.Bearing (2.35619, 1.0, True) = CT.Bearing (2.35619, 1.0, False),
+             "both half turns have exactly the same final heading");
+   end Cart_Bends;
+
+   --  A stockpile's ground under a bush that is on no list (2026-12-22: three block columns of one at 1746 844
+   --  stayed two rows low, and it was never made).  One column of four stands two rows over the rest, so the
+   --  walking map has no floor there and Index_Stack finds nothing of the bush over them.  It is made level all
+   --  the same, and the bush goes up or down with it whole: by the band, by the order on the spot, and in the
+   --  instant of the put-down.  (With the code of before all six lines FAIL: the low columns are still to make
+   --  after the band's 3,000 minutes and after the order, and the bush is left behind by its ground.)
+   procedure Unlisted_Bush_Checks is
+      Lvl : constant Integer := Ground_Row - 1;      --  (the meadow's top row, and the stockpile's level)
+      X0  : constant Integer := B (28.0);            --  (both even: a cell of the walking map begins there)
+      Y0  : constant Integer := B (30.0);
+      type Making is (By_The_Band, On_The_Spot, At_The_Put_Down);
+      --  Three: the row three of the columns have their top at; the fourth's is two over it
+      procedure Try (Three : Integer; How : Making) is
+         function Top_Of (X, Y : Integer) return Integer is
+           (if X not in X0 .. X0 + 1 or else Y not in Y0 .. Y0 + 1 then Lvl
+            elsif X = X0 + 1 and then Y = Y0 + 1 then Three + 2 else Three);
+         Off : constant Positive := (if Three = Lvl then 1 else 3);      --  (the columns off the level)
+         Laid, Cells, Floors, Stands, Listed, Left : Natural;
+         F      : Castle.Nav.Floor_List;
+         Z      : Natural := 0;
+         Took   : Natural := 0;
+         Island, Whole : Boolean;
+         M      : Pile_Ground_Measure;
+      begin
+         Reset;
+         Set_Beds (False);
+         Set_Needs (False);
+         Set_Skills (False);
+         Set_Demand_Chain (False);
+         Set_Path_Verge (False);
+         Set_Place_Level (True);
+         Set_Box_Place (True);
+         Set_Pile_Flat (True);
+         Set_Pile_Labour (How /= At_The_Put_Down);
+         Meadow;
+         --  (the bush: four columns by four, from its ground up to four blocks over the level)
+         for X in X0 - 1 .. X0 + 2 loop
+            for Y in Y0 - 1 .. Y0 + 2 loop
+               for R in Lvl - 2 .. Lvl + 4 loop
+                  Set (X, Y, R, (if R > Top_Of (X, Y) then Berry_Bush elsif R = Top_Of (X, Y) then Grass else Dirt));
+               end loop;
+            end loop;
+         end loop;
+         Changed_World;
+         Hours := 16.0 * 24.0 + 9.0;
+         Place_Stake (Stake_P, 6, 42);
+         Lay_Path ((20.5, 24.5, Ground_M), (40.0, 24.5, Ground_M), Laid);
+         Index_All;
+         Castle.Nav.Floors_At (X0 / 2, Y0 / 2, Floors, F);
+         Stands := Count_In (X0 - 1, Y0 - 1, X0 + 2, Y0 + 2, Lvl - 2, Lvl + 4, Berry_Bush);
+         Listed := Berries_Left;
+         Place_Box (Stockpile_Box, (28.0, 30.5, Ground_M), 0, Cells);
+         for K in 1 .. Zone_Count loop
+            if Zone_At (K).Kind = Stockpile_Zone then
+               Z := K;
+            end if;
+         end loop;
+         Island := Zone_On (28.1, 30.1) = 0;
+         Left := Pile_Ground_Left;
+         if How = On_The_Spot then
+            Make_Pile_Ground_Now;
+         elsif How = By_The_Band then
+            while Pile_Ground_Left > 0 and then Took < 3_000 loop
+               Run (1);
+               Took := Took + 1;
+            end loop;
+         end if;
+         M := Pile_Ground_Measures;
+         --  (every column's top at the level, and the bush on it as far up as it stood over its own ground)
+         Whole := (for all X in X0 - 1 .. X0 + 2 =>
+                     (for all Y in Y0 - 1 .. Y0 + 2 =>
+                        Get (X, Y, Lvl) = Grass
+                        and then (for all R in Lvl + 1 .. Lvl + 8 =>
+                                    (Get (X, Y, R) in Berry_Bush | Bare_Bush) = (R - Lvl <= Lvl + 4 - Top_Of (X, Y)))));
+         Check (Laid > 0 and then Cells > 0 and then Z > 0 and then Island and then Floors = 0
+                and then Listed > 0 and then Listed < Stands
+                and then Left = (if How = At_The_Put_Down then 0 else Off)
+                and then Pile_Ground_Left = 0 and then Zone_At (Z).Built and then Whole
+                and then (if How = By_The_Band
+                          then M.Columns = Off and then M.Blocks = 2 * Off and then M.At_Once = 0
+                          else M.At_Once = 2 * Off),
+                (if Three = Lvl then "one block column two rows high" else "three block columns two rows low")
+                & " under a bush with " & Img (Stands - Listed) & " of its " & Img (Stands) & " blocks on no list, "
+                & (case How is
+                      when By_The_Band     => "made level by the band (" & Img (Took) & " minutes)",
+                      when On_The_Spot     => "made level by the order on the spot",
+                      when At_The_Put_Down => "made level as the stockpile is put down")
+                & ": " & Img (Pile_Ground_Left) & " left to make, the bush on it "
+                & (if Whole then "whole" else "not as it stood"));
+      end Try;
+   begin
+      Put_Line ("a stockpile's ground under a bush that is on no list:");
+      for How in Making loop
+         Try (Lvl - 2, How);
+         Try (Lvl, How);
+      end loop;
+   end Unlisted_Bush_Checks;
+
+begin
+   Cart_Bends;
+   Attach;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--square-walks-only" then
+      Square_Walk_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--clearing-only" then
+      Bush_Clearing_Checks;
+      Unlisted_Bush_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--pastures-only" then
+      Pasture_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--pen-banks-only" then
+      Pen_Bank_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--earth-only" then
+      Earthwork_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--raze-only" then
+      Raze_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--housing-surveys-only" then
+      Housing_Surveys;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--crew-only" then
+      Crew_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--hearth-only" then
+      Hearth_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--orchard-only" then
+      Orchard_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--granary-only" then
+      Granary_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--growing-only" then
+      Growing_Up;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--counsel-only" then
+      Household_Visit;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--winter-hunt-only" then
+      Winter_Hunt;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--farm-only" then
+      Farm_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--kit-only" then
+      Kit_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--site-walls-only" then
+      Site_Step_Checks;
+      Put_Line (Fails'Image & " failed of the group");
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--yard-rim-only" then
+      Yard_Rim_Checks;
+      Put_Line (Fails'Image & " failed of the group");
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--rack-only" then
+      Rack_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--arrival-blocked-only" then
+      Blocked_Arrival_Checks;
+      Cart_Road_Checks;
+      if Fails /= 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
    ------------------------------------------------------------------ 1. the start
    Put_Line ("the homestake, a path, a stockpile:");
    Reset;
@@ -1759,6 +5289,10 @@ begin
       Ate, Slept_All, Near_Stake, Starved, Saw_Eat_Store, Saw_Fend : Boolean := False;
       Lowest    : Float := 1.0;
       Snap      : Snapshot;
+      --  (the bowl, drawing only, 2026-11-24: eating, by job and by what the member holds; a tick each)
+      type Bowl_Tally is array (Boolean, Bowl_Kind) of Natural;
+      Bowls_Seen : Bowl_Tally := [others => [others => 0]];
+      Bare_Not_Fending : Natural := 0;   --  (one not a gatherer, eating with no bowl, not fending for itself)
    begin
       Set_Job (1, Gatherer);
       Set_Job (2, Gatherer);
@@ -1768,6 +5302,12 @@ begin
          for I in 1 .. Members loop
             Ate := Ate or else Doing (I) = Eating;
             Saw_Eat_Store := Saw_Eat_Store or else (Doing (I) = Eating and then Job_Of (I) /= Gatherer);
+            if Doing (I) = Eating then
+               Bowls_Seen (Job_Of (I) = Gatherer, Bowl_Of (I)) := Bowls_Seen (Job_Of (I) = Gatherer, Bowl_Of (I)) + 1;
+               if Job_Of (I) /= Gatherer and then Bowl_Of (I) = No_Bowl and then not Fending (I) then
+                  Bare_Not_Fending := Bare_Not_Fending + 1;
+               end if;
+            end if;
             Lowest := Float'Min (Lowest, Fed_Of (I));
             Starved := Starved or else Fed_Of (I) <= 0.0;
             Saw_Fend := Saw_Fend or else Fending (I);
@@ -1796,6 +5336,16 @@ begin
          Put_Line ("    " & Name_Of (I) & ": " & Img (100.0 * Fed_Of (I), 0) & " % fed, " & Status (I));
       end loop;
       Check (Ate and then Saw_Eat_Store, "they eat: gatherers from their baskets, the rest from the stockpile");
+      Put_Line ("    eating, ticks: gatherers with no bowl" & Bowls_Seen (True, No_Bowl)'Image & ", with one of raw food"
+                & Bowls_Seen (True, Raw)'Image & "; the rest with no bowl" & Bowls_Seen (False, No_Bowl)'Image
+                & ", with one of raw food" & Bowls_Seen (False, Raw)'Image & " (of them, fending for itself:"
+                & Natural'Image (Bowls_Seen (False, No_Bowl) - Bare_Not_Fending) & "); of stew, all"
+                & Natural'Image (Bowls_Seen (True, Stew) + Bowls_Seen (False, Stew)));
+      Check (Bowls_Seen (False, Raw) > 0 and then Bare_Not_Fending = 0
+             and then Bowls_Seen (True, No_Bowl) > 0
+             and then Bowls_Seen (True, Stew) + Bowls_Seen (False, Stew) = 0,
+             "a bowl (drawing only): who eats from the stockpile holds one of raw food; who eats what it"
+             & " carries (a gatherer from its basket, one fending for itself) holds none; there is no stew");
       Check (Field = Berries_Left + Stored (Berries) + Carried_All + Eaten,
              "every handful picked is stored, carried or eaten");
       Check (Slept_All and then Near_Stake, "at night all six sleep, round the stake");
@@ -1952,6 +5502,7 @@ begin
       Ok : Boolean;
       Placed : Natural;
       Saw_Sticks, Saw_Burning, Raw_With_Stew, Saw_Stew_Meal, Saw_Seated : Boolean := False;
+      Stew_Bowls_Wrong, Seated_Bowls_Wrong : Boolean := False;   --  (the bowl, drawing only, 2026-11-24)
       Raw_Before : Natural;
       Meat_In, Berries_In : Natural := 0;
       On_Bushes : constant Natural := Berries_Left;   --  the hungry with no stew may pick these for themselves
@@ -2003,12 +5554,14 @@ begin
          for I in 1 .. Members loop
             if Doing (I) = Eating and then Status (I) = "eating stew" then
                Saw_Stew_Meal := True;
+               Stew_Bowls_Wrong := Stew_Bowls_Wrong or else Bowl_Of (I) /= Stew;
             end if;
          end loop;
       end loop;
       Put_Line ("    eight hours on: stew" & Img (Camp_State.Stew) & ", eaten" & Img (Eaten) & ", raw "
                 & Img (Eaten_Raw (Berries)) & "; " & Name_Of (2) & ": " & Img (100.0 * Fed_Of (2), 0) & " % fed");
       Check (Saw_Stew_Meal, "the hungry go to the pot for stew");
+      Check (not Stew_Bowls_Wrong, "and whoever eats stew holds a bowl of it (drawing only)");
       Check (not Raw_With_Stew, "and nobody eats raw berries while there is stew");
       Check (Stored (Berries) + Carried_Of (Berries) + Put_In_Pot (Berries) + Eaten_Raw (Berries)
                = 60 + On_Bushes - Berries_Left,
@@ -2021,6 +5574,7 @@ begin
          Run (1);
          for I in 1 .. Members loop
             Saw_Seated := Saw_Seated or else Doing (I) = Eating_Seated;
+            Seated_Bowls_Wrong := Seated_Bowls_Wrong or else (Doing (I) = Eating_Seated and then Bowl_Of (I) /= Stew);
          end loop;
          exit when Camp_State.Seats = Seat_Logs and then Saw_Seated;
       end loop;
@@ -2029,6 +5583,7 @@ begin
                 & Img (Hour_Now (Hours), 1) & " h");
       Check (Camp_State.Seats = Seat_Logs, "the cook stacks firewood and lays the four seat logs");
       Check (Saw_Seated, "and they eat their stew sitting at the fire");
+      Check (not Seated_Bowls_Wrong, "with a bowl of it in the hand (drawing only)");
       --  night, round the fire
       for S in 1 .. 24 * 60 loop
          Run (1);
@@ -2573,7 +6128,7 @@ begin
       Supply (Meat, 20, Placed);
       Set_Winter_Store (1);
       Set_Job (1, Cook);
-      Check (Store_Held_Days > 0.7 and then Store_Held_Days < 0.9,
+      Check (not Winter_Hold_Lifted and then Store_Held_Days > 0.7 and then Store_Held_Days < 0.9,
              "of 1.8 days of food stored, the first day stays free and the rest is held ("
              & Img (Store_Held_Days, 2) & " days)");
       declare
@@ -2601,7 +6156,8 @@ begin
          Hours := 50.0 * 24.0 + 7.0;
          Run (24 * 60);
          Put_Line ("    a day into winter: " & Img (Stored (Grain)) & " grain stored (" & Img (Grain_Before) & " before)");
-         Check (Store_Held_Days = 0.0 and then Stored (Grain) < Grain_Before,
+         Check (Winter_Hold_Lifted and then Winter_Store = 1 and then Store_Held_Days = 0.0
+                and then Stored (Grain) < Grain_Before,
                 "in winter the hold lifts and the store is cooked");
       end;
    end;
@@ -2873,6 +6429,23 @@ begin
              and then Value_Of (S, "Salt") = "none" and then Row_Named (S, "Water") = 0 and then S.Lost = 0,
              "a stockpile's sheet: " & Str (S.Note) & ", its cells, " & Value_Of (S, "Berries")
              & " berries, the staples it has none of said so (stone, apples, salt: 'none'), no line for the rest");
+      --  A thing's name on a sheet is its row's of the design document (stage 7, 2026-12-09:
+      --  Castle.Actions.Document_Things).
+      Castle.Actions.Document_Things := True;
+      S := Castle.Views.Zone (1);
+      Check (Value_Of (S, "Rock") = "none" and then Value_Of (S, "Fruit") = "none" and then Row_Named (S, "Stone") = 0
+             and then Row_Named (S, "Apples") = 0 and then Row_Named (S, "Hide") > 0 and then Row_Named (S, "Hides") = 0
+             and then Castle.Actions.Thing_Shown (Earth) = "Dirt" and then Castle.Actions.Thing_Word (Stone) = "rock"
+             and then Castle.Actions.Thing_Shown (Berries) = "Berries" and then Castle.Actions.Thing_Shown (Wood) = "Wood"
+             and then Castle.Actions.Thing_Shown (Grain) = "Grain" and then Castle.Actions.Thing_Shown (Ladder) = "Ladders",
+             "a thing's name on a sheet is its row's of the design document: the stockpile's sheet reads Rock, Fruit"
+             & " and Hide; earth is Dirt; the others, and a ladder, which has no row, as before");
+      Castle.Actions.Document_Things := False;
+      S := Castle.Views.Zone (1);
+      Check (Value_Of (S, "Stone") = "none" and then Value_Of (S, "Apples") = "none" and then Row_Named (S, "Rock") = 0
+             and then Row_Named (S, "Hides") > 0 and then Castle.Actions.Thing_Shown (Earth) = "Earth"
+             and then Castle.Actions.Thing_Word (Stone) = "stone",
+             "with the rule off they are the names of before: Stone, Apples, Earth, Hides");
       S := Castle.Views.Zone (Camp_Zone);
       Check (Str (S.Title) = "The camp" and then Row_Named (S, "Fire") > 0 and then Row_Named (S, "Pot") > 0
              and then Value_Of (S, "Seats") = "0 of 4 laid",
@@ -2972,23 +6545,23 @@ begin
       Check (Menu_For (3, (Kind => A_Person, Index => 2, Point => (0.0, 0.0, 0.0))).N = 0,
              "for a serf the same person's menu is empty");
       M := Menu_For (The_Player, Ground_T);
-      Check (M.N = 6 and then M.Items (1).Todo.What = Lay_Path and then M.Items (1).Two_Point
+      Check (M.N = 7 and then M.Items (1).Todo.What = Lay_Path and then M.Items (1).Two_Point
              and then M.Items (2).Todo.What = Zone_Stockpile and then M.Items (2).Two_Point
              and then M.Items (3).Todo.What = Zone_Stockyard and then M.Items (3).Two_Point
-             and then M.Items (4).Todo.What = Zone_Camp and then not M.Items (4).Two_Point
-             and then M.Items (5).Todo.What = Zone_Housing and then M.Items (5).Two_Point
-             and then M.Items (6).Todo.What = Fill_Housing and then not M.Items (6).Two_Point,
+             and then M.Items (4).Todo.What = Place_Stable and then M.Items (4).Two_Point
+             and then M.Items (5).Todo.What = Zone_Camp and then not M.Items (5).Two_Point
+             and then M.Items (6).Todo.What = Zone_Housing and then M.Items (6).Two_Point
+             and then M.Items (7).Todo.What = Fill_Housing and then not M.Items (7).Two_Point,
              "the ground's menu now: a path, a stockpile, a stockyard or housing from here (each wants a second point),"
-             & " the camp here, housing inside these paths");
-      Perform (M.Items (4).Todo, R);
-      Check (R.Done and then Has_Camp and then Menu_For (The_Player, Ground_T).N = 5,
+             & " the stable to be held and put down (since 2026-11-25), the camp here, housing inside these paths");
+      Perform (M.Items (5).Todo, R);
+      Check (R.Done and then Has_Camp and then Menu_For (The_Player, Ground_T).N = 6,
              "the camp zoned from the menu; after that the ground offers no second one");
       M := Menu_For (The_Player, (Kind => A_Stockpile, Index => 1, Point => (0.0, 0.0, 0.0)));
-      Check (M.N = 13 and then (for all K in 1 .. 6 => M.Items (2 * K - 1).Step = Fewer
+      Check (M.N = 15 and then (for all K in 1 .. 7 => M.Items (2 * K - 1).Step = Fewer
                                                         and then M.Items (2 * K).Step = More)
-             and then M.Items (13).Todo.What = Remove_Stockpile,       --  (since 2026-11-23: and "Remove this stockpile")
-             "a stockpile's menu: a step down and up for each reserve (wood, straw, meat, vegetables, apples) and the"
-             & " winter store");
+             and then M.Items (15).Todo.What = Remove_Stockpile,       --  (since 2026-11-23: and "Remove this stockpile")
+             "the stockpile offers a pair of controls for each of six reserves and the winter store");
       for K in 1 .. M.N loop
          if M.Items (K).Todo.What = Set_Reserve and then M.Items (K).Todo.Kind = Meat
            and then M.Items (K).Step = More
@@ -3082,6 +6655,105 @@ begin
              and then Job_Skill (Hunter) = Hunting and then Job_Skill (Porter) = Portering
              and then Job_Skill (Cook) = Cooking and then not Has_Skill (Unassigned),
              "every job but none has a skill of its own");
+      --  The ladder (Castle.Job_Ladder, stage 7's fifth piece, 2026-12-09): the table the colony reads, made
+      --  from the rows of his design document, is what the colony had written out in its code before.
+      declare
+         package L renames Castle.Job_Ladder;
+         use type L.Job_Mask;
+         use type L.Standing;
+         use type Castle.Buildings.Building_Kind;
+         use type Castle.Design.Job_Ref;
+         Foresters : constant L.Job_Mask := [Forester => True, others => False];
+         Porters   : constant L.Job_Mask := [Porter => True, others => False];
+         Store     : constant L.Standing := (Housed => True, House => Castle.Buildings.Storehouse, Fisher_Hut => False);
+         Fisher    : L.Trade_Line renames L.Trades (As_Fisher);
+      begin
+         Check (Fisher.Rises_From = L.Job_Mask'[Hunter => True, others => False]
+                and then Fisher.Base = Hunter and then Fisher.Skill = Hunting
+                and then Castle.Design.Job_Rows (Castle.Design.Job_Fisherman).Reverts_To = Castle.Design.Job_Hunter,
+                "only a hunter specialises as a fisher, trains Hunting and returns to hunting");
+         Check (Fisher.Stands.Housed and then Fisher.Stands.Fisher_Hut and then not L.Stands_As_Built (As_Fisher)
+                and then (for all K in Castle.Buildings.Building_Kind =>
+                            not L.Matches (Fisher.Stands, K)
+                            and then L.Matches (Fisher.Stands, K, At_Fishery => True) = (K = Castle.Buildings.Hovel))
+                and then L.Matches (Store, Castle.Buildings.Storehouse)
+                and then not L.Matches (Store, Castle.Buildings.Hovel, At_Fishery => True),
+                "a fisher needs the lake hut and an ordinary hovel cannot qualify");
+         Check (L.Trades (Builder).Rises_From = Foresters and then L.Trades (As_Carpenter).Rises_From = Foresters
+                and then L.Trades (As_Stockman).Rises_From = Porters
+                and then L.Trades (As_Stockhand).Rises_From = Porters
+                and then L.Trades (Builder).Base = Forester and then L.Trades (As_Carpenter).Base = Forester
+                and then L.Trades (As_Stockman).Base = Porter and then L.Trades (As_Stockhand).Base = Porter
+                and then (for all J in Job_Kind => not L.Trades (No_Trade).Rises_From (J)),
+                "the ladder read from his document's rows: a builder and the carpenter rise from the forester, the"
+                & " stockman and a stockhand from the porter, and nobody is at no trade");
+         Check (L.Trades (Builder).Skill = Building and then L.Trades (As_Carpenter).Skill = Carpentry
+                and then L.Trades (As_Stockman).Skill = Portering and then L.Trades (As_Stockhand).Skill = Portering
+                and then (for all J in Job_Kind => J = Unassigned or else L.Job_Skills (J) = Job_Skill (J)),
+                "each is taken up by the skill its row trains: building, carpentry, portering and portering");
+         Check (L.Trades (As_Stockman).Stands = Store and then L.Trades (As_Carpenter).Stands = Store
+                and then L.Trades (As_Stockhand).Stands = Store and then not L.Trades (Builder).Stands.Housed
+                and then not L.Stands_As_Built (As_Stockman) and then L.Stands_As_Built (As_Carpenter)
+                and then L.Stands_As_Built (As_Stockhand),
+                "the stockman waits for the storehouse by its row; the carpenter and a stockhand by the build's own"
+                & " word (their rows name a workshop and a staging area the build has none of); a builder for nothing");
+      end;
+      --  The goods (Castle.Goods, stage 7's sixth piece, 2026-12-09): where the stockyard keeps each kind, read
+      --  from its row, is what the colony had written out in its code before.
+      declare
+         package G renames Castle.Goods;
+         use type G.Keeping;
+      begin
+         Check ((for all K in Item_Kind =>
+                   (G.Kept (K) = G.Yard) = (K in Wood | Straw | Stone)
+                   and then (G.Kept (K) = G.House) = (K in Berries | Apples | Vegetables | Grain | Salt
+                                                           | Hide | Meat | Fish | Water | Cart_Provision | Hay | Hive_Goods)),
+                "wood, straw and stone in the yard, hay, seed, food, wax and fittings indoors");
+         Check ((for all K in Item_Kind =>
+                   (if K = Fish then Cell_Limit (K) = 12 and then Carry_Limit (K) = 2
+                    and then Raw_Food (K) = 0 and then Stew_Food (K) * 2 = Pound_Stew)),
+                "a catch makes one cooked portion of meat by weight and is never eaten raw");
+         Check ((for all K in Item_Kind =>
+                   G.Kept_As_Built (K) = (K in Grain | Water | Seed_Grain | Vegetable_Seed)),
+                "grain, water and the two seed stocks have local storage rules. Bread follows the rations row");
+      end;
+      --  The recipes (Castle.Recipes, stage 7's seventh piece, 2026-12-09): what the carpenter brings to a
+      --  shelf's or a barrel's place and how long it works there, read from the fitting's recipe, is what the
+      --  colony had written out in its code before.
+      declare
+         package R renames Castle.Recipes;
+         use type R.Maker_Kind;
+      begin
+         Check (R.Made_By (Castle.Design.Rec_Fish_Lake).Kind = R.By_Trade
+                and then R.Made_By (Castle.Design.Rec_Fish_Lake).Trade = As_Fisher and then R.Lake_Catch = 5
+                and then R.Made_By (Castle.Design.Rec_Fish_Stream).Kind = R.By_Job
+                and then R.Made_By (Castle.Design.Rec_Fish_Stream).Job = Hunter
+                and then Castle.Design.Recipe_Rows (Castle.Design.Rec_Fish_Stream).Outputs (1).N = 2,
+                "one borrowed rod yields five fish at the lake hut or two at a hunter's stream");
+         Check ((for all F in Fitting => R.Fittings (F).Made = (F in Shelf | Meat_Barrel | Water_Barrel))
+                and then (for all F in Fitting => not R.Fittings (F).Made or else R.Fittings (F).Input = Wood)
+                and then R.Made_By (Castle.Design.Rec_Make_Shelves).Kind = R.By_Trade
+                and then R.Made_By (Castle.Design.Rec_Make_Shelves).Trade = As_Carpenter
+                and then R.Made_By (Castle.Design.Rec_Make_Barrel).Kind = R.By_Trade
+                and then R.Made_By (Castle.Design.Rec_Make_Barrel).Trade = As_Carpenter,
+                "a fitting's recipe, read from his document's rows: a shelf and the two barrels are the carpenter's,"
+                & " made of wood; no other place of the stockyard is made");
+         Check ((for all F in Fitting => R.Fittings (F).Amount = 1 and then R.Amount_As_Built (F))
+                and then R.Fittings (Shelf).Seconds = Shelf_S and then R.Fittings (Meat_Barrel).Seconds = Barrel_S
+                and then R.Fittings (Water_Barrel).Seconds = Barrel_S,
+                "of a log each by the build's own word (the rows: two of wood and four), in a game hour a shelf and"
+                & " two a barrel (the build's: his document times no recipe)");
+         Check (R.Made_By (Castle.Design.Rec_Cook_Pottage).Kind = R.By_Job
+                and then R.Made_By (Castle.Design.Rec_Cook_Pottage).Job = Cook
+                and then R.Made_By (Castle.Design.Rec_Make_Campfire).Kind = R.By_Need
+                and then R.Made_By (Castle.Design.Rec_Tan_Leather).Kind = R.By_Nobody
+                and then R.As_Kind (Castle.Design.Recipe_Rows (Castle.Design.Rec_Tan_Leather).Inputs (1)) = Hide
+                and then R.As_Kind (Castle.Design.Recipe_Rows (Castle.Design.Rec_Salt_Meat).Inputs (1)) = Meat
+                and then R.As_Kind (Castle.Design.Recipe_Rows (Castle.Design.Rec_Throw_Pottery).Inputs (1)) = Nothing,
+                "every recipe of his document has its maker and its inputs in the build's terms: the pottage the cook's,"
+                & " a campfire whoever needs it, leather nobody's yet though hides are a kind; meat or fish is meat;"
+                & " clay is no kind the stores hold");
+      end;
       Set_Up (With_Skills => True);
       Check ((for all I in 1 .. 6 => (for all S in Skill_Kind => Skill_Of (I, S) = Lv (I, S)
                                                                     and then Aptitude_Of (I, S) = Ap (I, S))),
@@ -3336,10 +7008,76 @@ begin
              and then Str (M.Items (3).Label) = "Forester: " & Img (Integer (100.0 * Skill_Of (3, Forestry))) & " %, x"
                                                  & Img (Aptitude_Of (3, Forestry), 1),
              "a person's menu shows its level and aptitude beside each job: " & Str (M.Items (3).Label));
+      --  A skill reads as the design document has it (stage 7, 2026-12-08: Castle.Actions.Document_Skills): its
+      --  name from its row, its level from 0 to 20 (twenty times the share, rounded down), its rank.
+      Castle.Actions.Document_Skills := True;
+      S := Castle.Views.Person (3);
+      M := Castle.Actions.Menu_For (The_Player, (Kind => Castle.Actions.A_Person, Index => 3, Point => (0.0, 0.0, 0.0)));
+      declare
+         L    : constant Integer := Integer (Float'Floor (20.0 * Skill_Of (3, Forestry) + 1.0E-4));
+         Rank : constant String :=
+           (if L >= 15 then "master" elsif L >= 10 then "journeyman" elsif L >= 5 then "apprentice" else "novice");
+      begin
+         Check (Row_Named (S, "Woodcraft") > 0 and then Row_Named (S, "Forestry") = 0
+                and then Value_Of (S, "Woodcraft") = Img (L) & ", " & Rank & ", " & Learns_Text (Aptitude_Of (3, Forestry))
+                and then S.Rows (Row_Named (S, "Woodcraft")).Bar = Skill_Of (3, Forestry)
+                and then Str (M.Items (3).Label) = "Forester: " & Img (L) & ", x" & Img (Aptitude_Of (3, Forestry), 1)
+                and then Castle.Actions.Skill_Shown (Portering) = "Hauling"
+                and then Castle.Actions.Skill_Shown (Tanning) = "Leatherwork"
+                and then Castle.Actions.Skill_Shown (Taming) = "Husbandry"
+                and then Castle.Actions.Skill_Shown (Gathering) = "Gathering"
+                and then Castle.Actions.Skill_Word (Forestry) = "woodcraft",
+                "a skill reads as the design document has it: a forester's sheet has its woodcraft: "
+                & Value_Of (S, "Woodcraft") & "; its menu: " & Str (M.Items (3).Label) & "; other skills: "
+                & Value_Of (S, "Other skills") & "; apt at: " & Value_Of (S, "Apt at"));
+         Check (Castle.Actions.Level_Shown (0.0) = "0" and then Castle.Actions.Rank_Shown (0.0) = "novice"
+                and then Castle.Actions.Level_Shown (0.2499) = "4" and then Castle.Actions.Rank_Shown (0.2499) = "novice"
+                and then Castle.Actions.Level_Shown (0.25) = "5" and then Castle.Actions.Rank_Shown (0.25) = "apprentice"
+                and then Castle.Actions.Level_Shown (0.5) = "10" and then Castle.Actions.Rank_Shown (0.5) = "journeyman"
+                and then Castle.Actions.Level_Shown (0.75) = "15" and then Castle.Actions.Rank_Shown (0.75) = "master"
+                and then Castle.Actions.Level_Shown (1.0) = "20" and then Castle.Actions.Rank_Shown (1.0) = "master",
+                "a quarter of mastery is level 5, the first of an apprentice's; half is 10, a journeyman's; three"
+                & " quarters 15, a master's; all of it 20");
+      end;
+      Castle.Actions.Document_Skills := False;
+      S := Castle.Views.Person (3);
+      Check (Row_Named (S, "Forestry") > 0 and then Row_Named (S, "Woodcraft") = 0
+             and then Castle.Actions.Level_Shown (0.36) = "36 %" and then Castle.Actions.Rank_Shown (0.36) = ""
+             and then Castle.Actions.Skill_Shown (Portering) = "Portering",
+             "with the rule off a skill reads as before: " & Value_Of (S, "Forestry"));
       Set_Skills (False);
       M := Castle.Actions.Menu_For (The_Player, (Kind => Castle.Actions.A_Person, Index => 3, Point => (0.0, 0.0, 0.0)));
       Check (Str (M.Items (3).Label) = "Forester" and then Row_Named (Castle.Views.Person (3), "Forestry") = 0,
              "with skills off neither the menu nor the sheet speaks of them");
+      --  The names a player reads are the design document's (stage 7, 2026-12-08: Castle.Actions.Document_Names):
+      --  a job's and a trade's plain name from its row.
+      Castle.Actions.Document_Names := True;
+      M := Castle.Actions.Menu_For (The_Player, (Kind => Castle.Actions.A_Person, Index => 3, Point => (0.0, 0.0, 0.0)));
+      Check (Str (M.Items (1).Label) = "No job" and then Str (M.Items (3).Label) = "Woodcutter"
+             and then Castle.Actions.Job_Shown (Forester) = "Woodcutter"
+             and then Castle.Actions.Job_Shown (Gatherer) = "Gatherer" and then Castle.Actions.Job_Shown (Hunter) = "Hunter"
+             and then Castle.Actions.Job_Shown (Porter) = "Porter" and then Castle.Actions.Job_Shown (Cook) = "Cook"
+             and then Castle.Actions.Job_Shown (Unassigned) = "No job"
+             and then Castle.Actions.Jobs_Shown (Forester) = "woodcutters"
+             and then Castle.Actions.Trade_Shown (Builder) = "Builder"
+             and then Castle.Actions.Trade_Shown (As_Stockman) = "Stockman"
+             and then Castle.Actions.Trade_Shown (As_Carpenter) = "Carpenter"
+             and then Castle.Actions.Trade_Shown (As_Stockhand) = "Stock Hand"
+             and then Castle.Actions.Trade_Shown (As_Fisher) = "Fisherman"
+             and then (for all I in 1 .. Members =>
+                         Job_Of (I) /= Forester or else Is_Builder (I) or else Trade_Of (I) /= No_Trade
+                         or else Castle.Views.Job_Label (I) = "Woodcutter"),
+             "the names a player reads are the design document's: the menu's third job reads '"
+             & Str (M.Items (3).Label) & "', a stockhand '" & Castle.Actions.Trade_Shown (As_Stockhand) & "'");
+      Castle.Actions.Document_Names := False;
+      M := Castle.Actions.Menu_For (The_Player, (Kind => Castle.Actions.A_Person, Index => 3, Point => (0.0, 0.0, 0.0)));
+      Check (Str (M.Items (3).Label) = "Forester" and then Castle.Actions.Job_Shown (Forester) = "Forester"
+             and then Castle.Actions.Jobs_Shown (Forester) = "foresters"
+             and then Castle.Actions.Trade_Shown (As_Stockhand) = "Stockhand"
+             and then Castle.Actions.Trade_Shown (As_Fisher) = "Fisher"
+             and then Castle.Actions.Trade_Shown (Builder) = "Builder",
+             "with the rule off they are the names of before: '" & Str (M.Items (3).Label) & "', '"
+             & Castle.Actions.Trade_Shown (As_Stockhand) & "'");
    end;
 
    Put_Line ("skills: saves:");
@@ -3404,8 +7142,8 @@ begin
             --  camp's floor is levelled and this one's level, what is asked and kept of earth; the
             --  houses (a serial, a count, thirty-three bytes each), each member's house and patch of its ground
             After  : constant Natural :=
-              3 + Item_Kind'Pos (Item_Kind'Last) + 1 + Ground_Bytes + 5
-              + Zone_Count * (2 + 2 * (Item_Kind'Pos (Item_Kind'Last) + 1)) + 2 * 6
+              3 + Old_Kinds + Ground_Bytes + 5
+              + Zone_Count * (2 + 2 * Old_Kinds) + 2 * 6
               + 8 + 3 * 6
               + 2 + 6
               + 9 + 4
@@ -3416,7 +7154,7 @@ begin
               + 1                                    --  (the pass's fourth round: whether the cook keeps a pot's fill;
               + 3 + 12 + 1 + 2 + 3 * 4               --  curing, the cart and whether one was looked for, where it stands,
                                                      --  the way it lies, its salt, what salting kept and lost;
-              + 4 * (Item_Kind'Pos (Item_Kind'Last) - Item_Kind'Pos (Salt) + 1)    --  what is asked and kept of salt and ladders;
+              + 4 * (Old_Kinds - Item_Kind'Pos (Salt))    --  what is asked and kept of salt and ladders;
               + 5 + 14 * House_Count + 6             --  ladders: the switch, those made and lost, each house's, each member's)
               + 1                                    --  (the fifth round: whether a hole under a path is filled)
               + 1 + 4 + 1 + 1 + 1 + 12 + 4 + 12      --  (the cart pulled into a stockpile: the switch, its turn, in tow,
@@ -3449,7 +7187,34 @@ begin
                                                      --  flag a zone: none here was put down so)
               + 1                                    --  (43: whether the colony was founded on a square)
               + Zone_Count                           --  (46: a flag a zone, whether it is ordered removed)
-              + 1 + House_Count;                     --  (45: the fuller truss's switch, and a byte a house)
+              + 1 + House_Count                      --  (45: the fuller truss's switch, and a byte a house)
+              + 6                                    --  (47: the arrival's switch, whether the band was put on its
+                                                     --  way, how many carts (one), horses (none), two trains (none))
+              + 4                                    --  (48: the stable's straw at its place and in its trough)
+              + 1 + 1 + 1                            --  (49, 50, 51: the stalls', the flat and the night's switches;
+                                                     --  no stable here, no horse)
+              + 1                                    --  (52: nobody shut in by the stable's building)
+              + 1                                    --  (53: the stable's whole box)
+              + 1                                    --  (54: its yard beaten)
+              + 1                                    --  (55: a byte a cart, its bed aslant or not: one)
+              + 1                                    --  (56: a zone's level's switch; no stable here)
+              + 1                                    --  (57: the stable beside a path at 45 degrees' switch)
+              + 3                                    --  (58: the stockhands' switch, and who the two are)
+              + Tail_59                              --  (59: a stockhand's cart)
+              + Tail_60                              --  (60: its faults mended)
+              + Tail_61                              --  (61: a cart's bed and its horse clear)
+              + Tail_62                              --  (62: turned about at the end of the path)
+              + Tail_63                              --  (63: turned about by hand)
+              + Tail_64                              --  (64: slower to get hungry)
+              + Tail_65                              --  (65: stew more filling)
+              + Tail_66                              --  (66: the builders there help unload; none since 69)
+              + Tail_67                              --  (67: the carpenter left out of the builders)
+              + Tail_68                              --  (68: eating ahead of hunger)
+              + Tail_70                              --  (70: paths side by side, a cart keeping to a road)
+              + Tail_71                              --  (71: a stockpile designated for a purpose)
+              + Tail_72                              --  (72: a lumber yard's campfire)
+              + Tail_73                              --  (73: a stockpile made one level and its walls: their switches)
+              + Tail_74;                             --  (74: its ground made level by the band: its switch)
             Skills_At : constant Natural := Data'Last - After - Tail + 1;
             Head   : constant Bytes := Data (Data'First .. Skills_At - 1);
             Flag   : constant Interfaces.Unsigned_8 := Data (Skills_At);
@@ -3702,8 +7467,11 @@ begin
             Check (Save = Went_On, "and 400 s later the colony is just where it would have been");
          end;
          Set_Job (1, Forester);
-         Run (3);
-         Check (Status (1) in "going to fell a tree" | "felling a tree",
+         for S in 1 .. 20 loop
+            Run (1);
+            exit when Status (1) in "going to fell a tree" | "felling a tree";
+         end loop;
+         Check (Owned_Kit (1) (Castle.Equipment.Axe) and then Status (1) in "going to fell a tree" | "felling a tree",
                 "a forester fells while wood is asked for: '" & Status (1) & "'");
          for S in 1 .. 1_500 loop
             Run (1);
@@ -3850,6 +7618,9 @@ begin
       Saw_Tamp, Saw_Prise, Saw_Deadwood, Porter_Wood : Boolean := False;
       Built_At : Natural := 0;
       Most_Tamping : Natural := 0;
+      --  (the shovel, drawing only, 2026-11-24: ticks someone dug, and ticks the shovel was where it should
+      --  not be or not where it should)
+      Dug, Dig_Wrong : Natural := 0;
 
       --  the camp's turf: trodden to earth within reach of the fire, left as it was beyond
       procedure Count_Turf (Earth_Near, Grass_Near, Grass_Far : out Natural) is
@@ -3912,6 +7683,15 @@ begin
                   Saw_Tamp := True;
                   Tamping_N := Tamping_N + 1;
                end if;
+               if Digging (I) then
+                  Dug := Dug + 1;
+               end if;
+               if (Digging (I) and then Doing (I) /= Picking)
+                 or else (Status (I) = "making the camp's ground ready" and then Doing (I) = Picking
+                          and then not Digging (I))
+               then
+                  Dig_Wrong := Dig_Wrong + 1;
+               end if;
                if Status (I)'Length > 15 and then Status (I) (1 .. 15) = "gathering stone" and then Job_Of (I) /= Porter
                then
                   Saw_Prise := True;
@@ -3936,6 +7716,9 @@ begin
              and then Get (B (42.0), B (24.0), Ground_Row) = Air and then Get (B (42.0), B (24.0), Ground_Row - 1) = Grass,
              "they make the ground ready together (" & Img (Most_Tamping) & " at once): the grass on it cut, the turf round"
              & " the fire trodden to earth (" & Img (Earth_Near) & " block columns), the rest left grass");
+      Check (Dug > 0 and then Dig_Wrong = 0,
+             "whoever makes the camp's ground ready digs with a shovel (drawing only:" & Dug'Image
+             & " ticks), and nobody digs at other work");
       Check (Saw_Prise and then Camp_State.Stones = Hearth_Stones
              and then Rock_0 - Rock_Left = Hearth_Stones + Stored (Stone) + (Have (Stone) - Stored (Stone)),
              "with no stone stored they prise it off the boulder themselves: 10 set for the ring, every one prised"
@@ -4395,7 +8178,9 @@ begin
    end loop;
 
    ------------------------------------------------------------------ the camp's floor is made level
-   Put_Line ("the camp's floor is made level:");
+   Earthwork_Checks;
+   Set_Earth_Loads (True);
+   Put_Line ("the camp's floor is made level (historical earth loads):");
    declare
       Fire : constant Vec3 := (50.0, 30.0, Ground_M + 0.25);
       Top0 : constant Integer := Ground_Row - 1;          --  the meadow's top row
@@ -4799,6 +8584,8 @@ begin
              "it can be got to: all four seat logs are laid on it, and nobody was left standing in the ground as it"
              & " rose");
    end;
+
+   Set_Earth_Loads (False);
 
    ------------------------------------------------------------------ paths: a stretch to a serf
    Put_Line ("paths: a stretch to a serf:");
@@ -5503,6 +9290,139 @@ begin
    --  basket), the forester felling its third tree, the hunter carrying a
    --  deer home; the wood reserve none (no limit, as it was).  Written by
    --  the version 12 code (commit ac56903).
+   --  Slower to get hungry (Set_Slower_Hunger; his words of 2026-11-30, "decrease the amount of hunger over
+   --  time"): an hour of the band from full bellies, the same hour with the rule and without: with it a belly
+   --  empties three quarters as much
+   Put_Line ("slower to get hungry:");
+   declare
+      function Drop (On : Boolean) return Float is
+         F0 : Float;
+      begin
+         Set_Up (With_Needs => True, With_New_Hunger => On);
+         Hours := 16.0 * 24.0 + 9.0;
+         Run (1);
+         F0 := Fed_Of (1);
+         Run (60);
+         return F0 - Fed_Of (1);
+      end Drop;
+      Off_Drop : constant Float := Drop (False);
+      On_Drop  : constant Float := Drop (True);
+   begin
+      Check (Off_Drop > 0.05 and then abs (On_Drop - Float (Hunger_Rate) * Off_Drop) < 0.005,
+             "an hour from full: a belly down " & Img (100.0 * Off_Drop, 1) & " points of a hundred as it was, "
+             & Img (100.0 * On_Drop, 1) & " with the rule (three quarters)");
+   end;
+
+   --  Stew more filling (Set_Fuller_Stew; his words of 2026-11-30, "increase the amount of hunger recovered from
+   --  eating cooked food"): the cook's pot of the check above, the band eating from it for eight hours, the same
+   --  eight hours with the rule and without: with it the band takes less of the pot's stew and is as well fed
+   Put_Line ("stew more filling:");
+   declare
+      type Took is record
+         Eaten_N : Natural := 0;
+         Fed_Sum : Float := 0.0;
+         Low     : Float := 1.0;
+      end record;
+      function Eight_Hours (On : Boolean) return Took is
+         Ok : Boolean;
+         Placed : Natural;
+         R : Took;
+      begin
+         Set_Up (With_Needs => True, With_Trees => True);
+         Set_Fuller_Stew (On);
+         Hours := 16.0 * 24.0 + 7.0;
+         Zone_Camp ((30.0, 24.0, Ground_M), Ok);
+         Supply (Meat, 12, Placed);
+         Supply (Berries, 60, Placed);
+         Set_Job (1, Cook);
+         for S in 1 .. 900 loop
+            Run (1);
+            exit when Camp_State.Stew > 0;
+         end loop;
+         R.Eaten_N := Eaten;
+         Run (8 * 60);
+         R.Eaten_N := Eaten - R.Eaten_N;
+         for I in 1 .. Members loop
+            R.Fed_Sum := R.Fed_Sum + Fed_Of (I);
+            R.Low := Float'Min (R.Low, Fed_Of (I));
+         end loop;
+         return R;
+      end Eight_Hours;
+      Off_T : constant Took := Eight_Hours (False);
+      On_T  : constant Took := Eight_Hours (True);
+   begin
+      Check (On_T.Eaten_N < Off_T.Eaten_N and then On_T.Fed_Sum >= Off_T.Fed_Sum - 0.05,
+             "eight hours of eating from the pot: points eaten" & Img (Off_T.Eaten_N) & " as it was," & Img (On_T.Eaten_N)
+             & " with the rule; the band's bellies " & Img (100.0 * Off_T.Fed_Sum, 0) & " and "
+             & Img (100.0 * On_T.Fed_Sum, 0) & " points of a hundred each, the least fed " & Img (100.0 * Off_T.Low, 0)
+             & " and " & Img (100.0 * On_T.Low, 0));
+   end;
+
+   --  Eating ahead of hunger (Set_Eat_Ahead; his words of 2026-12-01, "they need to be able to tell they are getting
+   --  hungry, finish their task, and then take a break to eat before hunger interrupts their immediate task"): the
+   --  cook's pot of the check above, once it has stew, the band at its work for ten hours more, with the rule and
+   --  without: with it the band goes for its stew before it is hungry.  And with no pot (no camp: the stockpile's
+   --  berries, raw), the rule changes nothing: raw food is eaten only once hungry, as before
+   Put_Line ("eating ahead of hunger:");
+   declare
+      type Took is record
+         Hungry_Min : Natural := 0;     --  member-minutes under Hungry_At
+         Least      : Float := 1.0;     --  the least fed of the band at any minute
+         Eaten_N    : Natural := 0;     --  points eaten in the ten hours
+         Fed_Sum    : Float := 0.0;     --  the band's bellies at the end
+      end record;
+      function Ten_Hours (On, Pot : Boolean) return Took is
+         Ok : Boolean;
+         Placed : Natural;
+         R : Took;
+      begin
+         Set_Up (With_Needs => True, With_Trees => True);
+         Set_Eat_Ahead (On);
+         Hours := 16.0 * 24.0 + 7.0;
+         if Pot then
+            Zone_Camp ((30.0, 24.0, Ground_M), Ok);
+            Supply (Meat, 12, Placed);
+         end if;
+         Supply (Berries, 60, Placed);
+         if Pot then
+            Set_Job (1, Cook);
+            for S in 1 .. 900 loop
+               Run (1);
+               exit when Camp_State.Stew > 0;
+            end loop;
+         end if;
+         R.Eaten_N := Eaten;
+         for S in 1 .. 10 * 60 loop
+            Run (1);
+            for I in 1 .. Members loop
+               if Fed_Of (I) < Hungry_At then
+                  R.Hungry_Min := R.Hungry_Min + 1;
+               end if;
+               R.Least := Float'Min (R.Least, Fed_Of (I));
+            end loop;
+         end loop;
+         R.Eaten_N := Eaten - R.Eaten_N;
+         for I in 1 .. Members loop
+            R.Fed_Sum := R.Fed_Sum + Fed_Of (I);
+         end loop;
+         return R;
+      end Ten_Hours;
+      Off_T   : constant Took := Ten_Hours (False, Pot => True);
+      On_T    : constant Took := Ten_Hours (True, Pot => True);
+      Off_Raw : constant Took := Ten_Hours (False, Pot => False);
+      On_Raw  : constant Took := Ten_Hours (True, Pot => False);
+   begin
+      Check (Off_T.Hungry_Min > 0 and then On_T.Hungry_Min * 10 <= Off_T.Hungry_Min and then On_T.Least > Off_T.Least,
+             "ten hours with stew in the pot: under " & Img (100.0 * Hungry_At, 0) & " % fed for "
+             & Img (Off_T.Hungry_Min) & " member-minutes as it was, " & Img (On_T.Hungry_Min) & " with the rule; the least "
+             & "fed " & Img (100.0 * Off_T.Least, 0) & " and " & Img (100.0 * On_T.Least, 0) & " points of a hundred; points "
+             & "eaten " & Img (Off_T.Eaten_N) & " and " & Img (On_T.Eaten_N));
+      Check (On_Raw = Off_Raw,
+             "ten hours with no pot, the stockpile's berries raw: the same either way (under the line for "
+             & Img (Off_Raw.Hungry_Min) & " and " & Img (On_Raw.Hungry_Min) & " member-minutes, points eaten "
+             & Img (Off_Raw.Eaten_N) & " and " & Img (On_Raw.Eaten_N) & ")");
+   end;
+
    Put_Line ("a save from before the demand chain (version 12):");
    Set_Up (With_Needs => True, With_Trees => True, With_Skills => True);
    declare
@@ -5538,9 +9458,241 @@ begin
             Ok2 : Boolean;
          begin
             Load (Again, Ok2);
-            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 46,
-                   "it saves as version 46 and loads back the same (" & Boolean'Image (Save = Again)
+            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 76,
+                   "it saves as version 76 and loads back the same (" & Boolean'Image (Save = Again)
                    & Again'Length'Image & " bytes, version" & Again (0)'Image & ")");
+            --  (blob 60 as the two builds that stood in bin/ wrote it: 5f6e002's four switches, without the bed's;
+            --  db23140's five, the bed's the last; each loads, the bed's switch as saved or as the game now says)
+            declare
+               Four : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 - Tail_66 - Tail_65 - Tail_64 - Tail_63 - Tail_62 - 1);
+               Five : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 - Tail_66 - Tail_65 - Tail_64 - Tail_63 - Tail_62);
+               Ok4, Ok5 : Boolean;
+               Bed4, Bed5 : Boolean;
+            begin
+               Four (Four'First) := 60;
+               Five (Five'First) := 60;
+               Five (Five'Last) := 0;
+               Load (Four, Ok4);
+               Bed4 := Bed_Clear;
+               Load (Five, Ok5);
+               Bed5 := Bed_Clear;
+               Check (Ok4 and then Ok5 and then Bed4 and then not Bed5,
+                      "a blob of 60 with four switches loads, the bed kept clear as the game says (" & Boolean'Image (Bed4)
+                      & "), and one with five, the fifth the bed's as saved (" & Boolean'Image (Bed5) & ")");
+               Set_Bed_Clear (True);
+               Load (Again, Ok2);
+            end;
+            --  (blob 62 as the build that stood in bin/ before 63 wrote it, 54f69a4's: it loads, the turn about by
+            --  hand as the game says, and saves again as this one does)
+            declare
+               Sixty_Two : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 - Tail_66 - Tail_65 - Tail_64 - Tail_63);
+               Ok6 : Boolean;
+            begin
+               Sixty_Two (Sixty_Two'First) := 62;
+               Load (Sixty_Two, Ok6);
+               Check (Ok6 and then Hand_Turns and then Save = Again,
+                      "a blob of 62 loads, the turn about by hand as the game says (" & Boolean'Image (Hand_Turns)
+                      & "), and saves again as this one (" & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 63 as the build that stood in bin/ before 64 wrote it, 106cbc1's: it loads, slower to get hungry
+            --  as the game says, and saves again as this one does)
+            declare
+               Sixty_Three : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 - Tail_66 - Tail_65 - Tail_64);
+               Ok7 : Boolean;
+            begin
+               Sixty_Three (Sixty_Three'First) := 63;
+               Load (Sixty_Three, Ok7);
+               Check (Ok7 and then Save = Again,
+                      "a blob of 63 loads, slower to get hungry as the game says (" & Boolean'Image (Slower_Hunger)
+                      & "), and saves again as this one (" & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 64, as the build of slower hunger alone wrote it: it loads, stew more filling as the game says)
+            declare
+               Sixty_Four : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 - Tail_66 - Tail_65);
+               Ok8 : Boolean;
+            begin
+               Sixty_Four (Sixty_Four'First) := 64;
+               Load (Sixty_Four, Ok8);
+               Check (Ok8 and then Save = Again,
+                      "a blob of 64 loads, stew more filling as the game says (" & Boolean'Image (Fuller_Stew)
+                      & "), and saves again as this one (" & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 65, as the build that stood in bin/ before 66 wrote it, c321d3b's: it loads, and saves again as
+            --  this one does; 66's byte was the switch of the builders' help unloading, taken out 2026-12-04)
+            declare
+               Sixty_Five : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 - Tail_66);
+               Ok9 : Boolean;
+            begin
+               Sixty_Five (Sixty_Five'First) := 65;
+               Load (Sixty_Five, Ok9);
+               Check (Ok9 and then Save = Again,
+                      "a blob of 65 loads, and saves again as this one (" & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 66, as the build that stood in bin/ before 67 wrote it, ffa1970's, its switch of the builders'
+            --  help a byte on the end: it loads, the carpenter left out of the builders as the game says, and saves
+            --  again as this one does)
+            declare
+               Sixty_Six : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67) & Bytes'[1];
+               Ok10 : Boolean;
+            begin
+               Sixty_Six (Sixty_Six'First) := 66;
+               Load (Sixty_Six, Ok10);
+               Check (Ok10 and then Carpenter_Aside and then Save = Again,
+                      "a blob of 66 loads, the carpenter left out of the builders as the game says ("
+                      & Boolean'Image (Carpenter_Aside) & "), and saves again as this one ("
+                      & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 67, as the carpenter's commit wrote it, 66's byte before its own: it loads, eating ahead of
+            --  hunger as the game says, and saves again as this one does)
+            declare
+               Sixty_Seven : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67) & Bytes'[0]
+                                      & Again (Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 + 1 .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68);
+               Ok11 : Boolean;
+            begin
+               Sixty_Seven (Sixty_Seven'First) := 67;
+               Load (Sixty_Seven, Ok11);
+               Check (Ok11 and then Save = Again,
+                      "a blob of 67 loads, eating ahead of hunger as the game says (" & Boolean'Image (Eat_Ahead)
+                      & "), and saves again as this one (" & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 68, as the build that stood in bin/ before 69 wrote it, 80a779b's, 66's byte before 67's and
+            --  68's, the help off or on: it loads, and saves again as this one does, the byte gone)
+            for Help in Boolean loop
+               declare
+                  Sixty_Eight : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67)
+                                         & Bytes'[Boolean'Pos (Help)]
+                                         & Again (Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 + 1 .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70);
+                  Ok12 : Boolean;
+               begin
+                  Sixty_Eight (Sixty_Eight'First) := 68;
+                  Load (Sixty_Eight, Ok12);
+                  Check (Ok12 and then Save = Again,
+                         "a blob of 68 with the builders' help " & (if Help then "on" else "off")
+                         & " loads, and saves again as this one, a byte shorter (" & Boolean'Image (Save = Again) & ")");
+                  Load (Again, Ok2);
+               end;
+            end loop;
+            --  (blob 69, as the build that stood in bin/ before 70 wrote it, without the switches of paths side by
+            --  side and of a cart keeping to a road: it loads, the two as the program has them, and saves again as
+            --  this one does)
+            declare
+               Sixty_Nine : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70);
+               Ok13 : Boolean;
+            begin
+               Sixty_Nine (Sixty_Nine'First) := 69;
+               Load (Sixty_Nine, Ok13);
+               Check (Ok13 and then Save = Again,
+                      "a blob of 69 loads, paths side by side and a cart keeping to a road as the program has them ("
+                      & Boolean'Image (Paths_Beside) & Boolean'Image (Cart_Roads) & "), and saves again as this one ("
+                      & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 70, as the build that stood in bin/ before 71 wrote it, without the switch of a stockpile
+            --  designated for a purpose and what each zone is designated for: it loads, no stockpile designated and
+            --  the switch as the program has it, and saves again as this one does)
+            declare
+               Seventy : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71);
+               Ok14 : Boolean;
+            begin
+               Seventy (Seventy'First) := 70;
+               Load (Seventy, Ok14);
+               Check (Ok14 and then Save = Again
+                      and then (for all Z in 1 .. Zone_Count => Zone_At (Z).Purpose = No_Purpose),
+                      "a blob of 70 loads, no stockpile designated for a purpose and the rule as the program has it ("
+                      & Boolean'Image (Pile_Purposes) & "), and saves again as this one ("
+                      & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 71, as this branch's second commit wrote it, without the switch of a lumber yard's campfire and
+            --  each zone's: it loads, no campfire anywhere and the rule as the program has it, and saves again as
+            --  this one does)
+            declare
+               Seventy_One : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73 - Tail_72);
+               Ok15 : Boolean;
+            begin
+               Seventy_One (Seventy_One'First) := 71;
+               Load (Seventy_One, Ok15);
+               Check (Ok15 and then Save = Again and then (for all Z in 1 .. Zone_Count => not Yard_Fire (Z).Set),
+                      "a blob of 71 loads, no campfire anywhere and the rule as the program has it ("
+                      & Boolean'Image (Yard_Fires) & "), and saves again as this one ("
+                      & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
+            --  (blob 72, as this branch's commit of a stockpile's walls wrote it (11e74ec), without the switches of a
+            --  stockpile made one level and of its banks walled: loaded into a program that has the two the other
+            --  way from this colony's, it loads with them as the program has them, and saves again as this one does
+            --  but for those two bytes; then blob 73 loaded into that program brings the two back as they were
+            --  saved: the switch is in the save, so a run loaded goes on by the rule it was saved under.  With the
+            --  load reading the two bytes and not keeping them (a scratch build, 2026-12-11), the second line
+            --  fails, and no other line of the check)
+            declare
+               Flat_Was  : constant Boolean := Pile_Flat;
+               Walls_Was : constant Boolean := Pile_Walls;
+               Seventy_Two : Bytes := Again (Again'First .. Again'Last - Tail_74 - Tail_73);
+               Ok16, Ok17 : Boolean;
+            begin
+               Seventy_Two (Seventy_Two'First) := 72;
+               Set_Pile_Flat (not Flat_Was);
+               Set_Pile_Walls (not Walls_Was);
+               Load (Seventy_Two, Ok16);
+               Check (Ok16 and then Pile_Flat = not Flat_Was and then Pile_Walls = not Walls_Was
+                      and then Save = Again (Again'First .. Again'Last - Tail_74 - Tail_73)
+                                      & Bytes'[Interfaces.Unsigned_8 (Boolean'Pos (not Flat_Was)),
+                                               Interfaces.Unsigned_8 (Boolean'Pos (not Walls_Was))]
+                                      & Again (Again'Last - Tail_74 + 1 .. Again'Last),
+                      "a blob of 72 loads, a stockpile made one level and its banks walled as the program has them ("
+                      & Boolean'Image (Pile_Flat) & " " & Boolean'Image (Pile_Walls) & "), and saves again as this one"
+                      & " but for those two");
+               Load (Again, Ok17);
+               Check (Ok17 and then Pile_Flat = Flat_Was and then Pile_Walls = Walls_Was and then Save = Again,
+                      "and a blob of 73 loaded into that program: the two as they were saved ("
+                      & Boolean'Image (Pile_Flat) & " " & Boolean'Image (Pile_Walls) & ", the program's were "
+                      & Boolean'Image (not Flat_Was) & " " & Boolean'Image (not Walls_Was) & "), the same bytes");
+               Load (Again, Ok2);
+            end;
+            --  (blob 73, as the commit that turned the one-level rule on by default wrote it (8a39935), without the
+            --  switch of a stockpile's ground made level by the band: loaded into a program that has it the other way
+            --  from this colony's, it loads with it as the program has it, and saves again as this one does but for
+            --  that byte; then blob 74 loaded into that program brings it back as it was saved)
+            declare
+               Labour_Was : constant Boolean := Pile_Labour;
+               Seventy_Three : Bytes := Again (Again'First .. Again'Last - Tail_74);
+               Ok18, Ok19 : Boolean;
+            begin
+               Seventy_Three (Seventy_Three'First) := 73;
+               Set_Pile_Labour (not Labour_Was);
+               Load (Seventy_Three, Ok18);
+               Check (Ok18 and then Pile_Labour = not Labour_Was
+                      and then Save = Again (Again'First .. Again'Last - Tail_74)
+                                      & Bytes'[Interfaces.Unsigned_8 (Boolean'Pos (not Labour_Was))],
+                      "a blob of 73 loads, a stockpile's ground made level by the band or not as the program has it ("
+                      & Boolean'Image (Pile_Labour) & "), and saves again as this one but for that byte");
+               Load (Again, Ok19);
+               Check (Ok19 and then Pile_Labour = Labour_Was and then Save = Again,
+                      "and a blob of 74 loaded into that program: as it was saved (" & Boolean'Image (Pile_Labour)
+                      & ", the program's was " & Boolean'Image (not Labour_Was) & "), the same bytes");
+               Load (Again, Ok2);
+            end;
+            --  (blob 74, as the commit of the band's labour wrote it (63b8827): byte for byte this one's but for its
+            --  number, no zone of it keeping a strip for its walls, which a blob of 75 says by a bit over its frame's
+            --  blocks: it loads, no zone keeping one, and saves again as this one does)
+            declare
+               Seventy_Four : Bytes := Again;
+               Ok20 : Boolean;
+            begin
+               Seventy_Four (Seventy_Four'First) := 74;
+               Load (Seventy_Four, Ok20);
+               Check (Ok20 and then Save = Again and then (for all Z in 1 .. Zone_Count => Zone_At (Z).Rim = 0),
+                      "a blob of 74 loads, no stockpile keeping a strip for its walls, and saves again as this one ("
+                      & Boolean'Image (Save = Again) & ")");
+               Load (Again, Ok2);
+            end;
          end;
       end;
    end;
@@ -5587,8 +9739,8 @@ begin
             Ok2 : Boolean;
          begin
             Load (Again, Ok2);
-            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 46 and then Again'Length > Data'Length,
-                   "it saves as version 46 and loads back the same (" & Boolean'Image (Save = Again)
+            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 76 and then Again'Length > Data'Length,
+                   "it saves as version 76 and loads back the same (" & Boolean'Image (Save = Again)
                    & Again'Length'Image & " bytes, version" & Again (0)'Image & ")");
          end;
       end;
@@ -5647,8 +9799,8 @@ begin
             Ok2 : Boolean;
          begin
             Load (Again, Ok2);
-            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 46 and then Again'Length > Data'Length,
-                   "it saves as version 46 and loads back the same (" & Boolean'Image (Save = Again)
+            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 76 and then Again'Length > Data'Length,
+                   "it saves as version 76 and loads back the same (" & Boolean'Image (Save = Again)
                    & Again'Length'Image & " bytes, version" & Again (0)'Image & ")");
          end;
       end;
@@ -5726,8 +9878,8 @@ begin
             Ok2 : Boolean;
          begin
             Load (Again, Ok2);
-            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 46 and then Again'Length > Data'Length - 400,
-                   "it saves as version 46 and loads back the same (" & Boolean'Image (Save = Again)
+            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 76 and then Again'Length > Data'Length - 400,
+                   "it saves as version 76 and loads back the same (" & Boolean'Image (Save = Again)
                    & Again'Length'Image & " bytes, version" & Again (0)'Image & ")");
          end;
       end;
@@ -6438,8 +10590,12 @@ begin
             Ok2 : Boolean;
          begin
             Load (Again, Ok2);
-            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 46,
-                   "it saves as version 46 and loads back the same (" & Again'Length'Image & " bytes)");
+            Check (Ok2 and then Save = Again and then Natural (Again (0)) = 81
+                   and then Job_Of (1) = Cook and then Owned_Kit (1) (Castle.Equipment.Bow),
+                   "the new cook is returning a hunter's bow, saved in version 81 and loaded back the same");
+            Run (60);
+            Check (Owned_Kit (1) (Castle.Equipment.Ladle) and then not Owned_Kit (1) (Castle.Equipment.Bow)
+                   and then Natural (Save (0)) = 76, "once equipped the cook again needs only version 76");
          end;
       end;
    end;
@@ -6638,7 +10794,7 @@ begin
                      Give_Back (Snap);
                      Hours := Saved_Hours;
                      Load (Data, Ok);
-                     Check (Ok and then Save = Data and then Natural (Data (0)) = 46 and then House_At (1).Phase = Framing,
+                     Check (Ok and then Save = Data and then Natural (Data (0)) = 76 and then House_At (1).Phase = Framing,
                             "a save taken with a log on its way to the frame loads back to the same" & Data'Length'Image
                             & " bytes");
                      declare
@@ -9034,6 +13190,9 @@ begin
              & " cut: ready in " & Img (Ready_At) & " game minutes");
    end;
 
+   --  a zone's ground made at its path's height (2026-11-27): the hovel's and the stable's lines
+   Level_Checks;
+
    --  the lord's cart, salt, and meat by the pound (John, 2026-11-12: "60lbs of field dressed meat from a
    --  deer that should be enough to feed a camp for a couple of days when smoked or cured ... lets just add
    --  a cart with salt in it for curing")
@@ -9212,6 +13371,96 @@ begin
              & " built it stands as it did, and there is still a way to it");
    end;
    --  idle hands stroll round the stake, where the cart stands: a stroll toward the cart ends beside it
+   --  (blob 55) a cart's bed may lie aslant (the stable beside a path at 45 degrees is to ask for one;
+   --  nothing of the game does yet: Lay_Cart_Aslant is the checks' way to one).  Each line fails with what
+   --  it guards cut (run 2026-11-27, each cut alone): the first with Lay_Bed laying an aslant bed's logs with
+   --  state 0, and with Cart_On_Block not passing the cart's Slant; the second with the save writing every
+   --  cart square, and with the load reading every cart so; the third with Take_Cart_Away's lift not passing
+   --  the Slant.  (The other two lifts, the lord's cart taken up by hand and a cart taken up behind its
+   --  horse, are met by no line here: no cart of theirs stands aslant before the stable's carts do.)
+   Set_Up (With_Curing => True);
+   declare
+      Row : constant Integer := Ground_Row - 1 + Cart_Up_B;
+      C   : Cart_View;
+      Cx, Cy : Integer;
+      type Grid is array (0 .. 15, 0 .. 15) of Boolean;          --  (the block columns 8 round its middle: short of the stake's post)
+      Logs, Pieces, Wrong, Reached : array (-1 .. 1) of Natural := [others => 0];
+      Loaded : Boolean;
+      procedure Look (Slant : Integer) is
+         In_It, Seen : Grid := [others => [others => False]];
+         Go : Boolean := True;
+      begin
+         for X in 0 .. 15 loop
+            for Y in 0 .. 15 loop
+               declare
+                  Bk : constant Block := Block_At (Cx - 8 + X, Cy - 8 + Y, Row);
+               begin
+                  In_It (X, Y) := Bk.Mat = Log;
+                  if Bk.Mat = Log then
+                     Logs (Slant) := Logs (Slant) + 1;
+                     if Interfaces."=" (Bk.State, Piece) then
+                        Pieces (Slant) := Pieces (Slant) + 1;
+                     end if;
+                     if Reached (Slant) = 0 then                  --  (the first of them: the others reached from it)
+                        Seen (X, Y) := True;
+                        Reached (Slant) := 1;
+                     end if;
+                  end if;
+                  if Cart_Bed_On (Cx - 8 + X, Cy - 8 + Y) /= (Bk.Mat = Log) then
+                     Wrong (Slant) := Wrong (Slant) + 1;
+                  end if;
+               end;
+            end loop;
+         end loop;
+         while Go loop                                            --  (side to side, until no more is reached)
+            Go := False;
+            for X in 0 .. 15 loop
+               for Y in 0 .. 15 loop
+                  if In_It (X, Y) and then not Seen (X, Y)
+                    and then ((X > 0 and then Seen (X - 1, Y)) or else (X < 15 and then Seen (X + 1, Y))
+                              or else (Y > 0 and then Seen (X, Y - 1)) or else (Y < 15 and then Seen (X, Y + 1)))
+                  then
+                     Seen (X, Y) := True;
+                     Reached (Slant) := Reached (Slant) + 1;
+                     Go := True;
+                  end if;
+               end loop;
+            end loop;
+         end loop;
+      end Look;
+   begin
+      Run (1);
+      C := Cart;
+      Cx := B (C.At_P.X);
+      Cy := B (C.At_P.Y);
+      Lay_Cart_Aslant (1, -1);
+      Look (-1);
+      Lay_Cart_Aslant (1, 1);
+      Look (1);
+      Check (C.Here and then C.Slant = 0 and then Cart.Slant = 1
+             and then Logs (1) = 28 and then Pieces (1) = 28 and then Reached (1) = 28 and then Wrong (1) = 0
+             and then Logs (-1) = 28 and then Pieces (-1) = 28 and then Reached (-1) = 28 and then Wrong (-1) = 0,
+             "a cart's bed laid aslant, either way: " & Img (Logs (1)) & " and " & Img (Logs (-1)) & " block columns of timber ("
+             & Img (Pieces (1)) & " and " & Img (Pieces (-1)) & " of them pieces, which the land does not draw), in one piece ("
+             & Img (Reached (1)) & " and " & Img (Reached (-1)) & " reached side to side), and the cart is on those columns and"
+             & " no other (" & Img (Wrong (1) + Wrong (-1)) & " told wrongly)");
+      declare
+         Data : constant Bytes := Save;
+      begin
+         Load (Data, Loaded);
+         Check (Loaded and then Save = Data and then Cart.Here and then Cart.Slant = 1
+                and then Count_In (Cx - 8, Cy - 8, Cx + 7, Cy + 7, Row, Row, Log) = 28,
+                "saved with its bed aslant it loads back to the same" & Data'Length'Image & " bytes, its bed aslant still");
+      end;
+      Lay_Cart_Aslant (1, 0);
+      Look (0);
+      Lay_Cart_Aslant (1, 1);
+      Take_Cart_Away;
+      Check (Logs (0) = Cart_Long_B * Cart_Wide_B and then Pieces (0) = 0 and then Wrong (0) = 0 and then not Cart.Here
+             and then Count_In (Cx - 8, Cy - 8, Cx + 7, Cy + 7, Row - 2, Row + 2, Log) = 0,
+             "lifted, no log of an aslant bed is left: laid square again it is its" & Natural'Image (Logs (0))
+             & " columns and no other; taken away from aslant, none");
+   end;
    --  (a goal under its bed has no ground, and the way to one was searched for over all the band's ground)
    Set_Up (With_Curing => True, With_Bushes => False);
    declare
@@ -9239,6 +13488,9 @@ begin
              & " toward a place under the cart (" & Img (T.Short_Plans) & " ended short of where they were to go, "
              & Img (T.Spent_Plans) & " ran out of budget), nobody ever under its bed (" & Img (On_It) & ")");
    end;
+   Growing_Up;
+   Household_Visit;
+   Winter_Hunt;
    --  what a doe is worth: sixty pounds stored, a camp and a cook
    Set_Up (With_Curing => True, With_Needs => True);
    declare
@@ -9279,9 +13531,31 @@ begin
              and then Meat_Lost = Class_Lb - Class_Lb / Fresh_Div and then not Went and then Cart.Here and then Cart.Salt = 0,
              "with no salt in the cart nobody goes to it, and of a kill's" & Class_Lb'Image & " lb only"
              & Natural'Image (Stored (Meat)) & " are kept: what is eaten before the rest turns");
+      Check (Fresh_Meat.Stored = Stored (Meat) and then Fresh_Meat.Oldest_Tick in 1 .. Ticks,
+             "the unsalted kill has a cutting date on every retained pound");
       Check (Kept_Of (60, 6) = 60 and then Kept_Of (60, 0) = 15 and then Kept_Of (60, 3) = 37 and then Kept_Of (75, 8) = 75
              and then Salt_For (60) = 6 and then Salt_For (75) = 8 and then Salt_For (20) = 2,
              "(a pound of salt to ten of meat; with half the salt a doe wants, half of her is salted and a quarter of the rest kept)");
+   end;
+   declare
+      package Cuts renames Castle.Meat_Ages;
+      Tub, Barrel : Cuts.Stock (Meat_Cell_Lb);
+      Hand : Cuts.Stock (Meat_Load_Lb);
+      Load : Cuts.Stock (Cart_Loads_Now * Meat_Load_Lb);
+   begin
+      Cuts.Add (Tub, 7, 100);
+      Cuts.Add (Tub, 15, 200);
+      Cuts.Move (Tub, Hand, 20, Reserved => 4);
+      Cuts.Move (Hand, Load, 20);
+      Check (Cuts.Pounds (Tub) = 4 and then Cuts.Oldest (Tub) = 100 and then Cuts.Pounds (Hand) = 0
+             and then Cuts.Pounds (Load) = 18 and then Cuts.Same_Age (Load) = 3 and then Cuts.Oldest (Load, 3) = 200,
+             "four reserved pounds stay behind when a cart takes 18 fresh and two salted");
+      Cuts.Add (Barrel, 5, 150);
+      Cuts.Move (Load, Hand, 8);
+      Cuts.Move (Hand, Barrel, 8);
+      Check (Cuts.Oldest (Barrel) = 100 and then Cuts.Same_Age (Barrel, 3) = 5 and then Cuts.Oldest (Barrel, 8) = 200
+             and then Cuts.Pounds (Barrel) = 13 and then Cuts.Pounds (Load) = 10 and then Cuts.Oldest (Load) = 200,
+             "a partial cartload merges into a barrel in order of butchery");
    end;
    --  and with curing off there is no cart: the band as it was
    Set_Up;
@@ -9394,6 +13668,2038 @@ begin
                 & " another (" & Img (Called_Off.Took) & " game minutes in all)");
          Check (not Left_Be.Seen_Towed and then not Left_Be.In_Store and then Left_Be.Always_One,
                 "(with the pull off it stays where it stood, as it did)");
+      end;
+   end;
+
+   --  The arrival (John, 2026-11-25: "When the player places the homestake/sqare the serfs will now
+   --  phase in some distance away and walk towards the camp before setting up, with the horses and
+   --  carts"): on the meadow, the way in 40 m long (the game's is 64 m: the made-up world is 64 m
+   --  across), thirteen and the two carts with their horses.
+   Put_Line ("the arrival:");
+   declare
+      Lord_At : Vec3;               --  where the lord's cart stands with the arrival off
+      procedure Found (On : Boolean) is
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Arrival (On);
+         Set_Arrival_M (40.0);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Meadow;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+      end Found;
+      In_Tow_Ok, Led_Ok, One_Place, Stood_Off : Boolean := True;
+      Far_Least : Float := Float'Last;
+      Kept_Job  : Boolean;
+      Ran       : Natural := 0;
+      --  saved at the first step and twenty seconds on: each loaded, run on to where the straight run
+      --  ended, and the colony the same
+      type Bytes_Access is access Bytes;
+      type Save_At is record
+         Data  : Bytes_Access;
+         Hours : Long_Float := 0.0;
+         Snap  : Snapshot;
+         Sec   : Natural := 0;
+      end record;
+      Saves : array (1 .. 2) of Save_At;
+      procedure Keep (K : Positive; Sec : Natural) is
+      begin
+         Saves (K).Data := new Bytes'(Save);
+         Saves (K).Hours := Hours;
+         Saves (K).Sec := Sec;
+         Take (Saves (K).Snap);
+      end Keep;
+   begin
+      Found (False);
+      Run (1);
+      Lord_At := Cart.At_P;
+      Check (Placed and then Cart.Here and then not Cart.Towed and then Cart_Count = 1 and then Horse_Count = 0
+             and then (for all I in 1 .. 13 => Flat (Where (I), Stake) < 4.0),
+             "with the arrival off: the band round the stake at once, the lord's cart beside it, no second cart and"
+             & " no horses (as before)");
+      Found (True);
+      Check (not Placed and then Members = 13, "with it on, until the first step the band is nowhere");
+      Run (1);
+      for I in 1 .. 13 loop
+         Far_Least := Float'Min (Far_Least, Flat (Where (I), Stake));
+      end loop;
+      Check (Placed and then Arrival_Of.Bearing >= 0 and then Far_Least > 12.0
+             and then Cart_Count = 2 and then Horse_Count = 2
+             and then Cart_Of (1).Towed and then Cart_Of (2).Towed and then Cart_Of (1).Horse = 1
+             and then Cart_Of (2).Horse = 2 and then Leading_Horse (Cart_Of (1).By) = 1
+             and then Leading_Horse (Cart_Of (2).By) = 2 and then Cart_Of (1).Salt = Cart_Salt_Lb
+             and then Cart_Of (2).Kit,
+             "at the first step the band is on a way in of " & Img (Arrival_Of.Long, 1) & " m (the nearest of it "
+             & Img (Far_Least, 1) & " m from the stake), the two carts in tow, each drawn by its horse and led by one"
+             & " of the band, the lord's with its salt");
+      Set_Job (3, Gatherer);                       --  (an order while they walk)
+      Kept_Job := Status (3) = "walking in to the camp" and then Job_Of (3) = Gatherer;
+      Keep (1, 0);
+      for S in 1 .. 240 loop
+         Run (1);
+         Ran := S;
+         if S = 20 then
+            Keep (2, 20);
+         end if;
+         for K in 1 .. Cart_Count loop
+            declare
+               C : constant Cart_View := Cart_Of (K);
+               H : constant Horse_View := Horse (K);
+            begin
+               One_Place := One_Place and then C.Here
+                 and then Count_In (B (C.At_P.X) - 4, B (C.At_P.Y) - 4, B (C.At_P.X) + 3, B (C.At_P.Y) + 3,
+                                    Ground_Row - 1 + Cart_Up_B, Ground_Row - 1 + Cart_Up_B, Log)
+                          = (if C.Towed then 0 else Cart_Long_B * Cart_Wide_B);
+               --  (along the way its leader walked: never further apart than that, and never folded up on
+               --  each other, as they would be had the leader turned back past them)
+               if C.Towed then
+                  In_Tow_Ok := In_Tow_Ok and then C.Horse = K and then H.Led_By = C.By
+                    and then H.In_Hand and then Horse_In_Hand (C.By) = K     --  (in hand from the first step)
+                    and then Flat (C.At_P, H.At_P) <= Cart_Back_M - Horse_Back_M + 0.05
+                    and then Flat (C.At_P, H.At_P) >= 0.6 * (Cart_Back_M - Horse_Back_M);
+               end if;
+               if H.Led_By > 0 then
+                  Led_Ok := Led_Ok and then Flat (H.At_P, Where (H.Led_By)) <= Horse_Back_M + 0.05
+                    and then Flat (H.At_P, Where (H.Led_By)) >= 0.6 * Horse_Back_M;
+               end if;
+            end;
+         end loop;
+         exit when Arrival_Of.In_At >= 0.0;
+      end loop;
+      Check (Arrival_Of.In_At >= 0.0
+             and then (for all I in 1 .. 13 => Status (I) /= "walking in to the camp" and then Leading_Horse (I) = 0),
+             "all walk in and are at their places within four minutes (" & Img (Ran) & " seconds)");
+      Check (In_Tow_Ok and then Led_Ok,
+             "on the way each horse walks a horse's length behind its leader and its cart behind it, in its shafts");
+      Check (One_Place, "each cart is in one place every second: in tow with no bed, or standing on its bed of timber");
+      declare
+         L : constant Cart_View := Cart_Of (1);
+         K : constant Cart_View := Cart_Of (2);
+      begin
+         for H in 1 .. 2 loop
+            Stood_Off := Stood_Off and then Horse (H).Here and then Horse (H).Cart = 0 and then Horse (H).Led_By = 0
+              and then Flat (Horse (H).At_P, Cart_Of (H).At_P) > Castle.Colony.Cart_Shaft_M + 1.0;
+         end loop;
+         --  (where the lord's cart stands with the arrival off, (6, 36), it would be walked in to back against
+         --  the way the band comes, from the east: its leader turning back past its own horse and cart; so it
+         --  stands at the next place round the stake that is walked in to straight on or across the way)
+         Check (not L.Towed and then not K.Towed and then L.Salt = Cart_Salt_Lb
+                and then Flat (L.At_P, Stake) >= Float'(Cart_Near_M) - 0.3 and then Flat (L.At_P, Stake) <= Float'(Cart_Far_M)
+                and then Flat (L.At_P, Lord_At) > 1.0
+                and then Flat (K.At_P, L.At_P) > 2.0 and then Flat (K.At_P, L.At_P) < 12.0,
+                "the lord's cart is set down " & Img (Flat (L.At_P, Stake), 1) & " m from the stake (at "
+                & Img (L.At_P.X, 2) & ", " & Img (L.At_P.Y, 2) & "; with the arrival off at " & Img (Lord_At.X, 2) & ", "
+                & Img (Lord_At.Y, 2) & ", walked in to only back against the way they come), the kit cart "
+                & Img (Flat (K.At_P, L.At_P), 1) & " m from it");
+         Check (Stood_Off, "each horse is led out of its shafts and left standing clear of them");
+      end;
+      Check (Kept_Job and then Job_Of (3) = Gatherer and then Status (3) /= "walking in to the camp",
+             "a job given while it walked in is kept, and taken up when it is there");
+      declare
+         Straight : constant Bytes := Save;
+         Same     : Boolean := True;
+         Ok       : Boolean;
+      begin
+         for K in Saves'Range loop
+            Give_Back (Saves (K).Snap);
+            Hours := Saves (K).Hours;
+            Load (Saves (K).Data.all, Ok);
+            Same := Same and then Ok and then Save = Saves (K).Data.all;
+            Run (Ran - Saves (K).Sec);
+            Same := Same and then Save = Straight;
+         end loop;
+         Check (Same, "saved at the first step and twenty seconds on, each loads, saves again to the same bytes, and"
+                & " run on is the colony that was never saved");
+      end;
+   end;
+   Blocked_Arrival_Checks;
+   Cart_Road_Checks;
+   Rack_Checks;
+
+   --  The stable (John, 2026-11-25: "we are going to add a small stables zone for the horses a small pen
+   --  for grazing and feeding, the carts can be drawn and stored there as well"): a zone of its own put
+   --  down whole with its path, as a stockpile is.
+   Put_Line ("the stable:");
+   --  (the horse shelter of 2026-11-25, as it was before the stalls: Set_Stable_Stalls off; the stalls below)
+   Set_Stable_Stalls (False);
+   declare
+      procedure Fresh (Arriving : Boolean) is
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Arrival (Arriving);
+         Set_Arrival_M (40.0);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Meadow;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Run (1);
+      end Fresh;
+      Cells, More : Natural;
+      Plan : Box_Plan;
+      Z    : Natural;
+      function Has (S, Part : String) return Boolean is (Ada.Strings.Fixed.Index (S, Part) > 0);
+   begin
+      Fresh (Arriving => True);
+      --  aslant: refused, saying so (his call)
+      declare
+         Aslant : constant Box_Plan := Plan_Box (Stable_Box, (40.0, 42.0, Ground_M), 1);
+      begin
+         Check (not Aslant.Lot.Ok and then Has (Box_Refusal, "45 degrees"),
+                "beside a path at 45 degrees it is refused: '" & Box_Refusal & "'");
+      end;
+      Plan := Plan_Box (Stable_Box, (40.0, 42.0, Ground_M), 0);
+      Place_Box (Stable_Box, (40.0, 42.0, Ground_M), 0, Cells);
+      Z := Stable;
+      Check (Plan.Lot.Ok and then Cells = 2000 and then Z = Zone_Count and then Zone_At (Z).Kind = Stable_Zone
+             and then Zone_At (Z).Placed and then Zone_At (Z).Cells = 0 and then Box_Counts (Z).Its_Own = 2000,
+             "put down on the meadow: ten metres along its path and twelve and a half back, all of it its ground,"
+             & " no places (" & Img (Cells) & " block columns)");
+      Plan := Plan_Box (Stable_Box, (12.0, 50.0, Ground_M), 0);
+      Place_Box (Stable_Box, (12.0, 50.0, Ground_M), 0, More);
+      Check (not Plan.Lot.Ok and then More = 0 and then Has (Box_Refusal, "placed once") and then Stable = Z,
+             "one, placed once: a second is refused ('" & Box_Refusal & "')");
+      declare
+         Data  : constant Bytes := Save;
+         Ok    : Boolean;
+      begin
+         Load (Data, Ok);
+         declare
+            Again : constant Bytes := Save;
+         begin
+            Check (Ok and then Again = Data and then Stable = Z and then Zone_At (Z).Kind = Stable_Zone,
+                   "saved with it, it loads, and saved again is the same" & Data'Length'Image & " bytes");
+         end;
+      end;
+      --  its building and its pen: built by the band, from logs and straw brought from the stores, and then
+      --  it stands; a way into the pen through the building
+      Fresh (Arriving => False);
+      --  (logs are carried by a forester or the cook, at an extra task, of which there are so many; one
+      --  with no job is always at one: the band given jobs as the player gives them)
+      Set_Job (1, Forester);
+      for I in 2 .. 13 loop
+         Set_Job (I, Gatherer);
+      end loop;
+      Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);       --  (a stockpile with its path, for the logs)
+      declare
+         Placed : Natural;
+         Took_S : Natural := 0;
+         P0, P1 : Pen_View;
+         Fr     : constant Vec3 := (40.0, 42.0, Ground_M);
+      begin
+         Supply (Wood, 10, Placed);
+         declare
+            More_P : Natural;
+         begin
+            Supply (Straw, 20, More_P);
+            Placed := Placed + More_P;
+         end;
+         Place_Box (Stable_Box, Fr, 0, Cells);
+         Z := Stable;
+         P0 := Pen_At;
+         Check (Placed = 30 and then Z > 0 and then not Zone_At (Z).Built and then P0.Blocks > 1_000
+                and then P0.Laid < P0.Blocks / 4 and then P0.Logs in 3 .. 9 and then P0.Sheaves in 3 .. 12,
+                "placed, its building and its pen are to be built: " & Img (P0.Blocks) & " blocks (" & Img (P0.Laid)
+                & " of them as the ground has them already: air in a doorway), " & Img (P0.Logs) & " logs, "
+                & Img (P0.Sheaves) & " sheaves (" & Img (Placed) & " logs and sheaves supplied)");
+         Check (not Stable_Shelter.Has, "its building is not yet offered to the roofs cleared on the camera's ray");
+         for S in 1 .. 6 * 3_600 loop
+            Run (1);
+            Took_S := S;
+            exit when Zone_At (Z).Built;
+         end loop;
+         P1 := Pen_At;
+         Check (Zone_At (Z).Built and then P1.Laid = P1.Blocks and then P1.Logs_Got = P1.Logs
+                and then P1.Ground_Left = 0
+                and then Stable_Part_At (40.0, Fr.Y - 6.25 + 0.5 + 10.75) = Pen
+                and then Castle.Nav."=" (Castle.Nav.Plan ((6.0, 32.0, Ground_M), (40.0, Fr.Y - 6.25 + 0.5 + 10.75, Ground_M)).Result,
+                                         Castle.Nav.Found),
+                "the band built it in " & Img (Took_S) & " s (" & Img (P1.Laid) & " blocks, " & Img (P1.Logs_Got)
+                & " logs brought), and it stands; a way leads from the stake into its pen, through the building");
+         declare
+            S : constant Shelter_View := Stable_Shelter;
+         begin
+            Check (S.Has and then Flat (S.Corner (1), S.Corner (3)) in 5.0 .. 5.6
+                   and then S.Top_Z - S.Corner (1).Z in 4.0 .. 4.5,
+                   "its building is offered to the roofs cleared on the camera's ray, as a house is: its corners "
+                   & Img (Flat (S.Corner (1), S.Corner (3)), 2) & " m apart across, its ridge "
+                   & Img (S.Top_Z - S.Corner (1).Z, 2) & " m over its floor");
+         end;
+      end;
+      Fresh (Arriving => False);
+      Set_Pen_Fence (False);
+      Place_Box (Stable_Box, (40.0, 42.0, Ground_M), 0, Cells);
+      Z := Stable;
+      Run (600);
+      Check (Z > 0 and then Zone_At (Z).Built and then Pen_At.Laid < Pen_At.Blocks / 4,
+             "with --no-pen-fence it stands as soon as it is placed, and nothing of it is built (of its "
+             & Img (Pen_At.Blocks) & " blocks " & Img (Pen_At.Laid) & " are as the ground has them, ten minutes on)");
+      Set_Pen_Fence (True);
+      --  once it stands, the carts drawn into it by the horses, each led by one of the band, and the horses
+      --  left in it; saved while a horse is led, loaded and run on: the colony that was never saved
+      declare
+         type Bytes_Access is access Bytes;
+         Placed : Natural;
+         Ran    : Natural := 0;
+         Trip_At : Natural := 0;
+         Data    : Bytes_Access;
+         Data_H  : Long_Float := 0.0;
+         Snap    : Snapshot;
+         Ok      : Boolean;
+         function Leading_Now return Boolean is (for some I in 1 .. Members => Leading_Horse (I) > 0);
+         function Cart_In (K : Positive) return Boolean is
+           (Cart_Of (K).Here and then not Cart_Of (K).Towed and then Zone_On (Cart_Of (K).At_P.X, Cart_Of (K).At_P.Y) = Stable);
+         Start : array (1 .. 2) of Vec3;
+         --  The lead (John, 2026-11-27: "the reins also attached to the serf the moment they decide to go get
+         --  the horses so the reins stretch accross the map"): what is drawn asks Horse_In_Hand, which must
+         --  say none for just as long as its leader's status says it is still going for the horse, and the
+         --  horse from then on.  Looked at once a second.  (With Horse_In_Hand made to return Leading_Horse
+         --  the two lines fail on "in hand" while going; made to leave out leg 22 as well, on none in hand
+         --  while leading: both cuts tried, 2026-11-27.)
+         Going_Most, Hand_Most : Float := 0.0;
+         Going_N, Hand_N       : Natural := 0;
+         Hand_Ok               : Boolean := True;
+         procedure Look_Leads is
+         begin
+            for I in 1 .. Members loop
+               declare
+                  K     : constant Natural := Leading_Horse (I);
+                  Going : constant Boolean := Ada.Strings.Fixed.Index (Status (I), "going for a horse") > 0;
+               begin
+                  if K = 0 then
+                     Hand_Ok := Hand_Ok and then Horse_In_Hand (I) = 0;
+                  elsif Going then
+                     Hand_Ok := Hand_Ok and then Horse_In_Hand (I) = 0 and then not Horse (K).In_Hand
+                       and then Horse (K).Led_By = I;
+                     Going_N := Going_N + 1;
+                     Going_Most := Float'Max (Going_Most, Flat (Where (I), Horse (K).At_P));
+                  else
+                     Hand_Ok := Hand_Ok and then Horse_In_Hand (I) = K and then Horse (K).In_Hand;
+                     Hand_N := Hand_N + 1;
+                     Hand_Most := Float'Max (Hand_Most, Flat (Where (I), Horse (K).At_P));
+                  end if;
+               end;
+            end loop;
+         end Look_Leads;
+         procedure Check_Leads (What : String) is
+         begin
+            Check (Hand_Ok and then Going_N > 0 and then Hand_N > 0 and then Going_Most > Horse_Back_M + 0.05
+                   and then Hand_Most <= Horse_Back_M + 0.05,
+                   What & ": a leader has its horse in hand only once it has got to it (going for it, up to "
+                   & Img (Going_Most, 2) & " m from it, " & Img (Going_N) & " seconds; with it in hand never more than "
+                   & Img (Hand_Most, 2) & " m, " & Img (Hand_N) & " seconds)");
+            Going_Most := 0.0;
+            Hand_Most := 0.0;
+            Going_N := 0;
+            Hand_N := 0;
+            Hand_Ok := True;
+         end Check_Leads;
+         procedure Found (Carts_On, Horses_On : Boolean) is
+         begin
+            Fresh (Arriving => True);
+            Set_Stable_Carts (Carts_On);
+            Set_Stable_Horses (Horses_On);
+            Set_Job (1, Forester);
+            for I in 2 .. 13 loop
+               Set_Job (I, Gatherer);
+            end loop;
+            Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);
+            Supply (Wood, 10, Placed);
+            Supply (Straw, 20, Placed);
+            Place_Box (Stable_Box, (40.0, 42.0, Ground_M), 0, Cells);
+         end Found;
+      begin
+         Found (True, True);
+         for S in 1 .. 8 * 3_600 loop
+            Run (1);
+            Ran := S;
+            Look_Leads;
+            if Data = null and then Zone_At (Stable).Built and then Leading_Now and then S mod 30 = 0 then
+               Data := new Bytes'(Save);        --  (while a horse is led to it, at a rebuild)
+               Data_H := Hours;
+               Take (Snap);
+               Trip_At := S;
+            end if;
+            exit when In_Stable (1) and then In_Stable (2) and then Cart_In (1) and then Cart_In (2)
+              and then not Leading_Now and then Data /= null;
+         end loop;
+         Check (Zone_At (Stable).Built and then Cart_In (1) and then Cart_In (2) and then In_Stable (1)
+                and then In_Stable (2) and then not Leading_Now
+                and then Flat (Horse (1).At_P, Horse (2).At_P) >= 1.9 and then Led_Step_Most < 0.2
+                and then Tow_Turn_Most < 10.0,
+                "once it stands both carts are drawn into it by the horses and stand there, the horses left in it two"
+                & " metres apart at least; a led horse or a cart in tow moved " & Img (Led_Step_Most, 2)
+                & " m at most in a step, a cart turned " & Img (Tow_Turn_Most, 1) & " degrees at most (" & Img (Ran) & " s)");
+         Check_Leads ("a horse fetched for a cart");
+         if Data /= null then
+            declare
+               Straight : constant Bytes := Save;
+            begin
+               Give_Back (Snap);
+               Hours := Data_H;
+               Load (Data.all, Ok);
+               Ok := Ok and then Save = Data.all;
+               Run (Ran - Trip_At);
+               Check (Ok and then Save = Straight,
+                      "saved while a horse was led to it (at " & Img (Trip_At) & " s), it loads, saves again to the"
+                      & " same bytes, and run on is the colony that was never saved");
+            end;
+         else
+            Check (False, "no horse was ever led to it at a rebuild: nothing saved");
+         end if;
+         --  its manger: kept with straw from the stores by the band, the horses eating from it
+         Supply (Straw, 30, Placed);
+         Run (1_440);
+         Check (Manger.Here and then Manger.Sheaves in 1 .. Manger_Holds and then Manger.Eaten >= 2 * Horse_Sheaves - 1,
+                "its manger, built with the fence, is kept with straw by the band (" & Img (Manger.Sheaves) & " sheaves in it"
+                & " after a day), and the horses eat from it (" & Img (Manger.Eaten) & " sheaves)");
+         Check (Trough_View_Off = "" and then Manger.Long = 1.0 and then Manger.Deep = 0.5,
+                "what is drawn round its manger is told where its blocks are: the way out from the wall it stands"
+                & " against, its length and its depth are those of its plank"
+                & (if Trough_View_Off = "" then "" else " (" & Trough_View_Off & ")"));
+         --  with --no-stable-carts the horses are led in alone and the carts stay where they were (and with
+         --  --no-stable-feed no manger is built with the fence)
+         Set_Stable_Feed (False);
+         Found (False, True);
+         Run (60);
+         Start (1) := Cart_Of (1).At_P;
+         Start (2) := Cart_Of (2).At_P;
+         for S in 1 .. 6 * 3_600 loop
+            Run (1);
+            Look_Leads;
+         end loop;
+         Check_Leads ("a horse led in alone");
+         Check (Zone_At (Stable).Built and then In_Stable (1) and then In_Stable (2)
+                and then Flat (Cart_Of (1).At_P, Start (1)) < 0.01 and then Flat (Cart_Of (2).At_P, Start (2)) < 0.01
+                and then not Manger.Here,
+                "with --no-stable-carts the horses are led in alone, the carts stay where they were; with"
+                & " --no-stable-feed no manger is built");
+         Set_Stable_Feed (True);
+         --  and with --no-stable-horses too, nothing goes into it
+         Found (False, False);
+         Run (6 * 3_600);
+         Check (Zone_At (Stable).Built and then not In_Stable (1) and then not In_Stable (2)
+                and then not Cart_In (1) and then not Cart_In (2),
+                "with --no-stable-horses as well they stay where they were (its pen stands)");
+         Set_Stable_Carts (True);
+         Set_Stable_Horses (True);
+      end;
+      --  The former rule still names the cart when clearance is off.
+      Fresh (Arriving => False);
+      Set_Clear_Carts (False);
+      declare
+         C : constant Cart_View := Cart;
+      begin
+         Plan := Plan_Box (Stable_Box, (C.At_P.X + 1.0, C.At_P.Y + 1.0, Ground_M), 0);
+         Place_Box (Stable_Box, (C.At_P.X + 1.0, C.At_P.Y + 1.0, Ground_M), 0, More);
+         Check (C.Here and then not Plan.Lot.Ok and then More = 0 and then Stable = 0
+                and then Has (Box_Refusal, "the lord's cart stands on it"),
+                "over the lord's cart it is refused: '" & Box_Refusal & "'");
+         Set_Clear_Carts (True);
+         declare
+            Mid : constant Vec3 := (C.At_P.X + 1.0, C.At_P.Y + 1.0, Ground_M);
+            Before : constant Bytes := Save;
+            Lifted : Boolean := False;
+         begin
+            Plan := Plan_Box (Stable_Box, Mid, 0);
+            Check (Plan.Lot.Ok and then Save = Before,
+                   "with hands to clear it the same stable fits, and a preview leaves the cart and colony unchanged");
+            Place_Box (Stable_Box, Mid, 0, More);
+            Check (More > 0 and then Stable > 0 and then Cart.Here and then not Cart.Towed
+                   and then Cart_Bed_On (B (C.At_P.X), B (C.At_P.Y)) and then Flat (C.At_P, Cart.At_P) < 0.01,
+                   "accepting the stable leaves the parked cart on the ground until a worker arrives");
+            for S in 1 .. 90 loop
+               Run (1);
+               Lifted := Lifted or else (Cart.Towed and then Cart.By > 0 and then Cart.Horse = 0);
+               exit when Lifted and then not Cart.Towed;
+            end loop;
+            Check (Lifted and then Cart.Here and then not Cart.Towed and then Cart.Salt = C.Salt
+                   and then Flat (Cart.At_P, C.At_P) > 2.0 and then Zone_On (Cart.At_P.X, Cart.At_P.Y) = 0
+                   and then not Cart_Bed_On (B (C.At_P.X), B (C.At_P.Y)),
+                   "a worker draws it by hand off the new ground and sets it down with its salt");
+         end;
+      end;
+   end;
+   --  the trough's view the other three ways a stable can face, in both layouts (the two lines of its view
+   --  in the sections here are of a stable along a path that runs east)
+   for Stalls in Boolean loop
+      declare
+         Cells, Placed : Natural;
+         Stood : Natural := 0;
+         Bad   : Ada.Strings.Unbounded.Unbounded_String;
+      begin
+         for W in 1 .. 3 loop
+            Set_Stable_Stalls (Stalls);
+            Reset;
+            Hours := 16.0 * 24.0 + 9.0;
+            Set_Arrival (True);
+            Set_Arrival_M (40.0);
+            Set_Needs (False);
+            Set_Demand_Chain (False);
+            Meadow;
+            Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+            Run (1);
+            Set_Job (1, Forester);
+            for I in 2 .. 13 loop
+               Set_Job (I, Gatherer);
+            end loop;
+            Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);
+            Supply (Wood, 12, Placed);
+            Supply (Straw, 30, Placed);
+            Place_Box (Stable_Box, (40.0, 40.0, Ground_M), Way_Index (2 * W), Cells);
+            for S in 1 .. 8 * 3_600 loop
+               Run (1);
+               exit when Stable > 0 and then Zone_At (Stable).Built;
+            end loop;
+            if Stable > 0 and then Zone_At (Stable).Built then
+               Stood := Stood + 1;
+            end if;
+            if Trough_View_Off /= "" then
+               Ada.Strings.Unbounded.Append (Bad, "; way" & Integer'Image (2 * W) & ": " & Trough_View_Off);
+            end if;
+         end loop;
+         Check (Stood = 3 and then Ada.Strings.Unbounded.Length (Bad) = 0,
+                "along a path that runs north, west and south (" & (if Stalls then "the stalls" else "the shelter")
+                & "; " & Img (Stood) & " of 3 stand) what is drawn round its trough is told where its blocks are"
+                & Ada.Strings.Unbounded.To_String (Bad));
+      end;
+   end loop;
+   Set_Stable_Stalls (True);
+
+   --  The stalls (his answer of 2026-11-25, evening: "increase the size of the stable, with two stalls 3x3
+   --  each, open to the pen, and an entry way 3x3, so the stable is 9x3, entrace to the stable is 3 spaces
+   --  from the path, and the stable runs along the edge of the zone"): laid out so, built by the band, the
+   --  carts drawn into its yard, the horses led through its entry way into the pen, their straw kept inside
+   --  the entry way and in the trough
+   Put_Line ("the stable's stalls:");
+   declare
+      Cells : Natural;
+      Placed : Natural;
+      Fr    : constant Vec3 := (40.0, 42.0, Ground_M);
+      Yard_N, Building_N, Pen_N : Natural := 0;
+      In_Pen : Vec3 := (0.0, 0.0, -1.0);
+      function Cart_In (K : Positive) return Boolean is
+        (Cart_Of (K).Here and then not Cart_Of (K).Towed and then Stable_Part_At (Cart_Of (K).At_P.X, Cart_Of (K).At_P.Y) = Yard);
+      function Leading_Now return Boolean is (for some I in 1 .. Members => Leading_Horse (I) > 0);
+      Took_S : Natural := 0;
+   begin
+      Reset;
+      Hours := 16.0 * 24.0 + 9.0;
+      Set_Curing (True);
+      Set_Arrival (True);
+      Set_Arrival_M (40.0);
+      Set_Needs (False);
+      Set_Demand_Chain (False);
+      Meadow;
+      Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+      Run (1);
+      Set_Job (1, Forester);
+      for I in 2 .. 13 loop
+         Set_Job (I, Gatherer);
+      end loop;
+      Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);
+      Supply (Wood, 12, Placed);
+      Supply (Straw, 30, Placed);
+      Place_Box (Stable_Box, Fr, 0, Cells);
+      --  its parts over the box, block column by block column
+      for Bx in Integer (Float'Floor ((Fr.X - 8.0) * 4.0)) .. Integer (Float'Floor ((Fr.X + 8.0) * 4.0)) loop
+         for By in Integer (Float'Floor ((Fr.Y - 8.0) * 4.0)) .. Integer (Float'Floor ((Fr.Y + 8.0) * 4.0)) loop
+            declare
+               X : constant Float := (Float (Bx) + 0.5) * 0.25;
+               Y : constant Float := (Float (By) + 0.5) * 0.25;
+            begin
+               case Stable_Part_At (X, Y) is
+                  when Yard => Yard_N := Yard_N + 1;
+                  when Building => Building_N := Building_N + 1;
+                  when Pen =>
+                     Pen_N := Pen_N + 1;
+                     if In_Pen.Z < 0.0 and then Stable_Part_At (X - 1.0, Y) = Pen and then Stable_Part_At (X + 1.0, Y) = Pen
+                       and then Stable_Part_At (X, Y - 1.0) = Pen and then Stable_Part_At (X, Y + 1.0) = Pen
+                     then
+                        In_Pen := (X, Y, Ground_M);
+                     end if;
+                  when Not_In_It => null;
+               end case;
+            end;
+         end loop;
+      end loop;
+      Check (Stable > 0 and then Cells = 2000 and then Yard_N = 480 and then Building_N = 432 and then Pen_N = 1088,
+             "placed, it is laid out as he says: a yard 3 m deep along its path (" & Img (Yard_N) & " block columns),"
+             & " the building 3 m by 9 m from the yard back along the box's edge (" & Img (Building_N) & "), the pen"
+             & " the rest (" & Img (Pen_N) & ")");
+      declare
+         --  (member-seconds at a bout there: with its ground still to make level, and a shovel shown; laying
+         --  its blocks, a shovel as it was shown (Digging) and as it is (Shovelling))
+         Level_S, Level_Shovel, Lay_S, Lay_Dig, Lay_Shovel : Natural := 0;
+      begin
+         for S in 1 .. 8 * 3_600 loop
+            Run (1);
+            Took_S := S;
+            exit when Zone_At (Stable).Built;
+            for I in 1 .. Members loop
+               if Status (I) = "building the stable" then
+                  if Laying_Stable (I) then
+                     Lay_S := Lay_S + 1;
+                     Lay_Dig := Lay_Dig + (if Digging (I) then 1 else 0);
+                     Lay_Shovel := Lay_Shovel + (if Shovelling (I) then 1 else 0);
+                  else
+                     Level_S := Level_S + 1;
+                     Level_Shovel := Level_Shovel + (if Shovelling (I) then 1 else 0);
+                  end if;
+               end if;
+            end loop;
+         end loop;
+         --  (cut "and then not Laying_Stable (I)" from Shovelling and it fails: a shovel in every one of them)
+         Check (Lay_S > 0 and then Lay_Dig = Lay_S and then Lay_Shovel = 0 and then Level_Shovel = Level_S,
+                "whoever lays its timber, daub and thatch has no shovel in its hands (drawing only: " & Img (Lay_S)
+                & " member-seconds of laying, a shovel in " & Img (Lay_Shovel) & " of them, in " & Img (Lay_Dig)
+                & " as it was); whoever makes its ground level has (" & Img (Level_Shovel) & " of " & Img (Level_S) & ")");
+      end;
+      Check (Zone_At (Stable).Built and then Pen_At.Laid = Pen_At.Blocks and then In_Pen.Z > 0.0
+             and then Castle.Nav."=" (Castle.Nav.Plan ((6.0, 32.0, Ground_M), In_Pen).Result, Castle.Nav.Found),
+             "the band built it in " & Img (Took_S) & " s (" & Img (Pen_At.Blocks) & " blocks, " & Img (Pen_At.Logs_Got)
+             & " logs, " & Img (Pen_At.Sheaves_Got) & " sheaves), and it stands; a way leads from the stake into its pen,"
+             & " through its entry way");
+      --  (its ground counted by its box alone: Stable_Ground, the stable's line of the log)
+      Check (Stable_Ground.Box = 2000 and then Stable_Ground.Its = 2000 and then Stable_Ground.Rim = 94
+             and then Stable_Ground.Fenced = 94 and then Stable_Ground.Rim_Water = 0 and then Stable_Ground.Yard = 480
+             and then Stable_Ground.Bush = 0,
+             "counted by its box alone: its ground " & Img (Stable_Ground.Its) & " of the " & Img (Stable_Ground.Box)
+             & " block columns of its box, every block of its fence laid on " & Img (Stable_Ground.Fenced) & " of the "
+             & Img (Stable_Ground.Rim) & " round its pen, " & Img (Stable_Ground.Yard) & " of yard");
+      for S in 1 .. 8 * 3_600 loop
+         Run (1);
+         exit when In_Stable (1) and then In_Stable (2) and then Cart_In (1) and then Cart_In (2) and then not Leading_Now;
+      end loop;
+      Check (Cart_In (1) and then Cart_In (2) and then In_Stable (1) and then In_Stable (2) and then not Leading_Now
+             and then Flat (Horse (1).At_P, Horse (2).At_P) >= 1.9 and then Led_Step_Most < 0.2
+             and then Tow_Turn_Most < 10.0,
+             "both carts are drawn into its yard by the horses and stand there, the horses led through the entry way"
+             & " into the pen; a led horse or a cart in tow moved " & Img (Led_Step_Most, 2) & " m at most in a step,"
+             & " a cart turned " & Img (Tow_Turn_Most, 1) & " degrees at most");
+      Run (1_440);
+      Check (Manger.Here and then Manger.Staged > 0 and then Stable_Part_At (Manger.Stage_At.X, Manger.Stage_At.Y) = Building
+             and then Manger.Sheaves > 0 and then Manger.Eaten >= 2 * Horse_Sheaves - 1,
+             "its straw is kept inside the entry way (" & Img (Manger.Staged) & " sheaves) and in the trough ("
+             & Img (Manger.Sheaves) & "), and the horses eat from it (" & Img (Manger.Eaten) & " sheaves)");
+      Check (Trough_View_Off = "" and then Manger.Long = 1.0 and then Manger.Deep = 0.5,
+             "what is drawn round its trough is told where its blocks are: the way out from the wall it stands"
+             & " against, its length and its depth are those of its plank"
+             & (if Trough_View_Off = "" then "" else " (" & Trough_View_Off & ")"));
+      declare
+         Data : constant Bytes := Save;
+         Ok   : Boolean;
+      begin
+         Load (Data, Ok);
+         Check (Ok and then Save = Data and then Stable_Part_At (In_Pen.X, In_Pen.Y) = Pen,
+                "saved with its stalls, it loads with them, and saved again is the same" & Data'Length'Image & " bytes");
+      end;
+      --  the night: into their stalls at the band's bed hour, by themselves; saved while they walk in, loaded
+      --  and run on to the colony never saved; out in the morning once fed
+      declare
+         type Bytes_Access is access Bytes;
+         Data    : Bytes_Access;
+         Snap    : Snapshot;
+         Ok      : Boolean;
+         Saved_H : Long_Float := 0.0;
+         Ran, At_S : Natural := 0;
+         In_H, Out_H : Float := -1.0;
+         function Hour return Float is (Float (Hours - 24.0 * Long_Float'Floor (Hours / 24.0)));
+      begin
+         for S in 1 .. 2 * 1_440 loop
+            Run (1);
+            Ran := S;
+            if Data = null and then Hour >= Float (Bed_Hour) + 0.02 and then not In_Stall (1) and then not In_Stall (2) then
+               Data := new Bytes'(Save);
+               Saved_H := Hours;
+               Take (Snap);
+               At_S := S;
+            end if;
+            exit when In_Stall (1) and then In_Stall (2);
+         end loop;
+         In_H := Hour;
+         Check (In_Stall (1) and then In_Stall (2) and then In_Stable (1) and then In_Stable (2)
+                and then (In_H >= Float (Bed_Hour) or else In_H < Float (Wake_Hour)),
+                "at the band's bed hour both horses walk into their stalls by themselves (both in by "
+                & Img (In_H, 2) & " h)");
+         if Data /= null then
+            declare
+               Straight : constant Bytes := Save;
+            begin
+               Give_Back (Snap);
+               Hours := Saved_H;
+               Load (Data.all, Ok);
+               Ok := Ok and then Save = Data.all;
+               Run (Ran - At_S);
+               Check (Ok and then Save = Straight,
+                      "saved as they walk in (at " & Img (Float (Saved_H - 24.0 * Long_Float'Floor (Saved_H / 24.0)), 2)
+                      & " h), it loads, saves again to the same bytes, and run on is the colony never saved");
+            end;
+         else
+            Check (False, "they were never seen on their way in: nothing saved");
+         end if;
+         for S in 1 .. 1_440 loop
+            Run (1);
+            exit when not In_Stall (1) and then not In_Stall (2) and then In_Stable (1) and then In_Stable (2)
+              and then Hour >= Float (Wake_Hour) and then Hour < 12.0;
+         end loop;
+         Out_H := Hour;
+         Check (not In_Stall (1) and then not In_Stall (2) and then In_Stable (1) and then In_Stable (2)
+                and then Out_H >= Float (Wake_Hour) and then Out_H < 12.0,
+                "in the morning, the trough holding their straw, both walk out into the pen by themselves (out by "
+                & Img (Out_H, 2) & " h)");
+      end;
+   end;
+
+   --  The stable's leaf (John, 2026-11-27: "the stable needs a leaf at it's entrance too"): drawn only, so
+   --  what is held here is what the game draws it from: the colony's view of the entrance
+   --  (Stable_Doorway) and the rule the game and the runner share (Castle.Doors), tried on the colony's own
+   --  places a twentieth of a second at a time.  **The horse here is the colony's**: the one the game draws
+   --  trails it through its filters, and is counted by the game itself (castle_game --leaf-stats).
+   --  Cut, each of these was seen to fail (2026-11-27): the view given the building's second opening (the
+   --  entrance's line); its Hung given true whatever is laid (before it is built, a jamb dug out, no pen
+   --  fence); the zone's Stalls not asked (the old shelter); Horse_Opens false for every horse, or the leaf
+   --  hung from its other jamb (the leaf in a horse); Horse_Opens true for every horse (the pen's corner).
+   --  One cut passes every line: Hung given true where none of those blocks is in the building's list at all
+   --  (the view's "Need > 0"): no such list is made today, the blocks of a stable with no pen fence are
+   --  listed and never laid.
+   Put_Line ("the stable's leaf:");
+   declare
+      package Doors renames Castle.Doors;
+      Cells, Placed : Natural;
+      Fr    : constant Vec3 := (40.0, 42.0, Ground_M);
+      None  : constant Doors.Point_List (1 .. 0) := [others => (0.0, 0.0, 0.0)];
+      type Tally is record
+         Open     : Float := -1.0;
+         Moving   : Natural := 0;        --  steps open or moving
+         In_Horse : Natural := 0;        --  steps its line lay within 0.30 m of a horse's length
+      end record;
+      Rule, Band_Only : Tally;
+      Passes_In, Passes_Out, Across_T, Hung_T : Natural := 0;
+      Least_Open : Float := 1.0;
+      Was_Across : array (1 .. Max_Horses) of Boolean := [others => False];
+      Asked      : Boolean := True;      --  (the view asked every step)
+      procedure Found (Stalls, Carts, Fence : Boolean) is
+      begin
+         Set_Stable_Stalls (Stalls);
+         Set_Stable_Carts (Carts);
+         Set_Pen_Fence (Fence);
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Arrival (True);
+         Set_Arrival_M (40.0);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Meadow;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Run (1);
+         Set_Job (1, Forester);
+         for I in 2 .. 13 loop
+            Set_Job (I, Gatherer);
+         end loop;
+         Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);
+         Supply (Wood, 12, Placed);
+         Supply (Straw, 30, Placed);
+         Place_Box (Stable_Box, Fr, 0, Cells);
+      end Found;
+      --  a twentieth of a second, then the leaf as the game swings it, on the colony's places
+      procedure Step is
+         People, Horses : Doors.Point_List (1 .. Max_Members);
+         Np, Nh : Natural := 0;
+         type Seg is record
+            A, B : Vec3 := (0.0, 0.0, 0.0);
+            On   : Boolean := False;
+         end record;
+         Bodies : array (1 .. Max_Horses) of Seg;
+         procedure Count (D : Doorway_View; T : in out Tally; Want : Boolean) is
+            L : Doors.Leaf_Line;
+         begin
+            if T.Open < 0.0 then
+               T.Open := (if Want then 1.0 else 0.0);
+            else
+               Doors.Swing (T.Open, Want, Tick_S);
+            end if;
+            L := Doors.Stable_Leaf (D, T.Open);
+            if T.Open > 0.0 then
+               T.Moving := T.Moving + 1;
+            end if;
+            if (for some B of Bodies => B.On and then Doors.Clear_Of (L, B.A, B.B) < 0.30) then
+               T.In_Horse := T.In_Horse + 1;
+            end if;
+         end Count;
+      begin
+         Hours := Hours + 0.05 / 60.0;
+         Advance (0.05, Hours);
+         if not Asked then
+            return;
+         end if;
+         declare
+            D    : constant Doorway_View := Stable_Doorway;
+            Shut : constant Doors.Leaf_Line := Doors.Stable_Leaf (D, 0.0);
+         begin
+            if not D.Hung then
+               return;
+            end if;
+            Hung_T := Hung_T + 1;
+            for I in 1 .. Members loop
+               if not Dead (I) then
+                  Np := Np + 1;
+                  People (Np) := Where (I);
+               end if;
+            end loop;
+            for K in 1 .. Horse_Count loop
+               declare
+                  H : constant Horse_View := Horse (K);
+                  F : constant Vec3 := (Cos (H.Turn), Sin (H.Turn), 0.0);
+                  Across : Boolean := False;
+               begin
+                  if H.Here then
+                     Bodies (K) := (A => H.At_P - F * 0.775, B => H.At_P + F * 0.775, On => True);
+                     if Doors.Horse_Opens (H.In_Hand, Stable_Part_At (H.At_P.X, H.At_P.Y)) then
+                        Nh := Nh + 1;
+                        Horses (Nh) := H.At_P;
+                     end if;
+                     Across := Doors.Clear_Of (Shut, Bodies (K).A, Bodies (K).B) = 0.0;
+                     if Across and then not Was_Across (K) then
+                        if F.X * D.Inward.X + F.Y * D.Inward.Y > 0.0 then
+                           Passes_In := Passes_In + 1;
+                        else
+                           Passes_Out := Passes_Out + 1;
+                        end if;
+                     end if;
+                  end if;
+                  Was_Across (K) := Across;
+               end;
+            end loop;
+            Count (D, Rule, Doors.Wanted (D, People (1 .. Np), Horses (1 .. Nh)));
+            Count (D, Band_Only, Doors.Wanted (D, People (1 .. Np), None));
+            if (for some A of Was_Across => A) then
+               Across_T := Across_T + 1;
+               Least_Open := Float'Min (Least_Open, Rule.Open);
+            end if;
+         end;
+      end Step;
+      function Cart_In (K : Positive) return Boolean is
+        (Cart_Of (K).Here and then not Cart_Of (K).Towed and then Stable_Part_At (Cart_Of (K).At_P.X, Cart_Of (K).At_P.Y) = Yard);
+      function Leading_Now return Boolean is (for some I in 1 .. Members => Leading_Horse (I) > 0);
+   begin
+      --  the rule by itself, on a doorway made up: its foot at (10, 10), along +Y, into the house toward -X
+      declare
+         D : constant Doorway_View := (Foot => (10.0, 10.0, 5.0), Along => (0.0, 1.0, 0.0), Inward => (-1.0, 0.0, 0.0),
+                                       Width => 1.5, Height => 2.25, Hung => True);
+         function At_East (M : Float; Up : Float := 0.0) return Doors.Point_List is ([(10.0 + M, 10.75, 5.0 + Up)]);
+         Open : Float := 0.0;
+         N    : Natural := 0;
+         Wide : constant Doors.Leaf_Line := Doors.Stable_Leaf (D, 1.0);
+         Shut : constant Doors.Leaf_Line := Doors.Stable_Leaf (D, 0.0);
+         T45  : constant Doorway_View := Doors.Turned (D, (10.0, 10.75, 5.0), Ada.Numerics.Pi / 2.0);
+      begin
+         Check (Doors.Wanted (D, At_East (1.25), None) and then not Doors.Wanted (D, At_East (1.35), None)
+                and then not Doors.Wanted (D, At_East (1.0, Up => 1.6), None)
+                and then Doors.Wanted (D, None, At_East (2.25)) and then not Doors.Wanted (D, None, At_East (2.35))
+                and then not Doors.Wanted (D, None, At_East (1.0, Up => 1.6)) and then not Doors.Wanted (D, None, None),
+                "the leaf is wanted open for one of the band within 1.3 m of the doorway's middle, as a hovel's, and"
+                & " for a horse within 2.3 m; not for either a floor above, nor for nobody");
+         Check (Doors.Horse_Opens (True, Pen) and then Doors.Horse_Opens (True, Not_In_It) and then Doors.Horse_Opens (False, Yard)
+                and then Doors.Horse_Opens (False, Building) and then not Doors.Horse_Opens (False, Pen)
+                and then not Doors.Horse_Opens (False, Not_In_It),
+                "a horse opens it that is led by its halter, wherever it is, or that stands in the yard or the building;"
+                & " one loose in the pen or off the stable does not");
+         while Open < 1.0 and then N < 100 loop
+            Doors.Swing (Open, True, Tick_S);
+            N := N + 1;
+         end loop;
+         Check (N = 9 and then Doors.Angle (0.0) = 0.0 and then abs (Doors.Angle (1.0) - 1.75) < 0.001
+                and then Flat (Shut.Hinge, D.Foot) < 0.001 and then Flat (Shut.Tip, (10.0, 11.5, 5.0)) < 0.001
+                and then Flat (Wide.Hinge, D.Foot) < 0.001
+                and then Flat (Wide.Tip, (10.0 - 1.5 * Sin (1.75), 10.0 + 1.5 * Cos (1.75), 5.0)) < 0.001
+                and then not Shut.Mirrored
+                and then Doors.Stable_Leaf ((D with delta Inward => (1.0, 0.0, 0.0)), 0.0).Mirrored
+                and then abs (Doors.Clear_Of (Shut, (9.5, 12.5, 5.0), (10.5, 12.5, 5.0)) - 1.0) < 0.001
+                and then abs (Doors.Clear_Of (Shut, (10.3, 10.5, 5.0)) - 0.3) < 0.001
+                and then Doors.Clear_Of (Shut, (9.0, 10.5, 5.0), (11.0, 10.5, 5.0)) = 0.0,
+                "it swings open in" & N'Image & " twentieths of a second, from its foot's jamb, the doorway's width long:"
+                & " shut across the doorway, open " & Img (Doors.Angle (1.0), 2) & " radians into the house; hung the"
+                & " other way round it is the mirrored look");
+         Check (Flat (Doors.Middle (T45), Doors.Middle (D)) < 0.001 and then Flat (T45.Foot, (10.75, 10.75, 5.0)) < 0.001
+                and then Flat (T45.Along, (-1.0, 0.0, 0.0)) < 0.001 and then Flat (T45.Inward, (0.0, -1.0, 0.0)) < 0.001
+                and then Doors.Turned (D, (3.0, 4.0, 0.0), 0.0) = D,
+                "a doorway drawn turned about a point is turned with it (a quarter turn about its middle); not turned,"
+                & " it is as it stands");
+      end;
+      --  the old horse shelter (a zone placed with the stalls off) has no leaf, built or not
+      Found (Stalls => False, Carts => True, Fence => True);
+      for S in 1 .. 8 * 3_600 loop
+         Run (1);
+         exit when Zone_At (Stable).Built and then Stable_Shelter.Has;
+      end loop;
+      Set_Stable_Stalls (True);              --  (kept with the zone: the switch said afterwards moves nothing)
+      Check (Zone_At (Stable).Built and then Stable_Shelter.Has and then not Stable_Doorway.Hung,
+             "the horse shelter of before the stalls, built and thatched, has no leaf (as it was)");
+      --  with no pen fence nothing is built: none
+      Found (Stalls => True, Carts => True, Fence => False);
+      Run (600);
+      Check (Zone_At (Stable).Built and then not Stable_Doorway.Hung,
+             "with --no-pen-fence the stable is no building: no leaf");
+      --  the stalls: where the entrance is, at each of the four ways a stable is put down
+      declare
+         Ok : Boolean := True;
+         N  : Natural := 0;
+      begin
+         for Way in 0 .. 3 loop
+            Found (Stalls => True, Carts => True, Fence => True);
+            if Way > 0 then            --  (another way round, with no cart to stand in its box)
+               Reset;
+               Hours := 16.0 * 24.0 + 9.0;
+               Set_Arrival (False);
+               Meadow;
+               Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+               Run (1);
+               Place_Box (Stable_Box, (34.0, 32.0, Ground_M), 2 * Way, Cells);
+            end if;
+            if Stable > 0 then
+               declare
+                  D   : constant Doorway_View := Stable_Doorway;
+                  Mid : constant Vec3 := Doors.Middle (D);
+                  function Part (Along_M, In_M : Float) return Stable_Part is
+                    (Stable_Part_At (D.Foot.X + D.Along.X * Along_M + D.Inward.X * In_M,
+                                     D.Foot.Y + D.Along.Y * Along_M + D.Inward.Y * In_M));
+               begin
+                  N := N + 1;
+                  Ok := Ok and then not D.Hung and then abs (D.Width - 1.5) < 0.001 and then abs (D.Height - 2.25) < 0.001
+                    and then Stable_Part_At (Mid.X + D.Inward.X * 0.5, Mid.Y + D.Inward.Y * 0.5) = Building
+                    and then Stable_Part_At (Mid.X - D.Inward.X * 0.5, Mid.Y - D.Inward.Y * 0.5) = Yard
+                    and then Part (-1.0, -0.5) = Not_In_It           --  (past its foot: off the zone)
+                    and then Part (D.Width + 1.0, -0.5) = Yard       --  (past its other jamb: the yard before the pen)
+                    and then Part (D.Width + 1.0, 0.6) = Pen;
+               end;
+            end if;
+         end loop;
+         Check (Ok and then N = 4,
+                "placed each of four ways (" & Img (N) & " taken), its entrance is offered 1.5 m by 2.25 m, the yard"
+                & " before it and the building behind, its foot at the jamb on the zone's edge, the pen past its other"
+                & " jamb; no leaf hangs before anything is built");
+      end;
+      --  built by the band with the carts held back: hung once its jambs and lintel are laid; the horses led in
+      Found (Stalls => True, Carts => False, Fence => True);
+      declare
+         Hung_S, Roof_S, Built_S : Natural := 0;
+         Never_Early : Boolean := True;
+         At_Once     : constant Boolean := Stable_Doorway.Hung;
+      begin
+         for S in 1 .. 8 * 3_600 loop
+            for T in 1 .. Tick_Hz loop
+               Step;
+            end loop;
+            if Hung_S = 0 and then Stable_Doorway.Hung then
+               Hung_S := S;
+            end if;
+            if Roof_S = 0 and then Stable_Shelter.Has then
+               Roof_S := S;
+            end if;
+            if Built_S = 0 and then Zone_At (Stable).Built then
+               Built_S := S;
+            end if;
+            exit when Built_S > 0 and then In_Stable (1) and then In_Stable (2) and then not Leading_Now;
+         end loop;
+         Never_Early := not At_Once and then Hung_S > 60 and then Hung_S <= Roof_S and then Roof_S <= Built_S;
+         Check (Never_Early and then Stable_Doorway.Hung,
+                "built by the band, its leaf hangs once its jambs and lintel are laid, not before (" & Img (Hung_S) & " s; the first"
+                & " thatch at " & Img (Roof_S) & " s, all of it standing at " & Img (Built_S) & " s)");
+         Check (In_Stable (1) and then In_Stable (2) and then Passes_In = 2 and then Passes_Out = 0 and then Across_T > 0
+                and then Least_Open = 1.0 and then Rule.In_Horse = 0,
+                "both horses are led in through it (" & Img (Passes_In) & " times): the leaf is wide open every step a"
+                & " horse's length is across its doorway's line (" & Img (Across_T) & " twentieths) and never within"
+                & " 0.30 m of a horse (0 of " & Img (Rule.Moving) & " steps open or moving); opened by the band alone, as"
+                & " a hovel's is, it lies in a horse in " & Img (Band_Only.In_Horse) & " steps");
+      end;
+      --  (what the horses' reach is for, held by places handed in and not by how this run happens to go: with
+      --  the band stood on the stable's own floor by its building, 2026-11-27, someone idle by the entrance
+      --  held the leaf open in this run and the count of "opened by the band alone" above read nought)
+      declare
+         D      : constant Doorway_View := Stable_Doorway;
+         Mid    : constant Vec3 := Doors.Middle (D);
+         Leader : constant Vec3 := Mid + D.Inward * (Float (Doors.Near_M) + 0.6);
+      begin
+         Check (not Doors.Wanted (D, [Leader], None) and then Doors.Wanted (D, [Leader], [Mid]),
+                "a horse's middle on its doorway's line, its leader " & Img (Flat (Leader, Mid), 2) & " m on inside: the"
+                & " band alone would have the leaf shut on it; the horse holds it open");
+      end;
+      --  a horse loose in the pen beside the building's corner is within the reach and does not open it
+      declare
+         D   : constant Doorway_View := Stable_Doorway;
+         Mid : constant Vec3 := Doors.Middle (D);
+         P   : constant Vec3 := Mid + D.Along * (D.Width / 2.0 + 1.0) + D.Inward * 0.6;
+      begin
+         Check (Stable_Part_At (P.X, P.Y) = Pen and then Flat (P, Mid) < Float (Doors.Horse_Near_M)
+                and then Doors.Wanted (D, None, [P]) and then not Doors.Horse_Opens (False, Stable_Part_At (P.X, P.Y)),
+                "the pen comes within the horses' reach of the doorway (a place in it " & Img (Flat (P, Mid), 2)
+                & " m from its middle): a horse loose there does not open the leaf through the wall");
+      end;
+      --  a jamb's block dug out: no leaf; put back: it hangs again
+      declare
+         D   : constant Doorway_View := Stable_Doorway;
+         Bx  : constant Integer := Integer (Float'Floor ((D.Foot.X - D.Along.X * 0.125) * 4.0));
+         By  : constant Integer := Integer (Float'Floor ((D.Foot.Y - D.Along.Y * 0.125) * 4.0));
+         Bz  : constant Integer := Integer (Float'Rounding (D.Foot.Z * 4.0)) + 4;
+         Was : constant Block := Block_At (Bx, By, Bz);
+         Gone, Lintel_Gone : Boolean;
+         Lx  : constant Integer := Integer (Float'Floor ((D.Foot.X + D.Along.X * 0.6) * 4.0));
+         Ly  : constant Integer := Integer (Float'Floor ((D.Foot.Y + D.Along.Y * 0.6) * 4.0));
+         Lz  : constant Integer := Integer (Float'Rounding ((D.Foot.Z + D.Height) * 4.0));
+         Lintel : constant Block := Block_At (Lx, Ly, Lz);
+      begin
+         Set (Bx, By, Bz, Air);
+         Changed_World;
+         Gone := not Stable_Doorway.Hung;
+         Write_Block (Bx, By, Bz, Was);
+         Set (Lx, Ly, Lz, Air);
+         Changed_World;
+         Lintel_Gone := not Stable_Doorway.Hung;
+         Write_Block (Lx, Ly, Lz, Lintel);
+         Changed_World;
+         Check (Was.Mat /= Air and then Lintel.Mat /= Air and then Gone and then Lintel_Gone and then Stable_Doorway.Hung,
+                "a block of its jamb dug out (" & Was.Mat'Image & "), or one of its lintel (" & Lintel.Mat'Image
+                & "), and no leaf hangs; put back, it hangs again");
+      end;
+      --  the carts asked for now: a horse is led out through it for each, and in again
+      Set_Stable_Carts (True);
+      Passes_In := 0;
+      Rule.In_Horse := 0;
+      Rule.Moving := 0;
+      Band_Only.In_Horse := 0;
+      Across_T := 0;
+      Least_Open := 1.0;
+      for S in 1 .. 8 * 3_600 loop
+         for T in 1 .. Tick_Hz loop
+            Step;
+         end loop;
+         exit when Cart_In (1) and then Cart_In (2) and then In_Stable (1) and then In_Stable (2) and then not Leading_Now;
+      end loop;
+      Check (Cart_In (1) and then Cart_In (2) and then In_Stable (1) and then In_Stable (2) and then Passes_Out >= 1
+             and then Passes_In >= 1 and then Least_Open = 1.0 and then Rule.In_Horse = 0,
+             "the carts asked for, a horse is led out through it " & Img (Passes_Out) & " times and in again "
+             & Img (Passes_In) & ": the leaf wide open every step one is across its line (" & Img (Across_T)
+             & " twentieths), never within 0.30 m of a horse (0 of " & Img (Rule.Moving) & " steps open or moving); opened"
+             & " by the band alone it lies in a horse in " & Img (Band_Only.In_Horse) & " steps");
+      --  asked every step or never, the colony is the same: the view moves nothing
+      declare
+         function Ran (Ask : Boolean) return Bytes is
+         begin
+            Found (Stalls => True, Carts => True, Fence => True);
+            Asked := Ask;
+            for T in 1 .. 3 * 3_600 * Tick_Hz loop
+               Step;
+            end loop;
+            Asked := True;
+            return Save;
+         end Ran;
+         With_It : constant Bytes := Ran (True);
+         Hung_Then : constant Boolean := Stable_Doorway.Hung;
+         Without : constant Bytes := Ran (False);
+      begin
+         Check (Hung_Then and then With_It = Without,
+                "the view asked every step for three hours, the stable built meanwhile, or never asked: the colony"
+                & " saves to the same" & With_It'Length'Image & " bytes (nothing of the leaf is the colony's)");
+      end;
+      Set_Stable_Stalls (True);
+      Set_Stable_Carts (True);
+      Set_Pen_Fence (True);
+   end;
+
+   --  Nobody shut in or stranded by the stable's building (John, 2026-11-27: "We need to fix the stables";
+   --  Set_Stable_Way_Out).  Three ways it held someone, each made to happen here with the switch off:
+   --  one standing idle in its building while its walls went up was stepped aside from timber to timber, a
+   --  row up at a time (Make_Way), until it stood on a wall with no way down, and the wall's next block was
+   --  never laid; one standing still in a hollow of its ground kept that block column from being filled
+   --  for as long as it stood; and one in the strip between the stalls' back wall and the fence had no way
+   --  out once both stood, where the land behind lies lower.
+   --  Proved by cutting, 2026-11-27: with Level_Row not given to Make_Way the first line fails (the stable
+   --  stops at 1,372 of its blocks, two of the band on its walls); with the test for someone standing put
+   --  back as it was (Someone_At) the bowl's lines fail (a block column left for good); with Stand_On_Level
+   --  not called the one in the bowl stands a metre deep in the earth filled in round it; with the strip
+   --  made level as the rest (In_Strip out of For_Level_Ground) the last line fails (its turf is gone).
+   --  The bowl must actually be filled for the stranded worker and
+   --  the control without Make_Way. A contoured paddock leaves it alone.
+   --  Pasture_Checks exercises the same footprint on ungraded ground.
+   Set_Pastures (False);
+   Put_Line ("the stable: nobody shut in by its building:");
+   declare
+      Fr      : constant Vec3 := (40.0, 42.0, Ground_M);
+      Stake_3 : constant Vec3 := (6.0, 32.0, Ground_M);
+      Hx      : constant Integer := 168;         --  (a block column well inside its pen)
+      Hy      : constant Integer := 175;
+      In_Bowl : constant Vec3 := ((Float (Hx) + 0.5) * 0.25, (Float (Hy) + 0.5) * 0.25, Ground_M - 1.0);
+      Cells, Placed : Natural;
+      type Land is (Meadow_Land, Bowl, Lower_Behind, Rising_Behind);
+      procedure Found (L : Land; Way_Out : Boolean) is
+      begin
+         Reset;
+         Set_Stable_Way_Out (Way_Out);
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Meadow;
+         case L is
+            when Meadow_Land => null;
+            when Bowl =>
+               --  a bowl a metre deep in its pen, a row a block column down to its middle
+               for Dx in -7 .. 7 loop
+                  for Dy in -7 .. 7 loop
+                     declare
+                        Deep : constant Integer := Integer'Min (4, 8 - Integer'Max (abs Dx, abs Dy));
+                     begin
+                        for Z in Ground_Row - Deep .. Ground_Row - 1 loop
+                           Set (Hx + Dx, Hy + Dy, Z, Air);
+                        end loop;
+                        Set (Hx + Dx, Hy + Dy, Ground_Row - Deep - 1, Grass);
+                     end;
+                  end loop;
+               end loop;
+            when Lower_Behind =>
+               --  the land behind its box a metre lower (as the played game's lies)
+               Fill (30.0, 48.25, 52.0, 58.0, Ground_Row - 4, Ground_Row - 1, Air);
+               Fill (30.0, 48.25, 52.0, 58.0, Ground_Row - 5, Ground_Row - 5, Grass);
+            when Rising_Behind =>
+               --  the land rising a row a block column over its last metre and three quarters, to two
+               --  metres behind it: the stable is cut into it
+               for By in 186 .. 232 loop
+                  for Bx in 120 .. 208 loop
+                     for Z in Ground_Row - 1 .. Ground_Row - 2 + Integer'Min (8, By - 185) loop
+                        Set (Bx, By, Z, Dirt);
+                     end loop;
+                     Set (Bx, By, Ground_Row - 1 + Integer'Min (8, By - 185), Grass);
+                  end loop;
+               end loop;
+         end case;
+         Place_Stake (Stake_3, 13, 42);
+         Index_All;
+         Run (1);
+         Set_Job (1, Forester);
+         for I in 2 .. 13 loop
+            Set_Job (I, Gatherer);
+         end loop;
+         Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);
+         Supply (Wood, 12, Placed);
+         Supply (Straw, 30, Placed);
+         Place_Box (Stable_Box, Fr, 0, Cells);
+      end Found;
+      function Way_Home (I : Positive) return Boolean is
+        (Castle.Nav."=" (Castle.Nav.Plan (Where (I), Stake_3).Result, Castle.Nav.Found));
+      --  those of the band standing more than a step over the meadow, or with no way to the stake
+      function Stranded return Natural is
+         N : Natural := 0;
+      begin
+         for I in 1 .. Members loop
+            if Where (I).Z > Ground_M + 0.6 or else not Way_Home (I) then
+               N := N + 1;
+            end if;
+         end loop;
+         return N;
+      end Stranded;
+      procedure Build (Most_S : Natural; Took_S : out Natural; Test_Post : Boolean := False) is
+         On_Post : Boolean := False;
+      begin
+         Took_S := 0;
+         --  The walk to the tool rack changes who crosses the wall as it
+         --  rises. Put the same idle worker on the same unfinished post
+         --  in both runs so Make_Way must clear the next timber.
+         if Test_Post then
+            Hold_Still (13, Where (13), 10_000.0);
+         end if;
+         for S in 1 .. Most_S loop
+            Run (1);
+            if Test_Post and then not On_Post and then Pen_At.Ground_Left = 0 then
+               --  A single bout can lay the entire post between two
+               --  observations. Start it as soon as the ground is ready.
+               for Z in Ground_Row .. Ground_Row + 2 loop
+                  Set (140, 182, Z, Log);
+               end loop;
+               Changed_World;
+               Hold_Still (13, (140.5 * 0.25, 182.5 * 0.25, Ground_M + 0.75), 10_000.0);
+               On_Post := True;
+            end if;
+            Took_S := S;
+            exit when Zone_At (Stable).Built;
+         end loop;
+         if Test_Post then
+            Check (On_Post, "one worker stood on the unfinished stable post");
+         end if;
+      end Build;
+      Took_S : Natural;
+      Stood_0 : Natural;
+      Places, No_Way : Natural;
+      First : Vec3;
+   begin
+      --  its walls: on the plain meadow, a band with nothing else to do
+      Found (Meadow_Land, Way_Out => True);
+      Build (8 * 3_600, Took_S, Test_Post => True);
+      Check (Cells = 2000 and then Zone_At (Stable).Built and then Stranded = 0,
+             "the band builds it on the meadow (" & Img (Took_S) & " s): none of the thirteen is left on its walls or"
+             & " without a way to the stake");
+      Found (Meadow_Land, Way_Out => False);
+      Build (2 * 3_600, Took_S, Test_Post => True);
+      Check (not Zone_At (Stable).Built and then Stranded > 0,
+             "with Set_Stable_Way_Out off, as before: after two hours it stands at " & Img (Pen_At.Laid) & " of "
+             & Img (Pen_At.Blocks) & " blocks, " & Img (Stranded) & " of the band on its walls with no way down");
+      --  its fill: someone standing still at the bottom of a bowl a metre deep in its pen
+      Found (Bowl, Way_Out => True);
+      Stood_0 := Stable_Stood;
+      Hold_Still (13, In_Bowl, 3_000.0);
+      declare
+         type Bytes_Access is access Bytes;
+         Half_Level, Half_Fence : Bytes_Access;
+         Snap_L, Snap_F : Snapshot;
+         H_L, H_F : Long_Float := 0.0;
+         At_L, At_F : Natural := 0;
+         Left_0 : constant Natural := Pen_At.Ground_Left;
+         Level_S : Natural := 0;
+         Z_Then  : Float := 0.0;
+         Ok : Boolean;
+      begin
+         for S in 1 .. 8 * 3_600 loop
+            Run (1);
+            Took_S := S;
+            if Half_Level = null and then Pen_At.Ground_Left in 1 .. Left_0 / 2 then
+               Half_Level := new Bytes'(Save);      --  (half made level, the one in the bowl still in it)
+               Take (Snap_L);
+               H_L := Hours;
+               At_L := S;
+            end if;
+            if Level_S = 0 and then Pen_At.Ground_Left = 0 then
+               Level_S := S;
+               Z_Then := Where (13).Z;
+            end if;
+            if Half_Fence = null and then Stable_Ground.Fenced in 20 .. Stable_Ground.Rim - 20 then
+               Half_Fence := new Bytes'(Save);      --  (half fenced)
+               Take (Snap_F);
+               H_F := Hours;
+               At_F := S;
+            end if;
+            exit when Zone_At (Stable).Built;
+         end loop;
+         Check (Left_0 > 100 and then Level_S > 0 and then Level_S < 3_000 and then abs (Z_Then - Ground_M) < 0.01
+                and then Flat (Where (13), In_Bowl) < 0.01 and then Stable_Stood > Stood_0
+                and then Zone_At (Stable).Built and then Stranded = 0,
+                "someone standing still at the bottom of a bowl a metre deep in its pen: its ground (" & Img (Left_0)
+                & " block columns to make level) is all level after " & Img (Level_S) & " s, that one stood on the earth"
+                & " filled in under it, where it stood; it stands after " & Img (Took_S) & " s");
+         declare
+            Straight : constant Bytes := Save;
+            End_H    : constant Long_Float := Hours;
+            Same_L, Same_F : Boolean := False;
+         begin
+            if Half_Level /= null then
+               Give_Back (Snap_L);
+               Hours := H_L;
+               Load (Half_Level.all, Ok);
+               Ok := Ok and then Save = Half_Level.all;
+               Run (Took_S - At_L);
+               Same_L := Ok and then Save = Straight;
+            end if;
+            if Half_Fence /= null then
+               Give_Back (Snap_F);
+               Hours := H_F;
+               Load (Half_Fence.all, Ok);
+               Ok := Ok and then Save = Half_Fence.all;
+               Run (Took_S - At_F);
+               Same_F := Ok and then Save = Straight;
+            end if;
+            Hours := End_H;
+            Check (Same_L and then Same_F,
+                   "saved with its ground half made level and that one in the bowl (at " & Img (At_L) & " s), and half"
+                   & " fenced (at " & Img (At_F) & " s): each loads, saves again to the same bytes, and run on is the"
+                   & " colony that was never saved");
+         end;
+      end;
+      Found (Bowl, Way_Out => False);
+      Hold_Still (13, In_Bowl, 3_000.0);
+      Build (2 * 3_600, Took_S);
+      Check (not Zone_At (Stable).Built and then Pen_At.Ground_Left >= 1,
+             "with Set_Stable_Way_Out off, as before: after two hours " & Img (Pen_At.Ground_Left) & " block column"
+             & " of its ground is still to make level, and nothing of it is built");
+      --  the strip behind its building: outside its fence, and left as the land lies
+      Found (Lower_Behind, Way_Out => True);
+      Build (8 * 3_600, Took_S);
+      Stable_Ways (Places, No_Way, First);
+      Check (Zone_At (Stable).Built and then Stable_Ground.Rim = 94 and then Stable_Ground.Fenced = 94 and then No_Way = 0,
+             "where the land behind it lies a metre lower: its fence turns in at its building's back corner (on "
+             & Img (Stable_Ground.Fenced) & " of " & Img (Stable_Ground.Rim) & " block columns), and from none of the "
+             & Img (Places) & " block columns of its box a serf could stand on is there no way to the stake");
+      Found (Rising_Behind, Way_Out => True);
+      Build (8 * 3_600, Took_S);
+      Stable_Ways (Places, No_Way, First);
+      --  (the strip's ground itself is held: made level with the rest it is a trench between the back wall
+      --  and the bank, which at 1186 1068 north had 22 places with no way out; on this made-up rise the
+      --  walking map's nearest floor to such a place is inside the building, and the count says nought)
+      declare
+         Sy : Integer := 0;
+      begin
+         for By in B (Fr.Y) .. B (Fr.Y + 16.0) loop
+            if Stable_Part_At (36.375, (Float (By) + 0.5) * 0.25) = Pen
+              and then Stable_Part_At (36.375, (Float (By) - 0.5) * 0.25) = Building
+            then
+               Sy := By;
+            end if;
+         end loop;
+         Check (Cells = 2000 and then Zone_At (Stable).Built and then Stable_Ground.Fenced = 94 and then No_Way = 0
+                and then (for all I in 1 .. Members => Way_Home (I))
+                and then Sy > 185 and then Get (145, Sy, Ground_Row - 1 + Integer'Min (8, Sy - 185)) = Grass,
+                "cut two metres into land rising behind it: it stands (" & Img (Took_S) & " s), the strip behind its"
+                & " building left as the land lies (its turf " & Img (Integer'Min (8, Sy - 185)) & " rows over the"
+                & " stable's level), and from none of the " & Img (Places) & " is there no way out");
+      end;
+      Set_Stable_Way_Out (True);
+   end;
+
+   --  Exercise today's fitted rails. The restored tree must keep its
+   --  original block states even where those rails will later stand.
+   Set_Pastures (True);
+   --  The stable's ground (John, 2026-11-27: "We need to fix the stables. There is a gap in the fence"; his
+   --  rule of 2026-11-25: "The zone get's built flat"): the whole of its box its ground, what stands on it
+   --  cleared before anything is built, so that its fence stands on every block column round its pen.
+   --  A tree on the fence's line with its foot a row over the level (felled, its stump taken out at the
+   --  felling: taken for a stump afterwards, the rail laid where it stood was dug out, found on real
+   --  ground at 832 964), a bush on level ground in the pen and one where the building is to be, a stump
+   --  and a boulder's top at the level in the pen.  Asserted a day after it stands.
+   --  Cut, 2026-11-27, on the tree as it now stands (the fence turned in at the building's back corner, 94
+   --  block columns): with the test for a bush taken out of Column_Left the line "a day after it stands"
+   --  fails (68 blocks of bush left).  **With a stable's felled trees left to Box_Stump it does not fail**:
+   --  two things keep the rail (Box_Stump asked of stockpiles alone, and Tree_In_Box naming a stable only
+   --  until it stands), and this check has neither alone; the fault was seen on real ground with the first
+   --  trial of the rule, which had neither.  Not cut here: Plan_Lot's Take_All pass (the switch off, the
+   --  lines after, is that).
+   Put_Line ("the stable's ground:");
+   declare
+      type Spot is record
+         X, Y : Integer := 0;
+      end record;
+      Fr     : constant Vec3 := (40.0, 42.0, Ground_M);
+      Rim, Pen_A, Pen_B, Pen_C, Pen_D, Pen_Far, Bld, Yd_A, Yd_B, Yd_C : Spot;
+      Cells, Placed : Natural;
+      function Mid (S : Spot) return Vec3 is ((Float (S.X) + 0.5) * 0.25, (Float (S.Y) + 0.5) * 0.25, Ground_M);
+      procedure Found is
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Meadow;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+      end Found;
+      --  what stands on its ground: the tree (At_Rim: on the fence's line, its foot a row over the level;
+      --  else on an islet in the pen, water three rows deep and a metre wide round it), two bushes, a stump
+      --  and a boulder's top at the level
+      procedure Furnish (At_Rim : Boolean; Bush_In_Building : Boolean := True; Fell : Boolean := True) is
+         T : constant Spot := (if At_Rim then Rim else Pen_Far);
+      begin
+         Set_Box_Fell (Fell);
+         The_Stable_Tree (1) := (T.X / Tree_Cell_B, T.Y / Tree_Cell_B,
+                                 (True, Broadleaf, T.X, T.Y, Ground_Row + (if At_Rim then 1 else 0), 1, 16));
+         Use_Stable_Tree := True;
+         Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+         if At_Rim then
+            Put_Bush (Mid (Pen_B).X, Mid (Pen_B).Y);
+            if Bush_In_Building then
+               Put_Bush (Mid (Bld).X, Mid (Bld).Y);
+            end if;
+            Set (Pen_C.X, Pen_C.Y, Ground_Row - 1, Log);          --  (a stump cut off at the level)
+            Set (Pen_C.X, Pen_C.Y, Ground_Row - 2, Log);
+            Set (Pen_D.X, Pen_D.Y, Ground_Row - 1, Boulder);      --  (a boulder's top at the level)
+            Set (Pen_D.X + 1, Pen_D.Y, Ground_Row - 1, Boulder);
+            --  (in its yard, at the level: a tuft of tall grass, bog iron, a boulder's top)
+            Set (Yd_A.X, Yd_A.Y, Ground_Row, Tall_Grass);
+            Set (Yd_B.X, Yd_B.Y, Ground_Row - 1, Bog_Iron);
+            Set (Yd_C.X, Yd_C.Y, Ground_Row - 1, Boulder);
+         else
+            for X in T.X - 6 .. T.X + 6 loop
+               for Y in T.Y - 6 .. T.Y + 6 loop
+                  if abs (X - T.X) > 2 or else abs (Y - T.Y) > 2 then
+                     for Z in Ground_Row - 3 .. Ground_Row - 1 loop
+                        Set (X, Y, Z, Water);
+                     end loop;
+                  end if;
+               end loop;
+            end loop;
+         end if;
+         Shape (The_Stable_Tree (1).I, The_Stable_Tree (1).J, Grow'Access);
+         Index_All;
+         Run (1);
+         Set_Job (1, Forester);
+         for I in 2 .. 13 loop
+            Set_Job (I, Gatherer);
+         end loop;
+         Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);
+         Supply (Wood, 12, Placed);
+         Supply (Straw, 30, Placed);
+         Place_Box (Stable_Box, Fr, 0, Cells);
+      end Furnish;
+      function Trunk_Blocks (S : Spot) return Natural is
+         N : Natural := 0;
+      begin
+         for Z in Ground_Row - 3 .. Ground_Row + 30 loop
+            if Get (S.X, S.Y, Z) = Log then
+               N := N + 1;
+            end if;
+         end loop;
+         return N;
+      end Trunk_Blocks;
+      Took_S : Natural := 0;
+      G      : Stable_Ground_View;
+   begin
+      --  where its parts lie, from a stable placed on the bare meadow: a block column of the pen's back
+      --  rim away from its corners, four places inside the pen, one where the building is
+      Found;
+      Run (1);
+      Place_Box (Stable_Box, Fr, 0, Cells);
+      declare
+         function Part (X, Y : Integer) return Stable_Part is
+           (Stable_Part_At ((Float (X) + 0.5) * 0.25, (Float (Y) + 0.5) * 0.25));
+         N_Rim, N_Pen, N_Yd : Natural := 0;
+      begin
+         for Bx in B (Fr.X - 8.0) .. B (Fr.X + 8.0) loop
+            for By in B (Fr.Y - 16.0) .. B (Fr.Y + 16.0) loop
+               if Part (Bx, By) = Pen then
+                  if (Part (Bx, By + 1) = Not_In_It or else Part (Bx, By - 1) = Not_In_It)
+                    and then Part (Bx - 1, By) = Pen and then Part (Bx + 1, By) = Pen
+                  then
+                     N_Rim := N_Rim + 1;
+                     if N_Rim = 15 then
+                        Rim := (Bx, By);
+                     end if;
+                  elsif (for all Dx in -8 .. 8 => (for all Dy in -8 .. 8 => Part (Bx + Dx, By + Dy) = Pen)) then
+                     N_Pen := N_Pen + 1;
+                     Pen_Far := (Bx, By);                  --  (the last of them: at the box's far end)
+                     case N_Pen is
+                        when 1  => Pen_A := (Bx, By);
+                        when 40 => Pen_B := (Bx, By);
+                        when 80 => Pen_C := (Bx, By);
+                        when 120 => Pen_D := (Bx, By);
+                        when others => null;
+                     end case;
+                  end if;
+               elsif Part (Bx, By) = Building and then Bld.X = 0
+                 and then (for all Dx in -3 .. 3 => (for all Dy in -3 .. 3 => Part (Bx + Dx, By + Dy) = Building))
+               then
+                  Bld := (Bx, By);
+               elsif Part (Bx, By) = Yard
+                 and then (for all Dx in -2 .. 2 => (for all Dy in -2 .. 2 => Part (Bx + Dx, By + Dy) = Yard))
+               then
+                  N_Yd := N_Yd + 1;                        --  (three places well inside its yard)
+                  case N_Yd is
+                     when 5  => Yd_A := (Bx, By);
+                     when 60 => Yd_B := (Bx, By);
+                     when 120 => Yd_C := (Bx, By);
+                     when others => null;
+                  end case;
+               end if;
+            end loop;
+         end loop;
+         Check (Stable > 0 and then Rim.X > 0 and then Pen_D.X > 0 and then Bld.X > 0 and then Yd_C.X > 0,
+                "(the section's places: the fence's line at " & Img (Rim.X) & "," & Img (Rim.Y) & ", in the pen at "
+                & Img (Pen_A.X) & "," & Img (Pen_A.Y) & " and three more, the building at " & Img (Bld.X) & ","
+                & Img (Bld.Y) & ")");
+      end;
+      --  the tree on its fence's line, the bushes, the stump and the boulder
+      Found;
+      Furnish (At_Rim => True);
+      G := Stable_Ground;
+      Check (Cells = 2000 and then G.Its = 2000 and then G.Bush > 0 and then Box_Trees_Left = 1
+            ,
+             "placed over a tree on its fence's line, two bushes, a stump and a boulder: all " & Img (G.Its) & " block"
+             & " columns of its box its ground, one tree to fell, " & Img (G.Bush) & " blocks of bush on it");
+      --  (saved with the tree still standing in its box, loaded, run on)
+      declare
+         Data : constant Bytes := Save;
+         Snap : Snapshot;
+         H0   : constant Long_Float := Hours;
+         Ok   : Boolean;
+      begin
+         Take (Snap);
+         for S in 1 .. 8 * 3_600 loop
+            Run (1);
+            Took_S := S;
+            exit when Zone_At (Stable).Built;
+         end loop;
+         Check (Zone_At (Stable).Built and then Box_Trees_Left = 0 and then Tree_Down (1),
+                "the band fells the tree, clears its ground and builds it: it stands after " & Img (Took_S) & " s");
+         Run (1_440);
+         G := Stable_Ground;
+         Check (G.Fenced = G.Rim and then G.Rim = 94 and then G.Bush = 0 and then Box_Trees_Left = 0
+                and then Pen_At.Laid = Pen_At.Blocks
+                and then Trunk_Blocks (Rim) = 2 and then Get (Rim.X, Rim.Y, Ground_Row + 1) = Log
+                and then Get (Pen_C.X, Pen_C.Y, Ground_Row - 1) = Grass and then Get (Pen_D.X, Pen_D.Y, Ground_Row - 1) = Grass
+                and then Get (Pen_D.X + 1, Pen_D.Y, Ground_Row - 1) = Grass
+                and then Get (Rim.X, Rim.Y, Ground_Row - 1) /= Log,
+                "a day after it stands: every block of its fence laid on " & Img (G.Fenced) & " of the " & Img (G.Rim)
+                & " block columns round its pen (" & Img (Pen_At.Laid) & " of " & Img (Pen_At.Blocks) & " blocks),"
+                & " where the tree stood the fence's two rails and nothing else of timber, "
+                & Img (G.Bush) & " blocks of bush left, the stump's and the boulder's tops grass");
+         --  its yard beaten (John, 2026-11-27: "we need to beat the ground outside the fence"): bare earth all
+         --  over.  (Cut, 2026-11-27, Column_Left's yard arm: asked only what grows, the line fails with 1 of
+         --  480 bare; asked only that the top be earth or turf, with 2 of 480.)
+         Check (G.Yard = 480 and then G.Yard_Bare = G.Yard
+                and then Get (Yd_A.X, Yd_A.Y, Ground_Row) = Air and then Get (Yd_A.X, Yd_A.Y, Ground_Row - 1) = Dirt
+                and then Get (Yd_B.X, Yd_B.Y, Ground_Row - 1) = Dirt and then Get (Yd_C.X, Yd_C.Y, Ground_Row - 1) = Dirt
+                and then Get (Pen_A.X, Pen_A.Y, Ground_Row - 1) = Grass,
+                "its yard is beaten: bare earth on " & Img (G.Yard_Bare) & " of its " & Img (G.Yard) & " block columns,"
+                & " where a tuft of tall grass, bog iron and a boulder's top lay at its level too; the pen's grass left");
+         declare
+            Straight : constant Bytes := Save;
+         begin
+            Give_Back (Snap);
+            Hours := H0;
+            Load (Data, Ok);
+            Ok := Ok and then Save = Data;
+            Run (Took_S + 1_440);
+            Check (Ok and then Save = Straight,
+                   "saved with the tree still standing in its box, it loads, saves again to the same bytes, and run"
+                   & " on is the colony that was never saved");
+         end;
+      end;
+      --  with the switch off: its ground as the box's lot plans it, the fence short of the tree's foot
+      --  (no bush where its building is to be: that is refused, as before)
+      Set_Stable_Whole (False);
+      Found;
+      Furnish (At_Rim => True, Bush_In_Building => False);
+      Check (Cells < 2000 and then Box_Trees_Left = 0,
+             "with Set_Stable_Whole off: " & Img (Cells) & " block columns its ground, the tree's foot and the bushes'"
+             & " nobody's, no tree to fell");
+      for S in 1 .. 8 * 3_600 loop
+         Run (1);
+         exit when Zone_At (Stable).Built;
+      end loop;
+      G := Stable_Ground;
+      Check (Zone_At (Stable).Built and then G.Fenced = G.Rim - 1 and then G.Bush > 0
+             and then Get (Rim.X, Rim.Y, Ground_Row - 1) = Log,
+             "and built so: the fence on " & Img (G.Fenced) & " of " & Img (G.Rim) & ", short of the tree's foot (the"
+             & " tree, or the stump its forester left), " & Img (G.Bush) & " blocks of bush on it");
+      Set_Stable_Whole (True);
+      --  with Set_Stable_Beaten off: the yard's turf left where it lay at the level, and what lay on it
+      Set_Stable_Beaten (False);
+      Found;
+      Furnish (At_Rim => True);
+      for S in 1 .. 8 * 3_600 loop
+         Run (1);
+         exit when Zone_At (Stable).Built;
+      end loop;
+      G := Stable_Ground;
+      Check (Zone_At (Stable).Built and then G.Fenced = G.Rim and then G.Yard_Bare < G.Yard / 4
+             and then Get (Yd_A.X, Yd_A.Y, Ground_Row - 1) = Grass and then Get (Yd_B.X, Yd_B.Y, Ground_Row - 1) = Bog_Iron,
+             "with Set_Stable_Beaten off, as before: built, its fence whole, its yard bare on " & Img (G.Yard_Bare)
+             & " of " & Img (G.Yard) & " (the meadow's turf left, the bog iron as it lay)");
+      Set_Stable_Beaten (True);
+      --  with Set_Box_Fell off no tree is felled: its foot is left out, the rest of the box taken
+      Found;
+      Furnish (At_Rim => True, Fell => False);
+      Check (Cells = 1999 and then Box_Trees_Left = 0,
+             "with Set_Box_Fell off: the tree's foot alone left out of its ground (" & Img (Cells) & " block columns),"
+             & " no tree to fell");
+      Set_Box_Fell (True);
+      --  and with Set_Pen_Fence off nothing is to be built: nothing is taken or felled for it
+      Set_Pen_Fence (False);
+      Found;
+      Furnish (At_Rim => True, Bush_In_Building => False);
+      Run (600);
+      Check (Cells < 2000 and then Box_Trees_Left = 0 and then Get (Rim.X, Rim.Y, Ground_Row - 1) = Log
+             and then Stable_Ground.Bush > 0,
+             "with Set_Pen_Fence off: its ground as before (" & Img (Cells) & " block columns), no tree to fell, and"
+             & " after ten minutes nothing of it is taken out or cut");
+      Set_Pen_Fence (True);
+      --  a tree nobody can get to (on an islet in the pen, water three rows deep round it): left, and the
+      --  stable built round it
+      Found;
+      Furnish (At_Rim => False);
+      Check (Cells > 1800 and then Box_Trees_Left = 1,
+             "placed over a tree on an islet in its pen: " & Img (Cells) & " block columns its ground (the water"
+             & " left out), one tree to fell");
+      Run (600);
+      Check (Pen_At.Ground_Left = 0 and then Pen_At.Laid > 0 and then Trunk_Blocks (Pen_Far) > 10 and then Box_Trees_Left = 1,
+             "nobody finds a way to the tree: it is left standing, its ground is waited for no longer, and the stable"
+             & " is being built round it (" & Img (Pen_At.Laid) & " of " & Img (Pen_At.Blocks) & " blocks laid after ten"
+             & " minutes)");
+      Use_Stable_Tree := False;
+   end;
+
+   --  The stable beside a path at 45 degrees (John, 2026-11-25: "Do the same thing as we have
+   --  done will all zones that get built on a 45 degree path"; 2026-11-27: "we need to get the stable zone to
+   --  the 45 degree placement as well like the other zones currently it's blocked"; Set_Stable_Turn, on by
+   --  default since the game draws it, held off by this check's Reset): refused with the switch off; with it on, laid out along the path
+   --  either way and on either side, its building one turned piece whose blocks stand square in the pen;
+   --  built by the band, walked where it is drawn, the horses led in, fed, the night; saved half built and
+   --  as a horse is led through; its carts drawn into its yard, their beds aslant.
+   --  What each line fails with, each cut alone in a scratch copy (run 2026-11-27), is in its comment.
+   Put_Line ("the stable beside a path at 45 degrees:");
+   declare
+      Fr : constant Vec3 := (40.0, 42.0, Ground_M);
+      Cells, Placed : Natural;
+      function Has (S, Part : String) return Boolean is (Ada.Strings.Fixed.Index (S, Part) > 0);
+      procedure Fresh is
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Arrival (True);
+         Set_Arrival_M (40.0);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Meadow;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Run (1);
+         Set_Job (1, Forester);
+         for I in 2 .. 13 loop
+            Set_Job (I, Gatherer);
+         end loop;
+      end Fresh;
+      type Ways is array (1 .. 4) of Stable_Stats_View;
+      At_Way : Ways;
+      Cells_At, Yard_At, Building_At, Pen_At_N : array (1 .. 4) of Natural := [others => 0];
+      In_Pen, In_Yard : Vec3 := (0.0, 0.0, -1.0);
+      All_Laid : Boolean := True;
+      function Leading_Now return Boolean is (for some I in 1 .. Members => Leading_Horse (I) > 0);
+      --  (serf-seconds and horse-seconds in a wall of its building as drawn, and on a column of its fence)
+      Wall_S, Horse_S, Fence_S : Natural := 0;
+      procedure Count_Walls is
+      begin
+         for I in 1 .. Members loop
+            if not Dead (I) and then Stable_Wall_At (Where (I).X, Where (I).Y) then
+               Wall_S := Wall_S + 1;
+            end if;
+            if not Dead (I) and then Zone_At (Stable).Built and then Stable_Fence_At (Where (I).X, Where (I).Y) then
+               Fence_S := Fence_S + 1;
+            end if;
+         end loop;
+         for K in 1 .. Horse_Count loop
+            if Horse (K).Here and then Stable_Wall_At (Horse (K).At_P.X, Horse (K).At_P.Y) then
+               Horse_S := Horse_S + 1;
+            end if;
+         end loop;
+      end Count_Walls;
+      type Bytes_Access is access Bytes;
+      function Hour return Float is (Float (Hours - 24.0 * Long_Float'Floor (Hours / 24.0)));
+   begin
+      --  the switch off (Reset holds it off), as before: refused, in the words it had (fails with the switch
+      --  not asked at the refusal)
+      Fresh;
+      declare
+         Off : constant Box_Plan := Plan_Box (Stable_Box, Fr, 1);
+         Said : constant String := Box_Refusal;
+         On  : Box_Plan;
+      begin
+         Set_Stable_Turn (True);
+         On := Plan_Box (Stable_Box, Fr, 1);
+         Check (not Off.Lot.Ok and then Has (Said, "45 degrees") and then On.Lot.Ok and then Stable_Turn,
+                "with the switch off, as before, it is refused there ('" & Said & "'); with Set_Stable_Turn its"
+                & " plan says yes");
+         Set_Stable_Flat (False);
+         On := Plan_Box (Stable_Box, Fr, 1);
+         Set_Stable_Flat (True);
+         Set_Stable_Stalls (False);
+         Check (not On.Lot.Ok and then Has (Box_Refusal, "45 degrees")
+                and then not Plan_Box (Stable_Box, Fr, 1).Lot.Ok and then Has (Box_Refusal, "45 degrees"),
+                "a stable not built flat, and the horse shelter without stalls, stay refused there");
+         Set_Stable_Stalls (True);
+      end;
+      --  either way along the path and on either side: how it lies on the grid
+      for W in 1 .. 4 loop
+         Fresh;
+         Set_Stable_Turn (True);
+         Place_Box (Stable_Box, Fr, 2 * W - 1, Cells_At (W));
+         At_Way (W) := Stable_Stats;
+         All_Laid := All_Laid and then Stable > 0 and then Zone_At (Stable).Kind = Stable_Zone;
+         for Bx in Integer (Float'Floor ((Fr.X - 12.0) * 4.0)) .. Integer (Float'Floor ((Fr.X + 12.0) * 4.0)) loop
+            for By in Integer (Float'Floor ((Fr.Y - 12.0) * 4.0)) .. Integer (Float'Floor ((Fr.Y + 12.0) * 4.0)) loop
+               case Stable_Part_At ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) is
+                  when Yard => Yard_At (W) := Yard_At (W) + 1;
+                  when Building => Building_At (W) := Building_At (W) + 1;
+                  when Pen => Pen_At_N (W) := Pen_At_N (W) + 1;
+                  when Not_In_It => null;
+               end case;
+            end loop;
+         end loop;
+      end loop;
+      --  (fails with the refusal not lifted: nothing is placed)
+      Check (All_Laid
+             and then (for all W in 1 .. 4 =>
+                         At_Way (W).Aslant and then Cells_At (W) in 2_040 .. 2_070
+                         and then Yard_At (W) + Building_At (W) + Pen_At_N (W) = Cells_At (W)
+                         and then Yard_At (W) in 470 .. 510 and then Building_At (W) in 415 .. 450),
+             "with it on, put down either way along a path at 45 degrees and on either side:" & Cells_At (1)'Image
+             & Cells_At (2)'Image & Cells_At (3)'Image & Cells_At (4)'Image & " block columns; its yard" & Yard_At (1)'Image
+             & Yard_At (2)'Image & Yard_At (3)'Image & Yard_At (4)'Image & ", its building as drawn" & Building_At (1)'Image
+             & Building_At (2)'Image & Building_At (3)'Image & Building_At (4)'Image & ", its pen" & Pen_At_N (1)'Image
+             & Pen_At_N (2)'Image & Pen_At_N (3)'Image & Pen_At_N (4)'Image);
+      --  (fails with the building's middle as it stands moved half a metre along the box)
+      Check ((for all W in 1 .. 4 => At_Way (W).Stand > 0 and then At_Way (W).Stand_Off = 0),
+             "where its building's blocks stand, and a block round them, every column is the zone's, none in the yard"
+             & " and none on the fence (" & Img (At_Way (1).Stand) & " columns each; off:" & At_Way (1).Stand_Off'Image
+             & At_Way (2).Stand_Off'Image & At_Way (3).Stand_Off'Image & At_Way (4).Stand_Off'Image & ")");
+      --  (fails with the trough left where the design's blocks stand, not where they are drawn: by its
+      --  columns' distance from its place, 3 m and more)
+      Check ((for all W in 1 .. 4 => At_Way (W).Trough in 6 .. 10 and then At_Way (W).Clash = 0
+                                      and then At_Way (W).Trough_Off < 0.7),
+             "no fence or trough column where a wall of it stands (" & Img (At_Way (1).Clash + At_Way (2).Clash
+             + At_Way (3).Clash + At_Way (4).Clash) & "); its trough" & At_Way (1).Trough'Image & At_Way (2).Trough'Image
+             & At_Way (3).Trough'Image & At_Way (4).Trough'Image & " block columns under its place as drawn (the furthest "
+             & Img (At_Way (1).Trough_Off, 2) & ", " & Img (At_Way (2).Trough_Off, 2) & ", " & Img (At_Way (3).Trough_Off, 2)
+             & " and " & Img (At_Way (4).Trough_Off, 2) & " m from its middle)");
+      --  (fails with the point it is turned about left at nought)
+      Check ((for all W in 1 .. 4 => At_Way (W).Drawn_Off < 0.01),
+             "its four corners are drawn where the plan has them (within " & Img (At_Way (1).Drawn_Off, 3) & ", "
+             & Img (At_Way (2).Drawn_Off, 3) & ", " & Img (At_Way (3).Drawn_Off, 3) & " and "
+             & Img (At_Way (4).Drawn_Off, 3) & " m)");
+      --  (the first part fails with the fence's ring left a block deep; the second with the walking map's box
+      --  not drawn in to its cells, if any way's box then takes a fence's column: see the commit)
+      Check ((for all W in 1 .. 4 => At_Way (W).Fence > 100 and then At_Way (W).Fence_Pieces = 1
+                                      and then At_Way (W).Map_Fence = 0),
+             "its fence is in one piece side to side (" & Img (At_Way (1).Fence) & ", " & Img (At_Way (2).Fence) & ", "
+             & Img (At_Way (3).Fence) & " and " & Img (At_Way (4).Fence) & " block columns; pieces:"
+             & At_Way (1).Fence_Pieces'Image & At_Way (2).Fence_Pieces'Image & At_Way (3).Fence_Pieces'Image
+             & At_Way (4).Fence_Pieces'Image & "), and no column of it lies in a cell the walking map takes from where"
+             & " the building's blocks stand");
+      --  "something stands" asks both grounds (way 1; the three places are worked out for it: 4 m toward the
+      --  yard from the middle of the building as drawn, 4 m toward the box's back from the middle of where its
+      --  blocks stand, and the pen's back, a metre and more clear of both).  (The first fails with the ground under it as drawn
+      --  not asked; the second with the ground its blocks stand on not asked; with a boulder in the open pen
+      --  it is placed, the boulder's ground left out, as a straight stable is.)
+      declare
+         type Spot is record
+            X, Y : Float;
+         end record;
+         Spots : constant array (1 .. 3) of Spot := [(38.67, 36.78), (38.8, 46.6), (39.0, 48.4)];
+         Part  : array (1 .. 3) of Stable_Part;
+         Said  : array (1 .. 3) of Boolean := [others => False];
+         Got   : array (1 .. 3) of Natural := [others => 0];
+      begin
+         Fresh;
+         Set_Stable_Turn (True);
+         Place_Box (Stable_Box, Fr, 1, Cells);
+         for K in 1 .. 3 loop
+            Part (K) := Stable_Part_At (Spots (K).X, Spots (K).Y);
+         end loop;
+         --  (with its ground what the box's lot plans, Set_Stable_Whole off: a stable that takes the whole of
+         --  its box is no longer refused for a boulder, which is its ground and made level: the lines after)
+         for K in 1 .. 3 loop
+            Fresh;
+            Set_Stable_Turn (True);
+            Set_Stable_Whole (False);
+            Fill (Spots (K).X - 0.25, Spots (K).Y - 0.25, Spots (K).X + 0.25, Spots (K).Y + 0.25, Ground_Row,
+                  Ground_Row + 3, Boulder);
+            Changed_World;
+            Place_Box (Stable_Box, Fr, 1, Got (K));
+            Said (K) := Has (Box_Refusal, "something stands where its building is to be");
+         end loop;
+         Set_Stable_Whole (True);
+         Check (Part (1) = Building and then Part (2) = Pen and then Part (3) = Pen
+                and then Got (1) = 0 and then Said (1) and then Got (2) = 0 and then Said (2)
+                and then Got (3) in 2_040 .. 2_058 and then not Said (3),
+                "with Set_Stable_Whole off: a boulder under its building as it is drawn, and one in the pen where its"
+                & " building's blocks are to stand, each refuses it ('something stands where its building is to be');"
+                & " one in the open pen does not (" & Img (Got (3)) & " block columns taken, the boulder's left out; the"
+                & " three places are in its " & Part (1)'Image & ", " & Part (2)'Image & " and " & Part (3)'Image
+                & ", taken" & Got (1)'Image & Got (2)'Image & Got (3)'Image & ")");
+         for K in 1 .. 3 loop
+            Fresh;
+            Set_Stable_Turn (True);
+            Fill (Spots (K).X - 0.25, Spots (K).Y - 0.25, Spots (K).X + 0.25, Spots (K).Y + 0.25, Ground_Row,
+                  Ground_Row + 3, Boulder);
+            Changed_World;
+            Place_Box (Stable_Box, Fr, 1, Got (K));
+         end loop;
+         Check (Got (1) = 2_059 and then Got (2) = 2_059 and then Got (3) = 2_059,
+                "taking the whole of its box (as it is put down now) it is placed over each of the three, the boulder's"
+                & " ground its own to make level (" & Img (Got (1)) & ", " & Img (Got (2)) & " and " & Img (Got (3))
+                & " block columns)");
+      end;
+      --  built by the band (way 7, the last of the four above, placed again), saved half built
+      Fresh;
+      Set_Stable_Turn (True);
+      Place_Box (Stable_Box, Fr, 7, Cells);
+      Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Cells);
+      Supply (Wood, 12, Placed);
+      Supply (Straw, 30, Placed);
+      for Bx in Integer (Float'Floor ((Fr.X - 12.0) * 4.0)) .. Integer (Float'Floor ((Fr.X + 12.0) * 4.0)) loop
+         for By in Integer (Float'Floor ((Fr.Y - 12.0) * 4.0)) .. Integer (Float'Floor ((Fr.Y + 12.0) * 4.0)) loop
+            declare
+               X : constant Float := (Float (Bx) + 0.5) * 0.25;
+               Y : constant Float := (Float (By) + 0.5) * 0.25;
+               function All_Round (P : Stable_Part; R : Float) return Boolean is
+                 (Stable_Part_At (X, Y) = P and then Stable_Part_At (X - R, Y) = P and then Stable_Part_At (X + R, Y) = P
+                  and then Stable_Part_At (X, Y - R) = P and then Stable_Part_At (X, Y + R) = P);
+            begin
+               if In_Pen.Z < 0.0 and then All_Round (Pen, 2.0) then
+                  In_Pen := (X, Y, Ground_M);
+               end if;
+               if In_Yard.Z < 0.0 and then All_Round (Yard, 1.0) then
+                  In_Yard := (X, Y, Ground_M);
+               end if;
+            end;
+         end loop;
+      end loop;
+      declare
+         Half   : Bytes_Access;
+         Snap   : Snapshot;
+         Ok     : Boolean := False;
+         Half_H : Long_Float := 0.0;
+         Took_S, Half_S, Half_Laid : Natural := 0;
+      begin
+         for S in 1 .. 8 * 3_600 loop
+            Run (1);
+            Took_S := S;
+            if Half = null and then 2 * Pen_At.Laid >= Pen_At.Blocks then
+               Half := new Bytes'(Save);
+               Half_H := Hours;
+               Half_S := S;
+               Half_Laid := Pen_At.Laid;
+               Take (Snap);
+            end if;
+            exit when Zone_At (Stable).Built;
+         end loop;
+         --  (fails with the trough's planks laid with state 0: by the pieces counted)
+         declare
+            Piece_Planks : Natural := 0;
+         begin
+            for Bx in Integer (Float'Floor ((Fr.X - 12.0) * 4.0)) .. Integer (Float'Floor ((Fr.X + 12.0) * 4.0)) loop
+               for By in Integer (Float'Floor ((Fr.Y - 12.0) * 4.0)) .. Integer (Float'Floor ((Fr.Y + 12.0) * 4.0)) loop
+                  for Bz in Ground_Row .. Ground_Row + 2 loop
+                     if Block_At (Bx, By, Bz).Mat = Plank and then Interfaces."=" (Block_At (Bx, By, Bz).State, Piece) then
+                        Piece_Planks := Piece_Planks + 1;
+                     end if;
+                  end loop;
+               end loop;
+            end loop;
+            Check (Zone_At (Stable).Built and then Pen_At.Laid = Pen_At.Blocks and then Stable_Stats.Walked
+                   and then Stable_Stats.Off_Level = 0 and then Piece_Planks = 2 * Stable_Stats.Trough,
+                   "the band built it in " & Img (Took_S) & " s (" & Img (Pen_At.Blocks) & " blocks, " & Img (Pen_At.Logs_Got)
+                   & " logs, " & Img (Pen_At.Sheaves_Got) & " sheaves), and it stands, every one of its "
+                   & Img (Stable_Stats.Columns) & " block columns of ground at its level, its trough's "
+                   & Img (Piece_Planks) & " planks pieces, which the land does not draw");
+         end;
+         --  its fence in pieces: its rails' blocks pieces, drawn straight from post to post (Pen_Rails), each
+         --  post one block column standing whole.  (Cut, 2026-11-27, each in a copy: with the rails' blocks laid
+         --  with state 0 the line fails, none of them pieces; with the posts chosen as a straight stable's are,
+         --  several columns to a post, it fails with 32 posts, touching.)
+         declare
+            Sh    : constant Shelter_View := Stable_Shelter;
+            Lo    : Vec3 := Sh.Corner (1);
+            Hi    : Vec3 := Sh.Corner (1);
+            Rails, Posts, Touching, Odd : Natural := 0;
+            function Post_At (Bx, By : Integer) return Boolean is
+              (for all Bz in Ground_Row .. Ground_Row + 3 =>
+                 Block_At (Bx, By, Bz).Mat = Log and then Interfaces."=" (Block_At (Bx, By, Bz).State, 0));
+            R     : constant Yard_Pieces_View := Pen_Rails;
+         begin
+            for Cn of Sh.Corner loop
+               Lo := (Float'Min (Lo.X, Cn.X), Float'Min (Lo.Y, Cn.Y), Lo.Z);
+               Hi := (Float'Max (Hi.X, Cn.X), Float'Max (Hi.Y, Cn.Y), Hi.Z);
+            end loop;
+            for Bx in Integer (Float'Floor ((Fr.X - 12.0) * 4.0)) .. Integer (Float'Floor ((Fr.X + 12.0) * 4.0)) loop
+               for By in Integer (Float'Floor ((Fr.Y - 12.0) * 4.0)) .. Integer (Float'Floor ((Fr.Y + 12.0) * 4.0)) loop
+                  declare
+                     Px : constant Float := (Float (Bx) + 0.5) * 0.25;
+                     Py : constant Float := (Float (By) + 0.5) * 0.25;
+                  begin
+                     if Stable_Part_At (Px, Py) = Pen and then Block_At (Bx, By, Ground_Row + 1).Mat = Log
+                       and then not (Px in Lo.X - 0.3 .. Hi.X + 0.3 and then Py in Lo.Y - 0.3 .. Hi.Y + 0.3)
+                     then
+                        if Post_At (Bx, By) then
+                           Posts := Posts + 1;
+                           if Post_At (Bx + 1, By) or else Post_At (Bx, By + 1) then
+                              Touching := Touching + 1;
+                           end if;
+                        elsif Interfaces."=" (Block_At (Bx, By, Ground_Row + 1).State, Piece)
+                          and then Interfaces."=" (Block_At (Bx, By, Ground_Row + 3).State, Piece)
+                        then
+                           Rails := Rails + 1;
+                        else
+                           Odd := Odd + 1;
+                        end if;
+                     end if;
+                  end;
+               end loop;
+            end loop;
+            Check (R.N_Rails >= 20 and then R.N_Rails mod 2 = 0 and then Posts >= 10 and then Touching = 0
+                   and then Odd = 0 and then Rails + Posts = Stable_Stats.Fence,
+                   "its fence in pieces: " & Img (Posts) & " posts, each a block column standing whole and none"
+                   & " touching another, " & Img (Rails) & " block columns of rails laid as pieces (" & Img (Odd)
+                   & " otherwise), and " & Img (R.N_Rails) & " rails drawn straight from post to post");
+         end;
+         if Half /= null then
+            declare
+               Straight : constant Bytes := Save;
+            begin
+               Give_Back (Snap);
+               Hours := Half_H;
+               Load (Half.all, Ok);
+               Ok := Ok and then Save = Half.all;
+               Run (Took_S - Half_S);
+               Check (Ok and then Save = Straight and then Zone_At (Stable).Built,
+                      "saved half built (" & Img (Half_Laid) & " of its blocks laid), it loads, saves again to the same"
+                      & Natural'Image (Half.all'Length) & " bytes, and run on is the colony never saved, the stable standing");
+            end;
+         else
+            Check (False, "it was never seen half built: nothing saved");
+         end if;
+      end;
+      --  walked where it is drawn: a way from its yard into its pen goes through its building as drawn
+      --  (fails with the building's walls not told to the walking map: the way goes through where they are drawn)
+      declare
+         R : constant Castle.Nav.Route := Castle.Nav.Plan (In_Yard, In_Pen);
+         Out_N, Wall_N, Fence_N, Through_N, Points : Natural := 0;
+      begin
+         if Castle.Nav."=" (R.Result, Castle.Nav.Found) then
+            for K in 2 .. R.N loop
+               for Step in 0 .. 20 loop
+                  declare
+                     T : constant Float := Float (Step) / 20.0;
+                     X : constant Float := R.Pts (K - 1).P.X + (R.Pts (K).P.X - R.Pts (K - 1).P.X) * T;
+                     Y : constant Float := R.Pts (K - 1).P.Y + (R.Pts (K).P.Y - R.Pts (K - 1).P.Y) * T;
+                  begin
+                     Points := Points + 1;
+                     case Stable_Part_At (X, Y) is
+                        when Not_In_It => Out_N := Out_N + 1;
+                        when Building  => Through_N := Through_N + 1;
+                        when others    => null;
+                     end case;
+                     if Stable_Wall_At (X, Y) then
+                        Wall_N := Wall_N + 1;
+                     end if;
+                     if Stable_Fence_At (X, Y) then
+                        Fence_N := Fence_N + 1;
+                     end if;
+                  end;
+               end loop;
+            end loop;
+         end if;
+         Check (In_Yard.Z > 0.0 and then In_Pen.Z > 0.0 and then Castle.Nav."=" (R.Result, Castle.Nav.Found)
+                and then Out_N = 0 and then Wall_N = 0 and then Fence_N = 0 and then Through_N > 0,
+                "a way from its yard into its pen is found (" & Img (Castle.Nav.Length (R), 1) & " m): of " & Img (Points)
+                & " points along it none is off the zone, in a wall of the building as drawn or on the fence, and "
+                & Img (Through_N) & " are within the building as drawn");
+      end;
+      --  the horses led in through it, fed; saved as a horse is led through
+      declare
+         Led    : Bytes_Access;
+         Snap   : Snapshot;
+         Ok     : Boolean := False;
+         Led_H  : Long_Float := 0.0;
+         Ran, Led_S : Natural := 0;
+      begin
+         for S in 1 .. 8 * 3_600 loop
+            Run (1);
+            Ran := S;
+            Count_Walls;
+            if Led = null
+              and then (for some K in 1 .. Horse_Count =>
+                          Horse (K).In_Hand and then Stable_Part_At (Horse (K).At_P.X, Horse (K).At_P.Y) = Building)
+            then
+               Led := new Bytes'(Save);
+               Led_H := Hours;
+               Led_S := S;
+               Take (Snap);
+            end if;
+            exit when In_Stable (1) and then In_Stable (2) and then not Leading_Now;
+         end loop;
+         Check (In_Stable (1) and then In_Stable (2) and then not Leading_Now
+                and then Flat (Horse (1).At_P, Horse (2).At_P) >= 1.9 and then Led_Step_Most < 0.2
+                and then Wall_S = 0 and then Horse_S = 0 and then Fence_S = 0,
+                "both horses are led through its entry way as drawn into the pen (a led horse moved "
+                & Img (Led_Step_Most, 2) & " m at most in a step); nobody and no horse in a wall of it as drawn ("
+                & Img (Wall_S) & " and " & Img (Horse_S) & " seconds), nobody on its fence (" & Img (Fence_S) & ")");
+         if Led /= null then
+            declare
+               Straight : constant Bytes := Save;
+               Wall_0   : constant Natural := Wall_S;
+               Horse_0  : constant Natural := Horse_S;
+               Fence_0  : constant Natural := Fence_S;
+            begin
+               Give_Back (Snap);
+               Hours := Led_H;
+               Load (Led.all, Ok);
+               Ok := Ok and then Save = Led.all;
+               Run (Ran - Led_S);
+               Check (Ok and then Save = Straight and then In_Stable (1) and then In_Stable (2),
+                      "saved as a horse is led through its entry way, it loads, saves again to the same bytes, and run"
+                      & " on is the colony never saved (the walking map told of its walls again by the load)");
+               Wall_S := Wall_0;
+               Horse_S := Horse_0;
+               Fence_S := Fence_0;
+            end;
+         else
+            Check (False, "no horse was seen led through its entry way: nothing saved");
+         end if;
+      end;
+      for S in 1 .. 1_440 loop
+         Run (1);
+         Count_Walls;
+      end loop;
+      Check (Manger.Here and then Manger.Staged > 0 and then Stable_Part_At (Manger.Stage_At.X, Manger.Stage_At.Y) = Building
+             and then Manger.Sheaves > 0 and then Manger.Eaten >= 2 * Horse_Sheaves - 1
+             and then Stable_Part_At (Manger.Top.X, Manger.Top.Y) = Pen and then Stable_Wall_At (Manger.Top.X, Manger.Top.Y),
+             "its straw is kept inside the entry way as drawn (" & Img (Manger.Staged) & " sheaves) and in the trough, in"
+             & " the pen against its right wall as drawn (" & Img (Manger.Sheaves) & "), and the horses eat from it ("
+             & Img (Manger.Eaten) & " sheaves)");
+      --  the night in the stalls as drawn
+      declare
+         In_H, Out_H : Float := -1.0;
+         In_Stalls : Boolean := False;
+      begin
+         for S in 1 .. 2 * 1_440 loop
+            Run (1);
+            Count_Walls;
+            exit when In_Stall (1) and then In_Stall (2);
+         end loop;
+         In_H := Hour;
+         --  (each faces its stall's back wall as drawn: the box lies the seventh way, (1, -1), so that is
+         --  three eighths of a turn)
+         In_Stalls := In_Stall (1) and then In_Stall (2)
+           and then Stable_Part_At (Horse (1).At_P.X, Horse (1).At_P.Y) = Building
+           and then Stable_Part_At (Horse (2).At_P.X, Horse (2).At_P.Y) = Building
+           and then Flat (Horse (1).At_P, Horse (2).At_P) > 2.5
+           and then Cos (Horse (1).Turn - 0.75 * Ada.Numerics.Pi) > 0.999
+           and then Cos (Horse (2).Turn - 0.75 * Ada.Numerics.Pi) > 0.999;
+         for S in 1 .. 1_440 loop
+            Run (1);
+            Count_Walls;
+            exit when not In_Stall (1) and then not In_Stall (2) and then In_Stable (1) and then In_Stable (2)
+              and then Hour >= Float (Wake_Hour) and then Hour < 12.0;
+         end loop;
+         Out_H := Hour;
+         --  (fails with a stall's place asked where its block stands, not where it is drawn; and with the
+         --  stalled horse's facing taken from the way its blocks stand)
+         Check (In_Stalls and then In_H >= Float (Bed_Hour) and then In_H <= Float (Bed_Hour) + 0.15
+                and then not In_Stall (1) and then not In_Stall (2) and then In_Stable (1) and then In_Stable (2)
+                and then Out_H >= Float (Wake_Hour) and then Out_H <= Float (Wake_Hour) + 0.15
+                and then Wall_S = 0 and then Horse_S = 0 and then Fence_S = 0,
+                "at night both horses stand in their stalls as drawn, three metres apart, facing their back walls as"
+                & " drawn (in by " & Img (In_H, 2)
+                & " h), and in the morning both are out in the pen (by " & Img (Out_H, 2) & " h); in all that nobody and"
+                & " no horse in a wall of it as drawn (" & Img (Wall_S) & ", " & Img (Horse_S) & " seconds), nobody on its"
+                & " fence (" & Img (Fence_S) & ")");
+      end;
+      --  its carts: drawn into the slanting yard, each set down with its bed aslant along it (Cart_View.Slant,
+      --  saved).  (Not cut here.  By two prototypes' runs of 2026-11-27, read in their logs: with beds square
+      --  to the grid one cart of the two finds a place in a yard aslant and the other stays outside.)
+      declare
+         Data : constant Bytes := Save;
+         Ok   : Boolean;
+      begin
+         Check (Cart_Count = 2
+                and then (for all K in 1 .. 2 =>
+                            Cart_Of (K).Here and then not Cart_Of (K).Towed and then Cart_Of (K).Slant /= 0
+                            and then Stable_Part_At (Cart_Of (K).At_P.X, Cart_Of (K).At_P.Y) = Yard)
+                and then Flat (Cart_Of (1).At_P, Cart_Of (2).At_P) >= 1.1 and then Tow_Turn_Most < 12.0,
+                "both carts stand in its yard, their beds aslant along it, " & Img (Flat (Cart_Of (1).At_P, Cart_Of (2).At_P), 2)
+                & " m apart; a cart in tow turned " & Img (Tow_Turn_Most, 1) & " degrees at most in a step");
+         Load (Data, Ok);
+         Check (Ok and then Save = Data and then Cart_Of (1).Slant /= 0 and then Cart_Of (2).Slant /= 0,
+                "saved with its carts aslant in its yard, it loads and saves again to the same bytes, the beds aslant");
       end;
    end;
 
@@ -10078,6 +16384,7 @@ begin
       declare
          Laid, Lots, Lots_West, Placed : Natural;
          Most_Builders_Seen, Most_Begun : Natural := 0;
+         Chopped_Without_Axe : Boolean := False;
       begin
          Set_Builders (if Capped then Most_Builders else 0);
          Build_Paths_Now;
@@ -10095,6 +16402,9 @@ begin
                N : Natural := 0;
             begin
                for I in 1 .. Members loop
+                  if Doing (I) = Chopping and then not Owned_Kit (I) (Castle.Equipment.Axe) then
+                     Chopped_Without_Axe := True;
+                  end if;
                   if Site_Of (I) > 0 then
                      N := N + 1;
                   end if;
@@ -10103,6 +16413,9 @@ begin
                Most_Begun := Natural'Max (Most_Begun, House_Count);
             end;
          end loop;
+         Check (not Chopped_Without_Axe and then Kit_On_Rack (Castle.Equipment.Axe) = 0
+                and then Kit_On_Rack (Castle.Equipment.Builders_Roll) = 0,
+                "six rolls and four axes issued, only axe owners can fell timber");
          if Capped then
             Check (Lots + Lots_West >= 6 and then Most_Builders_Seen = Most_Builders and then Most_Begun = Most_Builders,
                    "six foresters, room for" & Natural'Image (Lots + Lots_West) & " hovels: never more than"
@@ -11740,295 +18053,7 @@ begin
       end;
    end;
 
-   --  ground taken out of the housing, and the mark (John: "Add away to delete parts of a zone, and if a
-   --  structure exists, mark a structure for razing")
-   Put_Line ("the next pass: housing taken out again, a hovel marked:");
-   Set_Up (With_Bushes => True, With_Labour => True);
-   declare
-      use Castle.Views;
-      Laid, Lots, Placed, Columns, Marked : Natural;
-      Hz, Zones_Were, Blocks_Were, Lots_Were : Natural;
-      Mid : Vec3;
-   begin
-      Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
-      Build_Paths_Now;
-      Zone_Housing (44.6, 22.0, 55.0, 56.0, Lots);
-      Hz := Zone_Count;
-      Supply (Wood, 20, Placed);
-      Supply (Straw, 40, Placed);
-      Set_Job (3, Forester);
-      Set_Job (2, Gatherer);
-      for S in 1 .. 6_000 loop
-         Run (1);
-         exit when House_Count > 0 and then House_At (1).Phase = Framing;
-      end loop;
-      Mid := (House_At (1).Corner (1) + House_At (1).Corner (3)) * 0.5;
-      Zones_Were := Zone_Count;
-      Blocks_Were := Zone_At (Hz).Blocks;
-      Lots_Were := Lot_Count;
-      --  the far end of it, where no house is begun
-      Unzone_Housing (44.0, 46.0, 60.0, 60.0, Columns, Marked);
-      Check (House_Count = 1 and then Mid.Y < 40.0 and then Columns > 500 and then Marked = 0
-             and then Zone_At (Hz).Blocks = Blocks_Were - Columns and then Zone_On (50.0, 50.0) = 0
-             and then Zone_On (50.0, 43.0) = Hz and then Lot_Count < Lots_Were and then Zone_Count = Zones_Were
-             and then not House_At (1).Marked,
-             "the far end of a housing zone taken out:" & Columns'Image & " block columns are no zone's, and the lots still"
-             & " to begin are laid out anew (" & Img (Lots_Were) & " before, " & Img (Lot_Count) & " after)");
-      --  and the rest, the begun hovel's lot with it
-      Unzone_Housing (40.0, 20.0, 60.0, 47.0, Columns, Marked);
-      Check (Marked = 1 and then House_At (1).Marked and then Hovel_At (Mid.X, Mid.Y) = 1
-             and then Zone_On (Mid.X, Mid.Y) = Hz and then Zone_At (Hz).Blocks >= 28 * 28 - 60
-             and then Zone_At (Hz).Blocks <= 30 * 34 and then Lot_Count = 0
-             and then Value_Of (House (1), "Marked") = "for razing",
-             "the rest taken out with a hovel begun on it: the hovel is marked for razing and keeps its lot ("
-             & Img (Zone_At (Hz).Blocks) & " block columns), and its sheet says so");
-      declare
-         Data : constant Bytes := Save;
-         Ok   : Boolean;
-      begin
-         Load (Data, Ok);
-         Check (Ok and then Save = Data and then House_At (1).Marked and then Zone_At (Hz).Blocks >= 28 * 28 - 60,
-                "saved and loaded with a gatherer at its work: the same bytes, the mark kept");
-      end;
-      declare
-         Placed_Was : constant Natural := House_At (1).Placed;
-         Taking, Way : Boolean := False;
-         function Says (I : Positive; Part : String) return Boolean is
-           (Ada.Strings.Fixed.Index (Status (I), Part) > 0);
-      begin
-         Way := True;
-         for S in 1 .. 20_000 loop
-            Run (1);
-            exit when House_Count = 0;
-            Taking := Taking or else Says (3, "taking down a hovel");
-            Way := Way and then Castle.Nav."=" (Castle.Nav.Plan (Where (3), Stake).Result, Castle.Nav.Found);
-         end loop;
-         Check (House_Count = 0 and then Razed = 1 and then Taking and then Way and then Placed_Was > 100
-                and then Site_Of (3) = 0 and then Zone_At (Hz).Blocks = 0 and then Zone_On (Mid.X, Mid.Y) = 0
-                and then Count_In (B (Mid.X) - 16, B (Mid.Y) - 16, B (Mid.X) + 16, B (Mid.Y) + 16, Ground_Row, Ground_Row + 24, Log) = 0
-                and then Count_In (B (Mid.X) - 16, B (Mid.Y) - 16, B (Mid.X) + 16, B (Mid.Y) + 16, Ground_Row, Ground_Row + 24, Daub) = 0,
-                "marked, with nobody its owner, it is taken down by its builder (" & Img (Placed_Was) & " blocks): no timber"
-                & " or daub of it stands, the hovel is gone from the list, its lot from the zone, and "
-                & Img (Razed_Came_Back (Wood)) & " logs and " & Img (Razed_Came_Back (Straw)) & " sheaves came back");
-      end;
-   end;
-   --  the mark lifted half way down; one lived in is never marked
-   Set_Up (With_Bushes => False, With_Labour => True);
-   declare
-      Laid, Lots, Placed, Columns, Marked : Natural;
-      Low : Natural := Natural'Last;
-   begin
-      Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
-      Build_Paths_Now;
-      Zone_Housing (44.6, 22.0, 55.0, 40.0, Lots);
-      Supply (Wood, 20, Placed);
-      Supply (Straw, 60, Placed);
-      Set_Job (3, Forester);
-      for S in 1 .. 30_000 loop
-         Run (1);
-         exit when House_Count > 0 and then House_At (1).Phase = Roofing;
-      end loop;
-      Mark_Hovel (1, True);
-      for S in 1 .. 600 loop
-         Run (1);
-         Low := Natural'Min (Low, House_At (1).Placed);
-         exit when House_At (1).Phase = Framing;
-      end loop;
-      Mark_Hovel (1, False);
-      for S in 1 .. 30_000 loop
-         Run (1);
-         exit when House_At (1).Phase = Standing and then House_At (1).Owner > 0;
-      end loop;
-      Check (House_At (1).Phase = Standing and then House_At (1).Owner > 0 and then Razed = 0
-             and then Low < House_At (1).Blocks / 2,
-             "the mark lifted with the hovel half down (" & Img (Low) & " of " & Img (House_At (1).Blocks)
-             & " blocks left): it is built up again from what lies there, and is somebody's");
-      Mark_Hovel (1, True);
-      Unzone_Housing (40.0, 18.0, 60.0, 60.0, Columns, Marked);
-      Check (not House_At (1).Marked and then Unzone_Lived_In = 1
-             and then House_At (1).Phase = Standing and then Zone_On (House_At (1).Bed.X, House_At (1).Bed.Y) > 0,
-             "a hovel lived in is never marked, by the menu's order or by the box: it stands, and keeps its lot");
-   end;
-   --  the case his answer names: a hovel that stands and is nobody's (here its owner has died, and nobody
-   --  is without a home to draw it), marked and taken down from its roof to nothing
-   Set_Up (With_Bushes => False, With_Labour => True);
-   declare
-      Laid, Lots, Placed : Natural;
-      Mid : Vec3 := (0.0, 0.0, 0.0);
-      Empty, Gone : Natural := 0;
-      Blocks_Were : Natural := 0;
-      Line_Said : Boolean := False;
-      Same : Boolean := False;
-      C1, C3 : Vec3 := (0.0, 0.0, 0.0);                  --  (its walls' corners: what is counted is over its own ground)
-      function Left_Of (M : Material) return Natural is
-        (Count_In (B (Float'Min (C1.X, C3.X)) - 1, B (Float'Min (C1.Y, C3.Y)) - 1, B (Float'Max (C1.X, C3.X)) + 1,
-                   B (Float'Max (C1.Y, C3.Y)) + 1, Ground_Row, Ground_Row + 30, M));
-   begin
-      for I in 1 .. Members loop                          --  (two of the band left: as many as there will be hovels)
-         if I not in 3 | 4 then
-            Strike_Down (I);
-         end if;
-      end loop;
-      Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
-      Build_Paths_Now;
-      Zone_Housing (44.6, 22.0, 55.0, 56.0, Lots);
-      Supply (Wood, 40, Placed);
-      Supply (Straw, 120, Placed);
-      Set_Job (3, Forester);
-      Set_Job (4, Forester);
-      for S in 1 .. 60_000 loop
-         Run (1);
-         exit when House_Count = 2 and then House_At (1).Phase = Standing and then House_At (2).Phase = Standing
-           and then House_At (1).Owner > 0 and then House_At (2).Owner > 0;
-      end loop;
-      Empty := (if House_At (1).Owner = 4 then 1 else 2);       --  (the hovel of the one who dies)
-      C1 := House_At (Empty).Corner (1);
-      C3 := House_At (Empty).Corner (3);
-      Mid := (C1 + C3) * 0.5;
-      Blocks_Were := House_At (Empty).Blocks;
-      Strike_Down (4);
-      Run (120);
-      Check (House_Count = 2 and then House_At (Empty).Phase = Standing and then House_At (Empty).Owner = 0
-             and then Left_Of (Thatch) > 500,
-             "a hovel stands and is nobody's: its owner dead, and nobody without a home to draw it");
-      Mark_Hovel (Empty, True);
-      Check (House_At (Empty).Marked and then House_At (Empty).Phase /= Standing and then House_At (Empty).Owner = 0
-             and then House_At (Empty).Placed = Blocks_Were and then House_At (3 - Empty).Phase = Standing,
-             "marked, it stands no longer as a home (every block of it still to come off), and the other is untouched");
-      for S in 1 .. 60_000 loop
-         Run (1);
-         Line_Said := Line_Said or else Ada.Strings.Fixed.Index (Castle.Scenario.Housing_Line, "1 being taken down") > 0;
-         if S = 300 then
-            declare
-               Data : constant Bytes := Save;
-               Ok   : Boolean;
-            begin
-               Load (Data, Ok);
-               Same := Ok and then Save = Data;
-               Gone := 0;
-            end;
-         end if;
-         Gone := Natural'Max (Gone, Razed);
-         exit when House_Count = 1;
-      end loop;
-      Check (House_Count = 1 and then Gone = 1 and then House_At (1).Phase = Standing and then House_At (1).Owner = 3
-             and then Left_Of (Thatch) = 0 and then Left_Of (Daub) = 0 and then Left_Of (Log) = 0
-             and then Left_Of (Plank) = 0 and then Zone_On (Mid.X, Mid.Y) = 0 and then Site_Of (3) = 0,
-             "it is taken down from its roof to nothing (" & Img (Blocks_Were) & " blocks): no thatch, daub, timber or"
-             & " plank of it left, its lot out of the zone, the other hovel standing and its owner's; "
-             & Img (Razed_Came_Back (Wood)) & " logs and " & Img (Razed_Came_Back (Straw)) & " sheaves came back");
-      declare
-         Data : constant Bytes := Save;
-         Ok   : Boolean;
-      begin
-         Load (Data, Ok);
-         Check (Same and then Ok and then Save = Data and then Line_Said,
-                "saved half way down and after, each loads back to the same bytes; the log's housing line said"
-                & " '1 being taken down' meanwhile");
-      end;
-   end;
-
-   --  the list renumbered: two hovels raised by two builders with ladders, the first marked and taken down
-   Set_Up (With_Bushes => False, With_Labour => True);
-   Set_Ladders (True);
-   declare
-      Laid, Lots, Placed : Natural;
-      Second_Door : Vec3 := (0.0, 0.0, 0.0);
-      B2 : Natural := 0;
-      Ladders_Ok, Same : Boolean := True;
-      Gone : Boolean := False;              --  (Razed is a measure a load begins again)
-   begin
-      Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
-      Build_Paths_Now;
-      Zone_Housing (44.6, 22.0, 55.0, 56.0, Lots);
-      Supply (Wood, 40, Placed);
-      Supply (Straw, 120, Placed);
-      Set_Job (3, Forester);
-      Set_Job (4, Forester);
-      for S in 1 .. 30_000 loop
-         Run (1);
-         exit when House_Count >= 2 and then House_At (1).Phase = Roofing and then House_At (2).Builder > 0
-           and then House_At (2).Phase in Walling | Roofing;
-      end loop;
-      Second_Door := House_At (2).Door;
-      B2 := House_At (2).Builder;
-      Mark_Hovel (1, True);
-      for S in 1 .. 30_000 loop
-         Run (1);
-         Ladders_Ok := Ladders_Ok and then Ladders_Add_Up;
-         Gone := Gone or else Razed = 1;
-         if S = 400 then
-            declare
-               Data : constant Bytes := Save;
-               Ok   : Boolean;
-            begin
-               Load (Data, Ok);
-               Same := Ok and then Save = Data;      --  (a hovel half down, its builder at it)
-            end;
-         end if;
-         exit when Gone and then House_At (1).Phase = Standing;
-      end loop;
-      declare
-         Data : constant Bytes := Save;
-         Ok   : Boolean;
-      begin
-         Load (Data, Ok);
-         Same := Same and then Ok and then Save = Data;
-      end;
-      Check (Gone and then B2 > 0 and then House_At (1).Phase = Standing
-             and then Flat (House_At (1).Door, Second_Door) < 0.01 and then House_At (1).Owner > 0,
-             "two hovels being raised and the first marked: it is taken down, and the second is the first in the list"
-             & " now, raised to standing by its own builder and somebody's");
-      Check (Ladders_Ok and then Same,
-             "the ladders add up all the while (" & Img (Ladders_Made) & " made), and a save half way down and one"
-             & " after load back to the same bytes");
-   end;
-
-   Set_Up (With_Bushes => False, With_Labour => True);
-   declare
-      Laid, Lots, Placed, Columns, Marked : Natural;
-   begin
-      --  the strip by the path taken out under a hovel just begun: its front yard and its door's way
-      Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
-      Build_Paths_Now;
-      Zone_Housing (44.6, 22.0, 55.0, 40.0, Lots);
-      Supply (Wood, 20, Placed);
-      Supply (Straw, 60, Placed);
-      Set_Job (3, Forester);
-      for S in 1 .. 2_000 loop
-         Run (1);
-         exit when House_Count > 0;
-      end loop;
-      Unzone_Housing (44.0, 20.0, 45.0, 60.0, Columns, Marked);
-      Mark_Hovel (1, False);                              --  (kept after all)
-      for S in 1 .. 30_000 loop
-         Run (1);
-         exit when House_At (1).Phase = Standing;
-      end loop;
-      Check (Marked = 1 and then House_At (1).Phase = Standing and then House_At (1).Owner > 0
-             and then Castle.Nav."=" (Castle.Nav.Plan (House_At (1).Door, Stake).Result, Castle.Nav.Found)
-             and then Castle.Nav."=" (Castle.Nav.Plan (House_At (1).Bed, Stake).Result, Castle.Nav.Found),
-             "the strip by the path taken out under a hovel just begun (" & Img (Columns) & " block columns), and"
-             & " the mark lifted: it is built to standing, a way from its bed and its door to the stake");
-   end;
-   Set_Up (With_Bushes => False, With_Labour => True);
-   declare
-      Laid, Lots, Columns, Marked, Zones_Were, Hz : Natural;
-   begin
-      Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
-      Build_Paths_Now;
-      Zone_Housing (44.6, 22.0, 55.0, 56.0, Lots);
-      Hz := Zone_Count;
-      Zones_Were := Zone_Count;
-      Unzone_Housing (40.0, 18.0, 60.0, 60.0, Columns, Marked);
-      Check (Zone_At (Hz).Blocks = 0 and then Lot_Count = 0 and then Marked = 0 and then Zone_Count = Zones_Were
-             and then Zone_On (50.0, 30.0) = 0,
-             "a housing zone with nothing begun on it, all taken out: no ground, no lots (the zone's place in the list"
-             & " stays)");
-      Zone_Housing (44.6, 22.0, 55.0, 40.0, Lots);
-      Check (Lots > 0 and then Zone_Count = Zones_Were and then Zone_On (50.0, 30.0) = Hz and then Housing_Refusal = "",
-             "and the next housing zoned takes that place: room for" & Lots'Image & " hovels");
-   end;
+   Raze_Checks;
 
    --  his answers of 2026-11-19: a forester set to building, a hovel's ridge beam, daub beside the windows
    Put_Line ("his answers of 2026-11-19: Builder on the list, a ridge beam, the windows:");
@@ -12182,9 +18207,10 @@ begin
    Set_Up (With_Bushes => False);
    declare
       Whole : constant Bytes := Save;
-      --  (46 added a byte a zone and 45 a byte and one a house, all at the end: without them it is the
-      --  blob as 44 had it but for its number)
-      Full : constant Bytes := Whole (Whole'First .. Whole'Last - (Zone_Count + 1 + House_Count));
+      --  (54, 53, 52, 51, 50 and 49 added a byte each at the end with no stable and no horse, 48 four bytes,
+      --  47 six with no arrival, 46 a byte a zone and 45 a byte and one a house, all at the end: without them it is
+      --  the blob as 44 had it but for its number; and 55 a byte a cart, of which this colony has one, after them all, 56 a byte after that, 57 a byte, 58 three, 59's (Tail_59), 60's (Tail_60), 61's (Tail_61), 62's (Tail_62), 63's (Tail_63), 64's (Tail_64), 65's (Tail_65), 66's (Tail_66), 67's (Tail_67), 68's (Tail_68), and 70's (Tail_70), the last)
+      Full : constant Bytes := Whole (Whole'First .. Whole'Last - (Tail_74 + Tail_73 + Tail_72 + Tail_71 + Tail_70 + Tail_68 + Tail_67 + Tail_66 + Tail_65 + Tail_64 + Tail_63 + Tail_62 + Tail_61 + Tail_60 + Tail_59 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 4 + 6 + Zone_Count + 1 + House_Count));
       --  (44 added two bytes with a storehouse, its walls: this colony has none, so its blob of 43 is
       --  this one but for its number)
       B43  : Bytes := Full;
@@ -12215,9 +18241,9 @@ begin
    begin
       B43 (B43'First) := 43;
       Load (B43, Ok);
-      Check (Ok and then House_Count = 0 and then Members = 6 and then Natural (Save (0)) = 46,
+      Check (Ok and then House_Count = 0 and then Members = 6 and then Natural (Save (0)) = 76,
              "the same colony as blob 43 loads (a storehouse of such a blob is 40 by 20: this one has none), and"
-             & " saves as this build's (46)");
+             & " saves as this build's (48)");
       B42 (B42'First) := 42;
       Load (B42, Ok);
       Check (Ok and then House_Count = 0 and then Members = 6 and then not Camp_Is_Square,
@@ -12279,7 +18305,7 @@ begin
       Old (Old'First) := 30;
       Set_Make_Way (False);
       Load (Old, Ok);
-      Check (Ok and then Natural (Full (Full'First)) = 46 and then House_Count = 0 and then Members = 6
+      Check (Ok and then Natural (Full (Full'First)) = 76 and then House_Count = 0 and then Members = 6
              and then Make_Way_On and then Path_Level and then Roof_Timbers and then Window_Timber,
              "the same colony as blob 30 loads: its people as saved, and what this pass added as a colony founded now"
              & " has it (a house it held would stay as it was begun)");
@@ -12403,6 +18429,206 @@ begin
              "with --no-path-snap a path is laid along the line as it is given, as before");
       Lay_Path ((10.1, 56.07, Ground_M), (40.2, 58.4, Ground_M), Laid);
       Check (Laid > 0 and then Path_End (Path_Count, True).Y = 58.4, "(and Lay_Path itself lays whatever line it is given)");
+   end;
+
+   --  What of a path's line will not be laid is said before it is ordered (John, 2026-11-27: "as
+   --  well as preventing the player from pulling paths path terrain too steap that it wont draw
+   --  on").  A meadow with a band of granite four metres wide, a boulder, a trunk, a puddle and a
+   --  ledge three metres high.  (Proved by cutting, both cuts built and run: with Stops_A_Path
+   --  saying that bare rock does not stop a path, the first line, the words' and the last fail; with
+   --  Path_Ground laying granite, those and the two that count block columns, 652 for 588.)
+   Put_Line ("what of a path's line will not be laid:");
+   declare
+      use Castle.Actions;
+      type Counts is array (Path_Class) of Natural;
+      C       : Counts;
+      To_Turn : Natural;
+      Laid    : Natural;
+      S       : Line_Survey;
+      procedure Each (X, Y, Zr, Metre : Integer; Class : Path_Class) is
+         pragma Unreferenced (X, Y, Zr, Metre);
+      begin
+         C (Class) := C (Class) + 1;
+      end Each;
+      --  (the line is shown piece by piece, a block column at a joint of two pieces by both: each counted once)
+      Shown : array (0 .. W_B - 1, 0 .. W_B - 1) of Boolean;
+      procedure Turned (X, Y, Zr : Integer) is
+         pragma Unreferenced (Zr);
+      begin
+         if not Shown (X, Y) then
+            Shown (X, Y) := True;
+            To_Turn := To_Turn + 1;
+         end if;
+      end Turned;
+      procedure Read (From, To : Vec3) is
+      begin
+         C := [others => 0];
+         To_Turn := 0;
+         Shown := [others => [others => False]];
+         For_Line_Columns (From, To, Each'Access);
+         For_Path_Line (From, To, Turned'Access);
+         S := Path_Line_Survey (From, To);
+      end Read;
+      function Footpaths (Y0, Y1 : Float) return Natural is
+         N : Natural := 0;
+      begin
+         for X in 0 .. W_B - 1 loop
+            for Y in B (Y0) .. B (Y1) - 1 loop
+               if Get (X, Y, Ground_Row - 1) = Footpath then
+                  N := N + 1;
+               end if;
+            end loop;
+         end loop;
+         return N;
+      end Footpaths;
+      Rock_A  : constant Vec3 := (10.0, 23.0, Ground_M);     --  (clear of the stake's post, at 20 20)
+      Rock_B  : constant Vec3 := (50.0, 23.0, Ground_M);
+      Ledge_A : constant Vec3 := (36.0, 30.0, Ground_M);
+      Ledge_B : constant Vec3 := (50.0, 30.0, Ground_M);
+      Stone_A : constant Vec3 := (10.0, 40.0, Ground_M);
+      Stone_B : constant Vec3 := (28.0, 40.0, Ground_M);
+      Wet_A   : constant Vec3 := (10.0, 50.0, Ground_M);
+      Wet_B   : constant Vec3 := (28.0, 50.0, Ground_M);
+   begin
+      Reset;
+      Meadow;
+      Fill (30.0, 8.0, 34.0, 26.0, Ground_Row - 1, Ground_Row - 1, Granite);           --  the band, across the first line
+      Fill (44.0, 26.0, 64.0, 34.0, Ground_Row, Ground_Row + 10, Dirt);                --  the ledge, across the second
+      Fill (44.0, 26.0, 64.0, 34.0, Ground_Row + 11, Ground_Row + 11, Grass);
+      Fill (20.0, 39.5, 21.0, 40.5, Ground_Row, Ground_Row + 3, Boulder);              --  a boulder on the third
+      Fill (14.0, 49.5, 16.0, 50.5, Ground_Row, Ground_Row, Water);                    --  a puddle on the fourth
+      Fill (24.0, 50.0, 24.25, 50.25, Ground_Row, Ground_Row + 24, Log);               --  and a trunk
+      Hours := 16.0 * 24.0;
+      Place_Stake (Stake_P, 6, 42);
+      Index_All;
+      Read (Rock_A, Rock_B);
+      Check (S.Metres = 40 and then S.Unlaid = 4 and then S.First_Unlaid = 21 and then S.Why = By_Rock,
+             "of a line of 40 m across 4 m of bare rock, 4 metres will have nothing laid, the 21st the first, for bare"
+             & " rock:" & S.Unlaid'Image & S.First_Unlaid'Image & " " & S.Why'Image);
+      Check (C (Col_Bare_Rock) = 64 and then C (Col_To_Lay) = To_Turn and then To_Turn > 500
+             and then C (Col_Bare_Rock) + C (Col_To_Lay) = C'Reduce ("+", 0),
+             "its block columns: 64 of bare rock, and to lay exactly those the line is shown by (each column once):"
+             & C (Col_Bare_Rock)'Image & C (Col_To_Lay)'Image & To_Turn'Image);
+      Check (Path_Said (Rock_A, Rock_B) = "4 of 40 m will not be laid: bare rock",
+             "said so: " & Path_Said (Rock_A, Rock_B));
+      Check (Path_Said ((10.0, 12.0, Ground_M), (28.0, 12.0, Ground_M)) = "",
+             "and of a line on the meadow nothing is said");
+      Read (Ledge_A, Ledge_B);
+      --  (96 block columns of it over the ledge, and 6 round its end)
+      Check (S.Unlaid = 6 and then S.First_Unlaid = 9 and then S.Why = By_Window and then C (Col_No_Ground) = 102
+             and then C (Col_To_Lay) = To_Turn,
+             "a line run straight at a ledge 3 m high: the 6 metres on it will have nothing laid, their ground out of"
+             & " the stretch's window:" & S.Unlaid'Image & S.First_Unlaid'Image & " " & S.Why'Image
+             & C (Col_No_Ground)'Image);
+      Read (Stone_A, Stone_B);
+      --  (with the band clearing a boulder off a path's strip, Set_Path_Clear, Path_Stops (Col_Standing) is False and no
+      --  metre is unlaid; Reset holds that rule off, so here the boulder stops)
+      Check (C (Col_Standing) = 16 and then S.Unlaid = (if Path_Stops (Col_Standing) then 1 else 0)
+             and then (if Path_Stops (Col_Standing) then S.First_Unlaid = 11 and then S.Why = By_Standing)
+             and then C (Col_To_Lay) = To_Turn,
+             "a boulder a metre square on a line: 16 block columns of it, a class of their own, apart from bare rock:"
+             & C (Col_Standing)'Image & S.Unlaid'Image & " " & S.Why'Image);
+      Read (Wet_A, Wet_B);
+      Check (C (Col_Under_Water) = 32 and then C (Col_Standing) = 1 and then S.Unlaid = 0
+             and then C (Col_To_Lay) + C (Col_Under_Water) = To_Turn,
+             "a puddle and a trunk on a line: 32 block columns under water are to lay as they always were, the trunk's"
+             & " one is not, no metre is without something to lay:" & C (Col_Under_Water)'Image
+             & C (Col_Standing)'Image & S.Unlaid'Image);
+      --  and what it says is what is laid: with the band's labour off the line is laid at once
+      Read (Rock_A, Rock_B);
+      Set_Labour (False);
+      Lay_Path (Rock_A, Rock_B, Laid);
+      Check (Laid = C (Col_To_Lay) and then Footpaths (22.0, 24.0) = Laid
+             and then Get (B (32.0), B (23.0), Ground_Row - 1) = Granite,
+             "laid, the line has as many block columns of footpath as were to lay, and the rock is rock:"
+             & Laid'Image & Footpaths (22.0, 24.0)'Image);
+      Read (Rock_A, Rock_B);
+      Check (S.Unlaid = 4 and then C (Col_Laid) = Laid and then C (Col_To_Lay) = 0,
+             "and read again it is path already but for the same 4 metres");
+   end;
+
+   --  A pull of the path tool is stopped where a path cannot be laid (John, 2026-11-27: "preventing
+   --  the player from pulling paths path terrain too steap that it wont draw on"; Castle.Actions.Path_Cut,
+   --  Castle.Colony.Path_Line_Reach).  The same meadow with its band of granite.  (Cut, 2026-11-27:
+   --  with Path_Pulled giving the end asked whatever stops it, its first and third lines fail; the
+   --  second holds of any end, and the pull on the rock is refused by Lay_Path itself either way.)
+   Put_Line ("a pulled path is stopped where it cannot be laid:");
+   declare
+      use Castle.Actions;
+      Rock_A : constant Vec3 := (10.0, 23.0, Ground_M);
+      Rock_B : constant Vec3 := (50.0, 23.0, Ground_M);
+      In_A   : constant Vec3 := (31.0, 16.0, Ground_M);       --  (on the band)
+      In_B   : constant Vec3 := (33.0, 16.0, Ground_M);
+      Pull   : Line_Reach;
+      R      : Result;
+      Before : Natural;
+      Bad    : Natural := 0;
+      Tried  : Natural := 0;
+      Ways   : constant array (1 .. 8, 1 .. 2) of Float :=
+        [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0], [-1.0, -1.0], [0.0, -1.0], [1.0, -1.0]];
+   begin
+      Reset;
+      Meadow;
+      Fill (30.0, 8.0, 34.0, 26.0, Ground_Row - 1, Ground_Row - 1, Granite);
+      Fill (44.0, 26.0, 64.0, 34.0, Ground_Row, Ground_Row + 10, Dirt);
+      Fill (44.0, 26.0, 64.0, 34.0, Ground_Row + 11, Ground_Row + 11, Grass);
+      Fill (20.0, 39.5, 21.0, 40.5, Ground_Row, Ground_Row + 3, Boulder);
+      Fill (14.0, 49.5, 16.0, 50.5, Ground_Row, Ground_Row, Water);
+      Hours := 16.0 * 24.0;
+      Place_Stake (Stake_P, 6, 42);
+      Index_All;
+      Path_Snap := True;
+      Path_Cut := True;
+      Pull := Path_Pulled (Rock_A, Rock_B);
+      Check (Pull.Stop = By_Rock and then abs (Pull.To.X - 30.0) < 0.01 and then abs (Pull.To.Y - 23.0) < 0.01
+             and then abs (Pull.Asked.X - 50.0) < 0.01 and then Path_Line_Survey (Rock_A, Pull.To).Unlaid = 0,
+             "a pull of 40 m across 4 m of bare rock is stopped at the rock, " & Img (Pull.To.X - Rock_A.X, 2)
+             & " m along, for bare rock; no metre of what is left is without something to lay");
+      Check (Path_Reach (Rock_A, Pull.To) = Pull.To and then Path_Pulled (Rock_A, Pull.To).Stop = Not_Stopped,
+             "pulled to that end it is that end, not stopped: the line shown and the line ordered are one");
+      Before := Path_Count;
+      Perform ((What => Lay_Path, By => The_Player, From => Rock_A, To => Rock_B), R);
+      Check (R.Done and then R.Stopped = By_Rock and then Path_Count > Before
+             and then abs (Path_End (Path_Count, True).X - 30.0) < 0.01 and then abs (R.Reached.X - 30.0) < 0.01,
+             "ordered to the far side it is laid to the rock, and the order says where it reached and why: "
+             & Path_Stopped_Said (Pull));
+      Before := Path_Count;
+      Perform ((What => Lay_Path, By => The_Player, From => In_A, To => In_B), R);
+      Check (not R.Done and then Path_Count = Before and then Path_Refusal'Length > 0,
+             "a pull that begins on the rock and ends on it is refused, none of it laid: " & Path_Refusal);
+      --  given its own end, the same end: lines of 14 m the eight ways from 192 places, over the rock, the
+      --  ledge, the boulder, the puddle and the path just laid
+      for I in 0 .. 15 loop
+         for J in 0 .. 11 loop
+            for W in Ways'Range (1) loop
+               declare
+                  F : constant Vec3 := (8.0 + Float (I) * 3.0, 8.0 + Float (J) * 4.0, Ground_M);
+                  T : constant Vec3 := (F.X + Ways (W, 1) * 14.0, F.Y + Ways (W, 2) * 14.0, Ground_M);
+               begin
+                  if T.X in 4.0 .. 60.0 and then T.Y in 4.0 .. 60.0 then
+                     declare
+                        B0 : constant Vec3 := Path_Begin (F);
+                        P  : constant Vec3 := Path_Reach (B0, T);
+                     begin
+                        Tried := Tried + 1;
+                        if Path_Reach (B0, P) /= P then
+                           Bad := Bad + 1;
+                        end if;
+                     end;
+                  end if;
+               end;
+            end loop;
+         end loop;
+      end loop;
+      Check (Tried > 500 and then Bad = 0,
+             "of " & Img (Tried) & " pulls of 14 m the eight ways over rock, a ledge, a boulder, water and a laid path,"
+             & " every one reached again from its own end gives that end (" & Img (Bad) & " do not)");
+      Path_Cut := False;
+      Before := Path_Count;
+      Perform ((What => Lay_Path, By => The_Player, From => (10.0, 12.0, Ground_M), To => (50.0, 12.0, Ground_M)), R);
+      Check (R.Done and then R.Stopped = Not_Stopped and then abs (Path_End (Path_Count, True).X - 50.0) < 0.01,
+             "with --no-path-cut a line is ordered whole across the rock, as before");
+      Path_Snap := False;                  --  (both as Reset holds them)
    end;
 
    --  A hovel beside a path at 45 degrees is turned to it (John, 2026-11-19; the third step of the
@@ -12762,8 +18988,10 @@ begin
          --  and 43's byte, the last of all, 42's byte and one a zone, 41's two, 40's one and 39's)
          declare
             Full : constant Bytes := Save;
-            --  (and 46's byte a zone, 45's byte and one a house, which lie after them all)
-            Data : constant Bytes := Full (Full'First .. Full'Last - (Zone_Count + 1 + House_Count) - 3 - (1 + Zone_Count) - 1);
+            --  (and 54's, 53's, 52's, 51's, 50's and 49's byte each with no stable and no horse, 48's four, 47's
+            --  six with no arrival, 46's byte a zone, 45's byte and one a house, which lie after them all; and 55's
+            --  byte a cart, one, then 56's byte with no stable, 57's, 58's three, 59's, and 60's, the last)
+            Data : constant Bytes := Full (Full'First .. Full'Last - Tail_74 - Tail_73 - Tail_72 - Tail_71 - Tail_70 - Tail_68 - Tail_67 - Tail_66 - Tail_65 - Tail_64 - Tail_63 - Tail_62 - Tail_61 - Tail_60 - Tail_59 - 3 - 1 - 1 - 1 - 1 - 1 - 1 - 1 - 1 - 1 - 4 - 6 - (Zone_Count + 1 + House_Count) - 3 - (1 + Zone_Count) - 1);
             B36  : Bytes := Data (Data'First .. Data'Last - 8) & Data (Data'Last - 5 .. Data'Last - 4);
             N    : constant Natural := House_Count;
             Ok   : Boolean;
@@ -15171,6 +21399,8 @@ begin
       end;
    end;
 
+   Housing_Surveys;
+
    ------------------------------------------------------------------ housing pulled with its path, 2026-11-20
    --  (John: "when the player starts laying the habitation what we are chaning with the zone right now is
    --  that it will include the path with the zone placement, it will allow either an overlap, extension, or
@@ -15909,6 +22139,172 @@ begin
                    & " metres out (a square keeps the size it was founded with: its zone's frame, which is saved)");
          end;
       end;
+      --  the square of fifteen metres (Set_Square_Fifteen; John, 2026-12-09: "The square is going to be extended by
+      --  2 meters on on each on each side"): squarely and aslant, its floor, its path's line, the square metres its
+      --  ground is made ready in
+      for Way in 0 .. 1 loop
+         Empty_Land (Labour => True);
+         Set_Square_Fifteen (True);
+         declare
+            Plan : constant Square_Plan := Plan_Square ((32.1, 32.2, Ground_M), Way);
+            C    : Box_Count;
+            V    : Zone_View;
+            Metres, Lay_0 : Natural;
+         begin
+            Found (32.1, 32.2, Way);
+            V := Zone_At (1);
+            C := Box_Counts (1);
+            Metres := Camp_State.Ground_Left;
+            Lay_0 := Paths_To_Lay;
+            Check (Plan.Ok and then R.Done and then Camp_Is_Square and then V.Placed
+                   and then V.Along_B = (if Way = 0 then 64 else 45)
+                   and then C.Box = (if Way = 0 then 3_600 else 3_612) and then C.Its_Own = C.Box
+                   and then V.Blocks = C.Box and then Path_Count = 4
+                   and then abs (Flat (Plan.Corner (1), Plan.Corner (2)) - (if Way = 0 then 15.0 else 14.91)) < 0.01
+                   and then abs (Flat (Plan.Ring (1), Plan.Ring (2)) - (if Way = 0 then 16.0 else 15.91)) < 0.01
+                   and then (Way = 1 or else (Metres = 225 and then Lay_0 = 64)),
+                   "the square of fifteen metres, " & (if Way = 0 then "squarely" else "aslant") & ": its floor "
+                   & Img (Flat (Plan.Corner (1), Plan.Corner (2)), 2) & " m a side," & C.Box'Image
+                   & " block columns, all the zone's own; its path's line "
+                   & Img (Flat (Plan.Ring (1), Plan.Ring (2)), 2) & " m a side; " & Img (Metres)
+                   & " square metres of floor to make ready, " & Img (Lay_0) & " m of path to lay");
+         end;
+      end loop;
+      --  made: its floor level to its edges, its path a metre wide from seven and a half metres out (on ground
+      --  that rises a block every two metres: on the block a metre the squares above are made on, this one's
+      --  ground lies 175 cm off its middle's and it is refused, as a square is past a metre and a half)
+      Empty_Land (Labour => True, Rise_M => 2.0);
+      Set_Square_Fifteen (True);
+      Found (34.1, 32.2, 0);
+      declare
+         V     : constant Zone_View := Zone_At (1);
+         Off   : Natural := 0;
+         Level : Integer;
+      begin
+         Build_Camp_Now;
+         Build_Paths_Now;
+         Run (2);
+         Level := Integer (Camp_State.Floor_Z * 4.0) - 1;
+         for K in 1 .. Zone_Runs (1) loop
+            declare
+               Rn : constant Zone_Run := Zone_Run_At (1, K);
+            begin
+               for Bx in Rn.X0 .. Rn.X1 loop
+                  if Top_At ((Float (Bx) + 0.5) * 0.25, (Float (Rn.Y) + 0.5) * 0.25) /= Level then
+                     Off := Off + 1;
+                  end if;
+               end loop;
+            end;
+         end loop;
+         Check (R.Done and then V.Along_B = 64 and then V.Blocks = 3_600 and then Camp_State.Built and then Off = 0
+                and then Paths_To_Lay = 0
+                and then Stuff_At (34.0 - 7.75, 32.25) = Footpath and then Stuff_At (34.0 - 8.25, 32.25) = Footpath
+                and then Stuff_At (34.0 - 8.75, 32.25) /= Footpath and then Stuff_At (34.0 - 7.25, 32.25) /= Footpath,
+                "on rising ground, made: its" & V.Blocks'Image & " block columns level (" & Img (Off) & " off), its 64 m of"
+                & " path laid a metre wide from seven and a half metres out (" & Img (Paths_To_Lay) & " m still to lay"
+                & (if R.Done then "" else "; refused: " & Square_Refusal) & ")");
+      end;
+      --  its corners are its first store (Set_Corner_Store; John, 2026-12-09: "the corners of the square are going
+      --  to be used as the intermediate storage at the beginning of the game"; his page hatches them as
+      --  triangles): squarely and aslant sixty places, fifteen a corner, each on the camp's own floor and none
+      --  where the band sleeps; goods supplied lie on them with no stockpile zoned, a kind gathered on the
+      --  place that holds it; saved and loaded, the same bytes; and a square of eleven metres has none
+      for Way in 0 .. 1 loop
+         Empty_Land (Labour => True);
+         Set_Square_Fifteen (True);
+         Set_Corner_Store (True);
+         Found (32.1, 32.2, Way);
+         declare
+            On_Floor, Near, Own : Natural := 0;
+            Placed_1, Placed_2 : Natural;
+            Per_Corner : array (1 .. 4) of Natural := [others => 0];
+         begin
+            for K in 1 .. Cell_Count loop
+               declare
+                  C : constant Cell_View := Cell_At (K);
+                  Dx : constant Float := C.Centre.X - 32.0;
+                  Dy : constant Float := C.Centre.Y - 32.25;
+               begin
+                  if Zone_Of_Cell (K) = Camp_Zone then
+                     Own := Own + 1;
+                  end if;
+                  if Zone_On (C.Centre.X, C.Centre.Y) = Camp_Zone then
+                     On_Floor := On_Floor + 1;
+                  end if;
+                  if Sqrt (Dx * Dx + Dy * Dy) <= Bed_Far_M + 0.9 then
+                     Near := Near + 1;
+                  end if;
+                  --  (which corner: squarely by the signs of where it lies from the fire, aslant by the nearer axis)
+                  if Way = 0 then
+                     Per_Corner ((if Dx > 0.0 then 1 else 2) + (if Dy > 0.0 then 0 else 2)) :=
+                       Per_Corner ((if Dx > 0.0 then 1 else 2) + (if Dy > 0.0 then 0 else 2)) + 1;
+                  elsif abs Dx > abs Dy then
+                     Per_Corner ((if Dx > 0.0 then 1 else 2)) := Per_Corner ((if Dx > 0.0 then 1 else 2)) + 1;
+                  else
+                     Per_Corner ((if Dy > 0.0 then 3 else 4)) := Per_Corner ((if Dy > 0.0 then 3 else 4)) + 1;
+                  end if;
+               end;
+            end loop;
+            Check (R.Done and then Cell_Count = 60 and then Corner_Places = 60 and then Own = 60 and then On_Floor = 60
+                   and then Near = 0 and then (for all N of Per_Corner => N = 15) and then Zone_At (1).Cells = 60,
+                   "the square of fifteen metres, " & (if Way = 0 then "squarely" else "aslant") & ", founded with"
+                   & Cell_Count'Image & " places in its corners (" & Img (Per_Corner (1)) & ", " & Img (Per_Corner (2))
+                   & ", " & Img (Per_Corner (3)) & " and " & Img (Per_Corner (4)) & "), all the camp's and on its floor ("
+                   & Img (On_Floor) & "), none within a sleeper's reach of the fire (" & Img (Near) & ")");
+            Supply (Wood, 12, Placed_1);
+            Supply (Wood, 6, Placed_2);
+            Supply (Straw, 30, Placed_2);
+            declare
+               V    : constant Zone_View := Zone_At (1);
+               Data : constant Bytes := Save;
+               Ok   : Boolean;
+            begin
+               Load (Data, Ok);
+               Check (Placed_1 = 12 and then V.Stored (Wood) = 18 and then V.Stored (Straw) = 30 and then V.In_Use = 2
+                      and then Stored (Wood) = 18 and then Ok and then Save = Data and then Cell_Count = 60
+                      and then Zone_At (1).Stored (Wood) = 18,
+                      "with no stockpile zoned, eighteen logs and thirty sheaves supplied lie on them, a kind to a place ("
+                      & Img (V.In_Use) & " in use; the camp's sheet has" & V.Stored (Wood)'Image & " wood and"
+                      & V.Stored (Straw)'Image & " straw there); saved and loaded: the same bytes ("
+                      & Boolean'Image (Ok and then Save = Data) & ")");
+            end;
+         end;
+      end loop;
+      Empty_Land (Labour => True);
+      Set_Corner_Store (True);
+      Found (32.1, 32.2, 0);
+      Check (R.Done and then Cell_Count = 0 and then Corner_Places = 0,
+             "a square of eleven metres has none (its corners lie where the band sleeps):" & Cell_Count'Image & " places");
+      Empty_Land (Labour => True);
+      Set_Square_Fifteen (True);
+      Found (32.1, 32.2, 0);
+      Check (R.Done and then Cell_Count = 0,
+             "nor the square of fifteen with Set_Corner_Store off, --no-corner-store:" & Cell_Count'Image & " places");
+      --  a square of eleven metres stays eleven: saved, and loaded where squares are founded fifteen
+      Empty_Land (Labour => True, Rise_M => 1.0);
+      Found (38.1, 32.2, 0);
+      declare
+         Data : constant Bytes := Save;
+         Ok   : Boolean;
+      begin
+         Set_Square_Fifteen (True);
+         Load (Data, Ok);
+         declare
+            Again : constant Bytes := Save;
+            V     : constant Zone_View := Zone_At (1);
+         begin
+            Build_Camp_Now;
+            Build_Paths_Now;
+            Run (2);
+            Check (Ok and then Again = Data and then V.Along_B = 48 and then V.Blocks = 1_936 and then Camp_State.Built
+                   and then Paths_To_Lay = 0
+                   and then Stuff_At (38.0 - 6.25, 32.25) = Footpath and then Stuff_At (38.0 - 6.75, 32.25) /= Footpath
+                   and then Stuff_At (38.0 - 5.25, 32.25) /= Footpath,
+                   "a square of eleven metres, saved, and loaded where squares are founded fifteen: the same bytes, and"
+                   & " eleven metres still: its 1936 block columns made, its path a metre wide from five and a half"
+                   & " metres out");
+         end;
+      end;
       --  on rising ground: made level, no pit (aslant it lies further across the rise: a block every
       --  two metres is as much there as a block a metre is squarely)
       for Way in 0 .. 1 loop
@@ -15999,1907 +22395,7 @@ begin
       end;
    end;
 
-   --  a special zone's area is kept whole (John, 2026-11-21: "the area of a special zone like these
-   --  takes precedent, so if a retaining wall is needed put it on the zones edge, shift the path. So
-   --  the area of the campfire stays 11x11m + the wall on the sides if needed then the path that
-   --  follows, the size can change overall")
-   Put_Line ("the square's walls outside its floor, its path beyond them:");
-   declare
-      use Castle.Actions;
-      R : Result;
-      --  The meadow rising to the east from x = 30, a block every Rise_M metres (or, Diagonal, a block
-      --  a metre to the north-east, as the older section's), the square eleven metres, its walls on.
-      procedure Rising_Land (Rise_M : Float := 1.0; Sources : Boolean := False; Diagonal : Boolean := False;
-                             Outside : Boolean := True; Corner : Boolean := False) is
-      begin
-         Reset;
-         Set_Square_Wide (True);
-         Set_Square_Walls (True);
-         Set_Square_Outside (Outside);
-         Set_Square_Stair_Corner (Corner);
-         Set_Beds (False);
-         Castle.Herds.Set_Scatter (True);
-         Set_Labour (True);
-         Set_Needs (False);
-         Set_Skills (False);
-         Set_Demand_Chain (False);
-         Set_Box_Place (True);
-         Set_Path_Level (True);
-         Meadow;
-         if Sources then                    --  (the boulder its stone is prised off)
-            Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
-            for T of Active loop
-               Shape (T.I, T.J, Grow'Access);
-            end loop;
-            Porter_Ground;
-         end if;
-         if Diagonal then
-            for Bx in 100 .. 250 loop
-               for By in 60 .. 250 loop
-                  declare
-                     K : constant Integer :=
-                       Integer (Float'Floor (Float (Bx + By - 236) * 0.25 / (Sqrt (2.0) * Rise_M)));
-                  begin
-                     for Z in 1 .. Integer'Min (K, 30) loop
-                        Set (Bx, By, Ground_Row + Z - 1, (if Z = Integer'Min (K, 30) then Grass else Dirt));
-                        if Z > 1 and then Get (Bx, By, Ground_Row + Z - 2) = Grass then
-                           Set (Bx, By, Ground_Row + Z - 2, Dirt);
-                        end if;
-                     end loop;
-                  end;
-               end loop;
-            end loop;
-         else
-            for K in 1 .. Integer (Float'Floor (33.0 / Rise_M)) loop
-               Fill (30.0 + Rise_M * Float (K), 0.0, 64.0, 64.0, Ground_Row + K - 2, Ground_Row + K - 2, Dirt);
-               Fill (30.0 + Rise_M * Float (K), 0.0, 64.0, 64.0, Ground_Row + K - 1, Ground_Row + K - 1, Grass);
-            end loop;
-         end if;
-         Changed_World;
-         Hours := 16.0 * 24.0;
-         Set_Arrivals (6, 42);
-      end Rising_Land;
-      procedure Found (X, Y : Float; Way : Way_Index) is
-      begin
-         Perform ((What => Raise_Stake, By => The_Player, Stake_At => (X, Y, Ground_M), As_Square => True,
-                   Stake_Way => Way), R);
-         Index_All;
-      end Found;
-      function Top_B (Bx, By : Integer) return Integer is
-      begin
-         for Z in reverse 1 .. Ground_Row + 60 loop
-            if Get (Bx, By, Z) not in Air | Tall_Grass then
-               return Z;
-            end if;
-         end loop;
-         return 0;
-      end Top_B;
-      --  the plan, kept by block column
-      None : constant := Integer'First;
-      type Col is record
-         Top, Stone : Integer := None;
-      end record;
-      type Plan_Map is array (88 .. 216, 64 .. 192) of Col;
-      Plan  : Plan_Map;
-      Level : Integer := 0;
-      procedure Note (Bx, By, Top, Stone, L : Integer) is
-      begin
-         Level := L;
-         if Bx in Plan'Range (1) and then By in Plan'Range (2) then
-            Plan (Bx, By) := (Top, Stone);
-         end if;
-      end Note;
-      procedure Read_Plan is
-      begin
-         Plan := [others => [others => <>]];
-         For_Wall_Plan (Note'Access);
-      end Read_Plan;
-      --  As built against as planned: columns of the plan whose top is not at its planned row, planned
-      --  rows of stone that are not stone, blocks of stone that are in no column of the plan.  And of
-      --  the floor, the zone's own columns: those not at its level, and those of stone, that no
-      --  stair of its excuses (a stair is cut into the floor a metre wide squarely and 1.6 m aslant,
-      --  and the earth beside its steps is faced with stone, a block column either side; nothing
-      --  else of the floor is anything but floor).  A stair excuses its own place and no more: at
-      --  the middle of its side, within Stair_M of that side's middle line, on that side of the
-      --  square's middle; at an end of it, the corner of the floor End_M along the side and
-      --  Deep_M in from it.  So that nothing stands at the middle of a side whose stair is in a corner.
-      procedure Compare (Mx, My : Float; Aslant : Boolean; Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : out Natural) is
-         Ex : constant Float := (if Aslant then 1.0 / Sqrt (2.0) else 1.0);
-         Ey : constant Float := (if Aslant then 1.0 / Sqrt (2.0) else 0.0);
-         Stair_M : constant Float := (if Aslant then 1.1 else 1.0);
-         End_M   : constant Float := (if Aslant then 1.85 else 1.55);
-         Deep_M  : constant Float := (if Aslant then 3.1 else 2.3);
-         Half_M  : constant Float := 5.5;
-         St : constant Stair_Places := Square_Walls_State.Stair_At;
-         function Excused (U, V : Float) return Boolean is
-         begin
-            for Sd in 1 .. 4 loop
-               declare
-                  C : constant Float := (if Sd <= 2 then U else V) * (if Sd in 1 | 3 then 1.0 else -1.0);   --  out across the side
-                  T : constant Float := (if Sd <= 2 then V else U);                                         --  along it
-               begin
-                  if (St (Sd) = At_Middle and then abs T <= Stair_M and then C > 0.0)
-                    or else (St (Sd) = At_Low and then T < -Half_M + End_M and then C > Half_M - Deep_M)
-                    or else (St (Sd) = At_High and then T > Half_M - End_M and then C > Half_M - Deep_M)
-                  then
-                     return True;
-                  end if;
-               end;
-            end loop;
-            return False;
-         end Excused;
-      begin
-         Off := 0;
-         Unlaid := 0;
-         Stray := 0;
-         Floor_Off := 0;
-         Floor_Stone := 0;
-         Strip_Stone := 0;
-         for Bx in Plan'Range (1) loop
-            for By in Plan'Range (2) loop
-               if Plan (Bx, By).Top /= None then
-                  if Top_B (Bx, By) /= Plan (Bx, By).Top then
-                     Off := Off + 1;
-                  end if;
-                  --  (a column of a strip laid as path, where it stands over lower ground beside it, is
-                  --  faced with stone under its top: its top stays path)
-                  for Z in Plan (Bx, By).Stone .. Plan (Bx, By).Top loop
-                     if Get (Bx, By, Z) /= Fieldstone and then not (Z = Plan (Bx, By).Top and then Get (Bx, By, Z) = Footpath) then
-                        Unlaid := Unlaid + 1;
-                     end if;
-                  end loop;
-               end if;
-               declare
-                  Dx : constant Float := (Float (Bx) + 0.5) * 0.25 - Mx;
-                  Dy : constant Float := (Float (By) + 0.5) * 0.25 - My;
-                  U  : constant Float := Dx * Ex + Dy * Ey;
-                  V  : constant Float := Dy * Ex - Dx * Ey;
-                  Any_Stone : Boolean := False;
-               begin
-                  for Z in Ground_Row - 4 .. Ground_Row + 40 loop
-                     if Get (Bx, By, Z) = Fieldstone then
-                        Any_Stone := True;
-                        if Plan (Bx, By).Top = None then
-                           Stray := Stray + 1;
-                        end if;
-                     end if;
-                  end loop;
-                  if Zone_On ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) = 1 then
-                     if not Excused (U, V) then
-                        if Top_B (Bx, By) /= Level then
-                           Floor_Off := Floor_Off + 1;
-                        end if;
-                        if Any_Stone then
-                           Floor_Stone := Floor_Stone + 1;
-                        end if;
-                     end if;
-                  elsif Any_Stone then
-                     Strip_Stone := Strip_Stone + 1;
-                  end if;
-               end;
-            end loop;
-         end loop;
-      end Compare;
-      function Pits_By (Mx, My : Float) return Natural is
-         Pits : Natural := 0;
-         X, Y : Float;
-      begin
-         X := Mx - 10.0;
-         while X <= Mx + 10.0 loop
-            Y := My - 10.0;
-            while Y <= My + 10.0 loop
-               declare
-                  Z : constant Float := Castle.Nav.Surface_Z (X, Y);
-               begin
-                  if Z >= 0.0 and then Castle.Nav."=" (Castle.Nav.Plan (Stake, (X, Y, Z)).Result, Castle.Nav.Found)
-                    and then not Castle.Nav."=" (Castle.Nav.Plan ((X, Y, Z), Stake).Result, Castle.Nav.Found)
-                  then
-                     Pits := Pits + 1;
-                  end if;
-               end;
-               Y := Y + 0.5;
-            end loop;
-            X := X + 0.5;
-         end loop;
-         return Pits;
-      end Pits_By;
-      function Strips_Img (S : Square_Strips) return String is
-        (Img (S (1)) & " " & Img (S (2)) & " " & Img (S (3)) & " " & Img (S (4)));
-      --  the sides of a ring of four corners, metres
-      function Side_M (C : Lot_Corners; K : Positive) return Float is (Flat (C (K), C (K mod 4 + 1)));
-   begin
-      Check (not Square_Stair_Corner,
-             "(a square's stair stands at the middle of its side as the game begins: Set_Square_Stair_Corner is off"
-             & " until the colony is told otherwise)");
-      --  squarely and aslant, on three rises: planned, founded, made on the spot
-      for Try in 1 .. 3 loop
-         declare
-            Aslant : constant Boolean := Try = 3;
-            Way    : constant Way_Index := (if Aslant then 1 else 0);
-            Mx     : constant Float := (if Try = 1 then 36.0 else 38.0);
-            My     : constant Float := 32.25;
-         begin
-            Rising_Land (Rise_M => (if Try = 1 then 2.0 else 1.0), Diagonal => Aslant);
-            declare
-               P : constant Square_Plan := Plan_Square ((Mx + 0.1, My - 0.05, Ground_M), Way);
-               W0, W1 : Walls_View;
-               Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural;
-               Level_Was : Integer;
-               Level_Path, Path_Out : Natural := 0;        --  (of the strips: columns laid as path, level with the floor)
-               Plain : constant Float := (if Aslant then 12.02 else 12.0);
-               Step  : constant Float := (if Aslant then 0.25 / Sqrt (2.0) else 0.25);
-               --  (the sides of its path's ring, in Square_At's order: squarely south, east, north,
-               --  west; aslant south-west, south-east, north-east, north-west; each as long as the
-               --  plain ring's and a ring's width more for every ring kept at either end of it)
-               Ends  : constant array (Boolean, 1 .. 4, 1 .. 2) of Positive :=
-                 [False => [[2, 1], [4, 3], [1, 2], [3, 4]], True => [[3, 4], [2, 1], [4, 3], [1, 2]]];
-               Ring_Ok : Boolean := True;
-            begin
-               Found (Mx + 0.1, My - 0.05, Way);
-               Level_Was := Integer (Camp_State.Floor_Z * 4.0) - 1;
-               for K in 1 .. 4 loop
-                  Ring_Ok := Ring_Ok
-                    and then abs (Side_M (P.Ring, K)
-                                  - (Plain + Step * Float (P.Strip (Ends (Aslant, K, 1)) + P.Strip (Ends (Aslant, K, 2))))) < 0.02;
-               end loop;
-               Build_Camp_Now;
-               Build_Paths_Now;
-               W0 := Square_Walls_State;
-               Read_Plan;
-               Build_Walls_Now;
-               Run (2);
-               W1 := Square_Walls_State;
-               Compare (Mx, My, Aslant, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-               --  (of the strips: what was laid as path with a quarter metre brought level)
-               for Bx in Plan'Range (1) loop
-                  for By in Plan'Range (2) loop
-                     if Plan (Bx, By).Top /= None and then Zone_On ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) = 0
-                       and then Get (Bx, By, Top_B (Bx, By)) = Footpath
-                     then
-                        if Top_B (Bx, By) = Level then
-                           Level_Path := Level_Path + 1;
-                        else
-                           Path_Out := Path_Out + 1;
-                        end if;
-                     end if;
-                  end loop;
-               end loop;
-               Check (P.Ok and then R.Done and then Square_Is_Outside and then Square_Strips_Now = P.Strip
-                      and then (for some S in 1 .. 4 => P.Strip (S) > 0) and then Ring_Ok
-                      and then P.Level_Row = Level_Was and then Level_Was = Level,
-                      (if Aslant then "aslant on ground rising a block a metre to the north-east"
-                       elsif Try = 1 then "squarely on ground rising a block every two metres"
-                       else "squarely on ground rising a block a metre")
-                      & ": planned with rings kept along, against, left and right of its way " & Strips_Img (P.Strip)
-                      & ", and founded so; its path's four lines " & Img (Side_M (P.Ring, 1), 2) & ", "
-                      & Img (Side_M (P.Ring, 2), 2) & ", " & Img (Side_M (P.Ring, 3), 2) & " and "
-                      & Img (Side_M (P.Ring, 4), 2) & " m; the level it was planned at is the level it is founded at");
-               Check (W0.Outside and then W0.Strip = P.Strip and then W0.Need = P.Strip and then W0.Short = 0
-                      and then W0.Unwalled = 0 and then W0.Unready = 0 and then W0.Stone_Left > 100,
-                      "its path laid, it asks of each side the rings that were kept for it (" & Strips_Img (W0.Need)
-                      & "): no wall stands steeper for want of one, no bank is left earth;" & W0.Stone_Left'Image
-                      & " blocks of stone to lay," & W0.Lifts'Image & " lifts," & W0.Stairs'Image & " stairs");
-               Check (W1.Stone_Left = 0 and then W1.Dig_Left = 0 and then W1.Inside = 0 and then Off = 0 and then Unlaid = 0
-                      and then Stray = 0 and then Floor_Off = 0 and then Floor_Stone = 0 and then Strip_Stone > 40
-                      and then Zone_At (1).Blocks = (if Aslant then 1_984 else 1_936)
-                      and then Pits_By (Mx, My) = 0
-                      and then Castle.Nav."=" (Castle.Nav.Plan ((20.0, 20.0, Ground_M), Stake).Result, Castle.Nav.Found),
-                      "built: every column stands as planned (" & Img (Off) & " off, " & Img (Unlaid) & " rows unlaid, "
-                      & Img (Stray) & " blocks of stone astray); **all of its floor is floor**: of its"
-                      & Zone_At (1).Blocks'Image & " block columns none but a stair's is off its level (" & Img (Floor_Off)
-                      & ") or stone (" & Img (Floor_Stone) & "); " & Img (Strip_Stone)
-                      & " columns of stone stand outside it; no spot by it is a pit, and the fire is got to from the meadow");
-               if Try = 1 then
-                  Check (Level_Path > 20 and then Path_Out = 0,
-                         "where its path lies level with its floor the strip between them is laid level with both, as"
-                         & " path: " & Img (Level_Path) & " block columns of it (none of them off the floor's level)");
-               end if;
-               declare
-                  Data : constant Bytes := Save;
-                  Ok   : Boolean;
-               begin
-                  Set_Square_Outside (False);
-                  Load (Data, Ok);
-                  Check (Ok and then Save = Data and then Square_Is_Outside and then Square_Strips_Now = P.Strip
-                         and then Square_Walls_State = W1,
-                         "saved, and loaded where squares are founded with their walls inside: the same bytes, its"
-                         & " strips its own still, nothing more to lay");
-                  Set_Square_Outside (True);
-               end;
-            end;
-         end;
-      end loop;
-      --  a square's stair in a corner of the zone, not at the middle of its side: **the rule kept
-      --  behind its switch, off** (Set_Square_Stair_Corner, --square-stair-corner).  It was built on
-      --  his "The path level at one corner is great, move the stair to the opposite corner instead of
-      --  the center, if a stair is to be had it's to be at the corner of the zone", read as a
-      --  square's; he meant the stockyard's (John, 2026-11-21, evening: "No let's go back to square
-      --  stair middle, I was talking about the stockyard having the stair in the corner rather than
-      --  the middle").  These are its checks, each with the switch on.
-      declare
-         --  The way between the path before the stair that side Sd has at Spot and the fire, there and
-         --  back, in metres (under 0: none): from the middle of that side's path, moved along the side
-         --  to before the stair (where the walking map has no floor there, a quarter metre further in).
-         function Stair_Way (Aslant : Boolean; Sd : Positive; Spot : Stair_Spot) return Float is
-            Ex  : constant Float := (if Aslant then 1.0 / Sqrt (2.0) else 1.0);
-            Ey  : constant Float := (if Aslant then 1.0 / Sqrt (2.0) else 0.0);
-            Mid : constant Vec3 := Square_Path_Middle (Sd);
-            Ax  : constant Float := (if Sd <= 2 then -Ey else Ex);          --  (along the side)
-            Ay  : constant Float := (if Sd <= 2 then Ex else Ey);
-            function Length (Rt : Castle.Nav.Route) return Float is
-               D : Float := 0.0;
-            begin
-               for K in 2 .. Rt.N loop
-                  D := D + Flat (Rt.Pts (K).P, Rt.Pts (K - 1).P);
-               end loop;
-               return D;
-            end Length;
-         begin
-            for Try in 0 .. 6 loop
-               declare
-                  T : constant Float := (if Spot = At_High then 1.0 else -1.0) * (4.9 - 0.25 * Float (Try));
-                  X : constant Float := Mid.X + T * Ax;
-                  Y : constant Float := Mid.Y + T * Ay;
-                  Z : constant Float := Castle.Nav.Surface_Z (X, Y);
-               begin
-                  if Z >= 0.0 then
-                     declare
-                        To_Fire : constant Castle.Nav.Route := Castle.Nav.Plan ((X, Y, Z), Stake);
-                        Back    : constant Castle.Nav.Route := Castle.Nav.Plan (Stake, (X, Y, Z));
-                     begin
-                        return (if Castle.Nav."=" (To_Fire.Result, Castle.Nav.Found)
-                                  and then Castle.Nav."=" (Back.Result, Castle.Nav.Found)
-                                then Length (To_Fire) + Length (Back) else -1.0);
-                     end;
-                  end if;
-               end;
-            end loop;
-            return -2.0;
-         end Stair_Way;
-         --  What stands by a corner of the floor, 3 m each way of it and all the path and strip
-         --  outside: every block column's top and what it is made of.
-         type Corner_Look is array (-12 .. 11, -12 .. 11) of Integer;
-         function Look (Cx, Cy, Sx, Sy : Integer) return Corner_Look is
-            L : Corner_Look;
-         begin
-            for A in L'Range (1) loop
-               for C in L'Range (2) loop
-                  declare
-                     Bx : constant Integer := Cx - Sx * A;       --  (A, C: block columns in from the corner; under 0: outside)
-                     By : constant Integer := Cy - Sy * C;
-                     T  : constant Integer := Top_B (Bx, By);
-                  begin
-                     L (A, C) := T * 64 + Material'Pos (Get (Bx, By, T));
-                  end;
-               end loop;
-            end loop;
-            return L;
-         end Look;
-      begin
-         --  squarely, a bank even along its east side and one under its west: a stair at an end of each,
-         --  in corners diagonally across; its middle on an even block corner north, and an odd one
-         for Try in 1 .. 2 loop
-            Rising_Land (Corner => True);
-            Found (38.1, (if Try = 1 then 32.2 else 32.45), 0);
-            declare
-               My : constant Float := (if Try = 1 then 32.25 else 32.5);
-               X0 : constant Integer := B (38.0 + 0.01);
-               Y0 : constant Integer := B (My + 0.01);
-               Wide : constant Integer := (if (Y0 + 22) mod 2 = 0 then 4 else 5);
-               W0, W1 : Walls_View;
-               Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural;
-               --  (the columns of the floor off its level: east of its middle and west, the rows they are in)
-               E_Lo, W_Lo : Integer := Integer'Last;
-               E_Hi, W_Hi : Integer := Integer'First;
-               E_N, W_N : Natural := 0;
-               Steps_Ok : Boolean := True;
-               East_M, West_M : Float;
-            begin
-               Build_Camp_Now;
-               Build_Paths_Now;
-               W0 := Square_Walls_State;
-               Read_Plan;
-               Build_Walls_Now;
-               Run (2);
-               W1 := Square_Walls_State;
-               Compare (38.0, My, False, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-               for Bx in X0 - 22 .. X0 + 21 loop
-                  for By in Y0 - 22 .. Y0 + 21 loop
-                     if Plan (Bx, By).Top /= None and then Plan (Bx, By).Top /= Level then
-                        if Bx >= X0 then
-                           E_Lo := Integer'Min (E_Lo, By);
-                           E_Hi := Integer'Max (E_Hi, By);
-                           E_N := E_N + 1;
-                           --  (a block a step: each column a block under the one outside it, of stone)
-                           Steps_Ok := Steps_Ok
-                             and then Plan (Bx, By).Top = (if Bx = X0 + 21 then Top_B (X0 + 22, By) else Plan (Bx + 1, By).Top) - 1
-                             and then Get (Bx, By, Plan (Bx, By).Top) = Fieldstone;
-                        else
-                           W_Lo := Integer'Min (W_Lo, By);
-                           W_Hi := Integer'Max (W_Hi, By);
-                           W_N := W_N + 1;
-                           Steps_Ok := Steps_Ok
-                             and then Plan (Bx, By).Top = (if Bx = X0 - 22 then Top_B (X0 - 23, By) else Plan (Bx - 1, By).Top) + 1
-                             and then Get (Bx, By, Plan (Bx, By).Top) = Fieldstone;
-                        end if;
-                     end if;
-                  end loop;
-               end loop;
-               East_M := Stair_Way (False, 1, At_Low);
-               West_M := Stair_Way (False, 2, At_High);
-               Check (R.Done and then W0.Stairs = 2 and then W0.Stair_At = [At_Low, At_High, No_Stair, No_Stair]
-                      and then W0.Stairs_Lost = 0 and then W0.Stairs_Shared = 0 and then W0.Too_High = 0
-                      and then E_N > 0 and then W_N > 0
-                      and then E_Lo = Y0 - 22 and then E_Hi = Y0 - 23 + Wide and then (E_Hi - 3) mod 2 = 0
-                      and then W_Hi = Y0 + 21 and then W_Lo = Y0 + 22 - Wide and then W_Lo mod 2 = 0
-                      and then Steps_Ok
-                      and then Plan (X0 + 21, Y0).Top = Level and then Plan (X0 - 22, Y0).Top = Level,
-                      "squarely, a bank even along its east side and one under its west"
-                      & (if Try = 1 then "" else ", its middle a block north") & ": a stair at an end of each, the east"
-                      & " side's in the south-east corner and the west side's in the north-west, diagonally across; "
-                      & Img (Wide) & " block columns wide from the floor's corner (rows " & Img (E_Lo - (Y0 - 22)) & " to "
-                      & Img (E_Hi - (Y0 - 22)) & " of its 44 east, " & Img (W_Lo - (Y0 - 22)) & " to " & Img (W_Hi - (Y0 - 22))
-                      & " west), its inner four two whole cells of the walking map, a block a step (" & Img (E_N) & " and "
-                      & Img (W_N) & " columns off the floor's level), its treads of stone; nothing at the middle of"
-                      & " either side");
-               Check (W1.Stone_Left = 0 and then W1.Dig_Left = 0 and then W1.Inside = 0 and then Off = 0 and then Unlaid = 0
-                      and then Stray = 0 and then Floor_Off = 0 and then Floor_Stone = 0 and then Pits_By (38.0, My) = 0
-                      and then East_M in 10.0 .. 24.0 and then West_M in 10.0 .. 24.0,
-                      "built: every column as planned (" & Img (Off) & " off, " & Img (Unlaid) & " rows unlaid, " & Img (Stray)
-                      & " astray), none of the floor but the two corners off its level or stone (" & Img (Floor_Off) & ", "
-                      & Img (Floor_Stone) & "), no pit; from the path before each stair to the fire and back "
-                      & Img (East_M, 1) & " and " & Img (West_M, 1) & " m");
-            end;
-         end loop;
-         --  squarely on ground rising to the north-east: the path comes in level at the north-west and
-         --  south-east corners, and every side is banked at its middle.  With the stair at the middle,
-         --  four; in a corner, the east side's and the north side's are one stair in the north-east
-         --  corner, the west's and the south's one in the south-west.  And what he praised is the
-         --  measure: by the two level corners every block is what it is with the stairs at the middles.
-         declare
-            X0 : constant Integer := B (38.0 + 0.01);
-            Y0 : constant Integer := B (32.25 + 0.01);
-            type Looks is array (Boolean, 1 .. 2) of Corner_Look;
-            L  : Looks;
-            W  : array (Boolean) of Walls_View;
-            St : array (Boolean) of Stair_Sites;
-            Left : array (Boolean) of Natural := [others => 1];
-            Pits : array (Boolean) of Natural := [others => 1];
-            Differ : Natural := 0;
-            Ne_M, Sw_M : Float := -9.0;
-         begin
-            for Corner in Boolean loop
-               Rising_Land (Rise_M => 1.3, Diagonal => True, Corner => Corner);
-               Found (38.1, 32.2, 0);
-               Build_Camp_Now;
-               Build_Paths_Now;
-               W (Corner) := Square_Walls_State;
-               St (Corner) := Square_Stair_Sites;
-               Build_Walls_Now;
-               Run (2);
-               Left (Corner) := Square_Walls_State.Stone_Left + Square_Walls_State.Dig_Left + Square_Walls_State.Inside;
-               Pits (Corner) := Pits_By (38.0, 32.25);
-               L (Corner, 1) := Look (X0 - 22, Y0 + 21, -1, 1);       --  (the north-west corner of the floor)
-               L (Corner, 2) := Look (X0 + 21, Y0 - 22, 1, -1);       --  (the south-east)
-               if Corner then
-                  Ne_M := Stair_Way (False, 3, At_High);
-                  Sw_M := Stair_Way (False, 4, At_Low);
-               end if;
-            end loop;
-            for K in 1 .. 2 loop
-               for A in Corner_Look'Range (1) loop
-                  for C in Corner_Look'Range (2) loop
-                     if L (True, K) (A, C) /= L (False, K) (A, C) then
-                        Differ := Differ + 1;
-                     end if;
-                  end loop;
-               end loop;
-            end loop;
-            Check (R.Done and then W (False).Stairs = 4
-                   and then W (False).Stair_At = [At_Middle, At_Middle, At_Middle, At_Middle]
-                   and then W (True).Stairs = 2 and then W (True).Stair_At = [No_Stair, No_Stair, At_High, At_Low]
-                   and then W (True).Stairs_Shared = 2 and then W (True).Stairs_Lost = 0
-                   and then (St (True) (2, At_High).Level or else St (True) (3, At_Low).Level)
-                   and then (St (True) (1, At_Low).Level or else St (True) (4, At_High).Level)
-                   and then St (True) (1, At_High).Takes and then St (True) (3, At_High).Takes
-                   and then St (True) (2, At_Low).Takes and then St (True) (4, At_Low).Takes
-                   and then not St (True) (1, At_Low).Takes and then not St (True) (3, At_Low).Takes
-                   and then Left (True) = 0 and then Left (False) = 0 and then Pits (True) = 0 and then Pits (False) = 0
-                   and then Ne_M in 10.0 .. 26.0 and then Sw_M in 10.0 .. 26.0,
-                   "squarely on ground rising to the north-east, its path level at the north-west and south-east"
-                   & " corners: with the stair at the middle of its side (Set_Square_Stair_Corner off) four, one a"
-                   & " side; in the corner each side's stair is at the end away from its level end, the opposite"
-                   & " corner, the east and north sides' one stair in the north-east corner (a bank of"
-                   & St (True) (3, At_High).Least_B'Image & " to" & St (True) (3, At_High).Most_B'Image
-                   & " blocks) and the west and south sides' one in the south-west (" & Img (W (True).Stairs_Shared)
-                   & " sides' stairs another side's); built whole, no pit; from the path before them to the fire and"
-                   & " back " & Img (Ne_M, 1) & " and " & Img (Sw_M, 1) & " m");
-            Check (Differ = 0,
-                   "what he praised is the measure: within 3 m of the two level corners, and over their strips and"
-                   & " paths, every block column stands as high and of the same stuff with the stairs in the corners"
-                   & " as with the stairs at the middles (" & Img (Differ) & " of 1,152 differ)");
-         end;
-         --  a corner that is a level way in on one side only.  On the flat, the ground west of the
-         --  square raised, and its south side's path left level to the corner: the west side is
-         --  banked from end to end and the south side comes in level where they meet.  First with
-         --  both ends of the west side taking a stair (three blocks at the south end, five at the
-         --  north, where the north side's path is raised too): it stands at the north end, the
-         --  opposite corner from the level one, though the bank is higher there.  Then with the
-         --  ground at the north end raised a block only (the path there is brought level with the
-         --  floor: no bank at all, as the check's own line prints): it stands at the south end all
-         --  the same, beside the level way in, and is counted.
-         for Try in 1 .. 2 loop
-            Rising_Land (Rise_M => 100.0, Corner => True);
-            if Try = 1 then
-               Fill (26.0, 20.0, 32.5, 32.25, Ground_Row, Ground_Row + 2, Dirt);
-               Fill (26.0, 32.25, 32.5, 44.0, Ground_Row, Ground_Row + 4, Dirt);
-               Fill (32.5, 37.75, 35.0, 44.0, Ground_Row, Ground_Row + 4, Dirt);
-            else
-               Fill (26.0, 20.0, 32.5, 35.75, Ground_Row, Ground_Row + 2, Dirt);
-               Fill (26.0, 35.75, 32.5, 44.0, Ground_Row, Ground_Row + 1, Dirt);
-            end if;
-            Changed_World;
-            Found (38.1, 32.2, 0);
-            declare
-               W0, W1 : Walls_View;
-               St : Stair_Sites;
-               Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural;
-               Way : Float;
-            begin
-               Build_Camp_Now;
-               Build_Paths_Now;
-               W0 := Square_Walls_State;
-               St := Square_Stair_Sites;
-               Read_Plan;
-               Build_Walls_Now;
-               Run (2);
-               W1 := Square_Walls_State;
-               Compare (38.0, 32.25, False, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-               Way := Stair_Way (False, 2, (if Try = 1 then At_High else At_Low));
-               Check (R.Done and then St (2, At_Low).Takes and then St (2, At_Middle).Takes
-                      and then St (2, At_High).Takes = (Try = 1)
-                      and then St (4, At_Low).Level and then St (3, At_Low).Level = (Try = 2)
-                      and then (Try = 2 or else St (2, At_Low).Most_B < St (2, At_High).Most_B)
-                      and then W0.Stairs = 1
-                      and then W0.Stair_At = [No_Stair, (if Try = 1 then At_High else At_Low), No_Stair, No_Stair]
-                      and then W0.Stairs_By_Level = (if Try = 1 then 0 else 1) and then W0.Stairs_Lost = 0
-                      and then W1.Stone_Left = 0 and then W1.Dig_Left = 0 and then W1.Inside = 0 and then Off = 0
-                      and then Unlaid = 0 and then Stray = 0 and then Floor_Off = 0 and then Floor_Stone = 0
-                      and then Pits_By (38.0, 32.25) = 0 and then Way in 10.0 .. 30.0,
-                      (if Try = 1
-                       then "a side banked from end to end (" & Img (St (2, At_Low).Most_B) & " blocks at one end, "
-                            & Img (St (2, At_High).Most_B) & " at the other, both taking a stair), the next side's path"
-                            & " level where they meet at its lower end: the stair stands at the far end from that"
-                            & " corner, against the higher bank, not beside the level way in"
-                       else "a side with one end only that takes a stair (" & Img (St (2, At_Low).Most_B) & " blocks; "
-                            & Img (St (2, At_High).Most_B) & " at the other), the next side's path level where they meet"
-                            & " there: the stair stands at that end all the same, beside the level way in, and is"
-                            & " counted (" & Img (W0.Stairs_By_Level) & ")")
-                      & "; built whole, none of the floor off its level or stone but the stair's corner, no pit; from"
-                      & " the path before it to the fire and back " & Img (Way, 1) & " m");
-            end;
-         end loop;
-         --  aslant, a bank even along its north-east side and one under its south-west
-         Rising_Land (Diagonal => True, Corner => True);
-         Found (38.1, 32.2, 1);
-         declare
-            W0, W1 : Walls_View;
-            Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural;
-            Up_M, Down_M : Float;
-         begin
-            Build_Camp_Now;
-            Build_Paths_Now;
-            W0 := Square_Walls_State;
-            Read_Plan;
-            Build_Walls_Now;
-            Run (2);
-            W1 := Square_Walls_State;
-            Compare (38.0, 32.25, True, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-            Up_M := Stair_Way (True, 1, At_Low);
-            Down_M := Stair_Way (True, 2, At_High);
-            Check (R.Done and then W0.Stairs = 2 and then W0.Stair_At = [At_Low, At_High, No_Stair, No_Stair]
-                   and then W1.Stone_Left = 0 and then W1.Dig_Left = 0 and then W1.Inside = 0 and then Off = 0
-                   and then Unlaid = 0 and then Stray = 0 and then Floor_Off = 0 and then Floor_Stone = 0
-                   and then Pits_By (38.0, 32.25) = 0 and then Up_M in 10.0 .. 26.0 and then Down_M in 10.0 .. 26.0,
-                   "aslant, a bank even along its north-east side and one under its south-west: the first side's stair"
-                   & " in the floor's east corner and the other's in its west, diagonally across; built, every column"
-                   & " as planned, none of the floor but those two corners off its level or stone (" & Img (Floor_Off)
-                   & ", " & Img (Floor_Stone) & "), no pit; from the path before each to the fire and back "
-                   & Img (Up_M, 1) & " and " & Img (Down_M, 1) & " m");
-         end;
-         --  a square with its walls on its own edge keeps its stair at the middle: the wall of the side
-         --  it would meet in a corner stands on the floor's outermost columns there
-         Rising_Land (Outside => False, Corner => True);
-         Found (38.1, 32.2, 0);
-         Build_Camp_Now;
-         Build_Paths_Now;
-         Check (Square_Stair_Corner and then not Square_Is_Outside
-                and then Square_Walls_State.Stair_At = [At_Middle, At_Middle, No_Stair, No_Stair],
-                "(a square founded with its walls on its own edge, --square-walls-inside, keeps its stair at the"
-                & " middle of its side, as squares were)");
-      end;
-      --  aslant, a strip is two rings or none: a path at 45 degrees that a stockpile or a turned house
-      --  can lie along runs on every other diagonal of the block grid.  (With a ring a lift, two sides
-      --  that met with strips an odd number apart had lines that crossed at the middle of a block's
-      --  edge; a stockpile held by such a side was refused, "it overlaps a path", or put down along a
-      --  path of its own 18 cm beside the square's.  Found 2026-11-21 at four of seven angled squares
-      --  with a strip, by the band that starved for want of its stockpile.)
-      declare
-         Found_One : Boolean := False;
-         Tried, Odd : Natural := 0;
-         Rises  : constant array (1 .. 4) of Float := [2.0, 1.5, 3.0, 1.0];
-         Places : constant array (1 .. 5) of Float := [34.0, 36.0, 38.0, 40.0, 33.0];
-      begin
-         for Rise of Rises loop
-            for Mx of Places loop
-               Rising_Land (Rise_M => Rise);
-               declare
-                  P : constant Square_Plan := Plan_Square ((Mx + 0.1, 32.2, Ground_M), 1);
-               begin
-                  if P.Ok then
-                     Tried := Tried + 1;
-                     if (for some S in 1 .. 4 => P.Strip (S) not in 0 | 2) then
-                        Odd := Odd + 1;
-                     end if;
-                  end if;
-                  --  (the first with a strip on one side and none on the next: founded, a stockpile held
-                  --  by each side)
-                  if P.Ok and then not Found_One
-                    and then (P.Strip (1) /= P.Strip (3) or else P.Strip (3) /= P.Strip (2) or else P.Strip (2) /= P.Strip (4))
-                  then
-                     Found_One := True;
-                     Found (Mx + 0.1, 32.2, 1);
-                     Build_Camp_Now;
-                     Build_Paths_Now;
-                     declare
-                        On_Corners, Along : Natural := 0;
-                        --  (held eight and a half metres east or west and north or south of its middle, its
-                        --  path's way that side's: north-east, north-west, south-west, south-east)
-                        Dx : constant array (1 .. 4) of Float := [1.0, -1.0, -1.0, 1.0];
-                        Dy : constant array (1 .. 4) of Float := [1.0, 1.0, -1.0, -1.0];
-                        Way : constant array (1 .. 4) of Way_Index := [7, 1, 3, 5];
-                     begin
-                        for K in 1 .. Path_Count loop
-                           declare
-                              A : constant Vec3 := Path_End (K, Second => False);
-                              Z : constant Vec3 := Path_End (K, Second => True);
-                           begin
-                              if abs (A.X * 4.0 - Float'Rounding (A.X * 4.0)) < 0.001
-                                and then abs (A.Y * 4.0 - Float'Rounding (A.Y * 4.0)) < 0.001
-                                and then abs (Z.X * 4.0 - Float'Rounding (Z.X * 4.0)) < 0.001
-                                and then abs (Z.Y * 4.0 - Float'Rounding (Z.Y * 4.0)) < 0.001
-                              then
-                                 On_Corners := On_Corners + 1;
-                              end if;
-                           end;
-                        end loop;
-                        for D in 1 .. 4 loop
-                           declare
-                              B : constant Box_Plan :=
-                                Plan_Box (Stockpile_Box, (Mx + 8.5 * Dx (D), 32.25 + 8.5 * Dy (D), Ground_M), Way (D));
-                           begin
-                              if B.Where.Snap in Along_Path | At_End and then B.New_Path_M < 0.01 then
-                                 Along := Along + 1;
-                              end if;
-                           end;
-                        end loop;
-                        Check (R.Done and then Path_Count = 4 and then On_Corners = 4 and then Along = 4
-                               and then Square_Walls_State.Unready = 0,
-                               "aslant, rings kept " & Strips_Img (P.Strip) & ": each of the four stretches of its path"
-                               & " begins and ends on a corner of blocks (" & Img (On_Corners) & "), and a stockpile held"
-                               & " by each side lies along that side's own path, none of its path new (" & Img (Along)
-                               & " of four)");
-                     end;
-                  end if;
-               end;
-            end loop;
-         end loop;
-         Check (Found_One and then Tried >= 8 and then Odd = 0,
-                "of " & Img (Tried) & " angled squares planned on four rises every strip is two rings or none ("
-                & Img (Odd) & " with any other)");
-      end;
-      --  housing pulled along a walled side: the strip is nobody's to zone (pulled with a row toward the
-      --  square it took the strip, eighty block columns of it along ten metres; the strip was then not
-      --  laid as path where it should be and the wall stood on housing)
-      declare
-         Zoned, Housing : array (Pull_Rows) of Natural := [others => 0];
-         Left_After : Natural := 0;
-      begin
-         for Rows in Pull_Rows loop
-            Rising_Land (Rise_M => 2.0);
-            Found (36.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now;
-            --  (along its north side's path, which lies a ring further out: a strip between it and the floor)
-            Perform ((What => Pull_Housing, By => The_Player, Begun => (32.0, 38.5, Ground_M),
-                      Pulled_To => (40.0, 38.5, Ground_M), Rows => Rows), R);
-            Build_Walls_Now;
-            Zoned (Rows) := Square_Walls_State.Strip_Zoned;
-            Left_After := Left_After + Square_Walls_State.Stone_Left + Square_Walls_State.Dig_Left;
-            for Z in 1 .. Zone_Count loop
-               if Zone_At (Z).Kind = Habitation_Zone then
-                  Housing (Rows) := Housing (Rows) + Zone_At (Z).Blocks;
-               end if;
-            end loop;
-         end loop;
-         Check (Square_Strips_Now (3) = 1 and then (for all Rows in Pull_Rows => Zoned (Rows) = 0)
-                and then Housing (Both_Sides) > 200
-                and then (Housing (Side_Begun) = 0) /= (Housing (Other_Side) = 0)
-                and then Housing (Both_Sides) = Natural'Max (Housing (Side_Begun), Housing (Other_Side))
-                and then Left_After = 0,
-                "housing pulled along a walled side, a row this side, the other, and both: no block column of the"
-                & " strip is taken (" & Img (Zoned (Side_Begun)) & ", " & Img (Zoned (Other_Side)) & ", "
-                & Img (Zoned (Both_Sides)) & "); the row away from the square is zoned (" & Img (Housing (Both_Sides))
-                & " block columns), the row toward it has no ground, as beside a floor; the walls are built whole");
-      end;
-      --  a square founded with its walls inside keeps them there: saved, loaded under the rule
-      Rising_Land (Outside => False);
-      Found (38.1, 32.2, 0);
-      declare
-         P : constant Boolean := not Square_Is_Outside and then Square_Strips_Now = [0, 0, 0, 0];
-         W0 : Walls_View;
-         Ok : Boolean;
-      begin
-         Build_Camp_Now;
-         Build_Paths_Now;
-         W0 := Square_Walls_State;
-         declare
-            Data : constant Bytes := Save;
-         begin
-            Set_Square_Outside (True);
-            Load (Data, Ok);
-            Check (P and then Ok and then Save = Data and then not Square_Is_Outside and then Square_Walls_State = W0
-                   and then not W0.Outside and then W0.Columns > 100,
-                   "(with Set_Square_Outside off, --square-walls-inside: founded with its walls on its own edge,"
-                   & W0.Columns'Image & " block columns of its floor wall, ledge or stair; saved, and loaded under the"
-                   & " rule: the same bytes and the same plan: a square keeps the rule it was founded under)");
-         end;
-      end;
-      --  the path as laid asks more than was kept: a bank raised beside a square founded on level
-      --  ground (no strip on any side), and one raised higher beside a side with one ring kept
-      for Try in 1 .. 2 loop
-         Rising_Land (Rise_M => (if Try = 1 then 40.0 else 2.0));
-         Found ((if Try = 1 then 20.1 else 36.1), 32.2, 0);
-         declare
-            Mx : constant Float := (if Try = 1 then 20.0 else 36.0);
-            Kept : constant Square_Strips := Square_Strips_Now;
-            W0, W1 : Walls_View;
-            Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural;
-         begin
-            --  (east of it, from its floor's edge out: the ground raised)
-            Fill (Mx + 5.5, 26.0, Mx + 9.0, 38.5, Ground_Row, Ground_Row + (if Try = 1 then 2 else 9), Dirt);
-            Changed_World;
-            Build_Camp_Now;
-            Build_Paths_Now;
-            W0 := Square_Walls_State;
-            Read_Plan;
-            Build_Walls_Now;
-            Run (2);
-            W1 := Square_Walls_State;
-            Compare (Mx, 32.25, False, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-            if Try = 1 then
-               Check (R.Done and then Kept = [0, 0, 0, 0] and then W0.Need (1) >= 1 and then W0.Unwalled > 20
-                      and then W1.Stone_Left = 0 and then W1.Dig_Left = 0 and then W1.Inside = 0
-                      and then Floor_Off = 0 and then Floor_Stone = 0 and then Pits_By (Mx, 32.25) = 0,
-                      "a bank raised beside a square founded with no strip on that side: its path as laid asks"
-                      & W0.Need (1)'Image & " ring; the bank is left earth along" & W0.Unwalled'Image
-                      & " block columns of the floor's edge, nothing is counted as left to lay, and none of the floor"
-                      & " is taken for it (" & Img (Floor_Off) & " off its level, " & Img (Floor_Stone) & " stone)");
-            else
-               Check (R.Done and then Kept (1) in 1 .. 2 and then W0.Need (1) > Kept (1) and then W0.Short > 20
-                      and then W1.Stone_Left = 0 and then W1.Dig_Left = 0 and then W1.Inside = 0 and then Off = 0
-                      and then Unlaid = 0 and then Floor_Off = 0 and then Floor_Stone = 0 and then Pits_By (Mx, 32.25) = 0,
-                      "a bank raised higher beside a side with" & Kept (1)'Image & " ring kept: its path as laid asks"
-                      & W0.Need (1)'Image & "; the wall stands steeper in the rings it has (" & Img (W0.Short)
-                      & " block columns of it take more than a lift), every column as planned, none of the floor taken,"
-                      & " no pit");
-            end if;
-         end;
-      end loop;
-      --  the band builds them
-      for Way in 0 .. 1 loop
-         Rising_Land (Sources => True, Diagonal => Way = 1);
-         Found (38.1, 32.2, Way);
-         declare
-            W0, W1 : Walls_View;
-            Done_At, No_Way, In_Wall, Pits, Wall_Hands_Most : Natural := 0;
-            Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural;
-            Saved_Ok : Boolean := True;
-            Halfway  : Boolean := False;
-         begin
-            Build_Camp_Now;
-            Build_Paths_Now;
-            Stoke (400.0);                             --  (its fire lit: the walls wait for that)
-            Run (1);
-            W0 := Square_Walls_State;
-            Read_Plan;
-            for S in 1 .. 14_000 loop
-               Run (1);
-               declare
-                  Hands : Natural := 0;
-               begin
-                  for I in 1 .. Members loop
-                     declare
-                        W : constant Vec3 := Where (I);
-                     begin
-                        if not Castle.Nav."=" (Castle.Nav.Plan (W, Stake).Result, Castle.Nav.Found) then
-                           No_Way := No_Way + 1;
-                        end if;
-                        if Get (B (W.X), B (W.Y), B (W.Z + 0.05) + 2) = Fieldstone
-                          or else Get (B (W.X), B (W.Y), B (W.Z + 0.05) + 3) = Fieldstone
-                        then
-                           In_Wall := In_Wall + 1;
-                        end if;
-                        if Ada.Strings.Fixed.Index (Status (I), "the square's wall") > 0 then
-                           Hands := Hands + 1;
-                        end if;
-                     end;
-                  end loop;
-                  Wall_Hands_Most := Natural'Max (Wall_Hands_Most, Hands);
-               end;
-               if S mod 20 = 0 then
-                  Pits := Pits + Pits_By (38.0, 32.25);
-               end if;
-               if not Halfway and then Walls_Left in 1 .. W0.Stone_Left / 2 then
-                  Halfway := True;
-                  declare
-                     Data : constant Bytes := Save;
-                     Left : constant Natural := Walls_Left;
-                     Ok   : Boolean;
-                  begin
-                     Load (Data, Ok);
-                     Saved_Ok := Ok and then Save = Data;
-                     Run (1);
-                     Saved_Ok := Saved_Ok and then Walls_Left <= Left and then Walls_Left + 4 * Wall_Per_Stone >= Left;
-                  end;
-               end if;
-               if Square_Walls_State.Stone_Left = 0 and then Square_Walls_State.Dig_Left = 0 then
-                  Done_At := S;
-                  exit;
-               end if;
-            end loop;
-            Run (30);
-            W1 := Square_Walls_State;
-            Compare (38.0, 32.25, Way = 1, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-            Check (R.Done and then W0.Outside and then W0.Stone_Left > 200 and then Done_At > 0 and then No_Way = 0
-                   and then In_Wall = 0 and then Pits = 0 and then W1.Stone_Left = 0 and then Off = 0 and then Unlaid = 0
-                   and then Stray = 0 and then Floor_Off = 0 and then Floor_Stone = 0 and then W1.Inside = 0
-                   and then Halfway and then Saved_Ok and then Wall_Hands_Most in 1 .. 6
-                   and then (for all I in 1 .. Members => Carried (I) = 0),
-                   (if Way = 0 then "squarely" else "aslant") & ", built by the band:" & W0.Stone_Left'Image
-                   & " blocks of stone laid in" & Done_At'Image & " colony seconds (" & Img (Wall_Hands_Most)
-                   & " at it at the most); at every second each of the six has a way to the fire (" & Img (No_Way)
-                   & " without) and none stands in a wall (" & Img (In_Wall) & "); every twenty seconds no spot by it is a pit ("
-                   & Img (Pits) & "); half laid, it is saved and loaded to the same bytes and goes on; at the end"
-                   & " every column stands as planned (" & Img (Off) & " off, " & Img (Unlaid) & " rows unlaid, "
-                   & Img (Stray) & " blocks of stone astray), all of its floor is floor, and nobody is left holding stone");
-         end;
-      end loop;
-
-      --  A square with a tree on it is planned at the level it is founded at.  (Found by the gate's
-      --  debug scan of real places, 2026-11-21: the founding's level, Choose_Level's, counts the
-      --  ground under a tree's foot, two blocks down under its roots, among what is to be filled;
-      --  the plan's did not.  So three squares of 320 on seed 1 were founded a block lower than the
-      --  level their strips had been judged against, and one of them had a side with no strip kept
-      --  where a wall was wanted.)  On the flat, three trees on the floor, the south of the floor
-      --  two blocks lower over a column more each time: the level drops a block at some size, and
-      --  at every size the plan says the level the square is then founded at.  (With the plan's
-      --  level reckoned without the trees' feet it fails at the three sizes from the drop on.)
-      declare
-         Tried, Same, High, Low, First_Low : Natural := 0;
-      begin
-         for Hollow in 470 .. 495 loop
-            Rising_Land (Rise_M => 100.0);            --  (no rise within the meadow: flat)
-            for N in 0 .. Hollow - 1 loop             --  (the floor is block columns 106 .. 149 each way)
-               Set (106 + N mod 44, 106 + N / 44, Ground_Row - 1, Air);       --  (the meadow's top row)
-               Set (106 + N mod 44, 106 + N / 44, Ground_Row - 2, Air);
-               Set (106 + N mod 44, 106 + N / 44, Ground_Row - 3, Grass);
-            end loop;
-            for Z in Ground_Row - 2 .. Ground_Row + 12 loop        --  (trunks, rooted as a tree's is)
-               Set (128, 142, Z, Log);
-               Set (136, 138, Z, Log);
-               Set (120, 138, Z, Log);
-            end loop;
-            Changed_World;
-            declare
-               Pl : constant Square_Plan := Plan_Square ((32.0, 32.0, Ground_M), 0);
-               Founded_Row : Integer;
-            begin
-               Found (32.0, 32.0, 0);
-               Founded_Row := Integer (Float'Rounding (Camp_State.Floor_Z * 4.0)) - 1;
-               Tried := Tried + 1;
-               if Pl.Ok and then R.Done and then Pl.Level_Row = Founded_Row then
-                  Same := Same + 1;
-               end if;
-               if Founded_Row = Ground_Row - 1 then
-                  High := High + 1;
-               elsif Founded_Row = Ground_Row - 2 then
-                  Low := Low + 1;
-                  if First_Low = 0 then
-                     First_Low := Hollow;
-                  end if;
-               end if;
-            end;
-         end loop;
-         Check (Same = Tried and then High > 0 and then Low > 0 and then High + Low = Tried,
-                "three trees on its floor, the south of the floor two blocks lower: at each of" & Tried'Image
-                & " sizes of the lower part the plan says the level it is founded at (" & Img (Same)
-                & "); within them the level drops a block (" & Img (High) & " at the meadow's," & Low'Image
-                & " a block lower, from" & First_Low'Image & " columns)");
-      end;
-
-      --  A square whose middle lies under a tree is founded on the ground its plan read (found 2026-11-21,
-      --  measuring the stockyard against 323 real squares).  The plan's middle has the height of the
-      --  highest floor there, a bough of the crown; the stake was asked for near that height.  A sheet
-      --  of timber five metres over the middle of the meadow, as a crown's boughs lie: over the fire's
-      --  own block column (the stake's place was put on it, and the band arrived up there with it), and
-      --  over all of the middle's cell but that column (no ground was found within four metres, and
-      --  the square its plan had shown as taken was refused).
-      for Case_N in 1 .. 2 loop
-         for On in reverse Boolean loop
-            Rising_Land (Rise_M => 100.0);
-            Set_Fire_Ground (On);
-            Fill (28.5, 28.5, 35.5, 35.5, Ground_Row + 19, Ground_Row + 19, Log);
-            if Case_N = 2 then
-               Set (128, 128, Ground_Row + 19, Air);
-            end if;
-            Changed_World;
-            declare
-               Pl   : constant Square_Plan := Plan_Square ((32.0, 32.0, Ground_M), 0);
-               High : Natural := 0;
-            begin
-               Found (32.0, 32.0, 0);
-               if R.Done then
-                  for I in 1 .. Members loop
-                     if Where (I).Z > Ground_M + 1.0 then
-                        High := High + 1;
-                     end if;
-                  end loop;
-               end if;
-               if On then
-                  Check (Pl.Ok and then R.Done and then abs (Stake.Z - Ground_M) < 0.01 and then High = 0
-                         and then Members = 6,
-                         (if Case_N = 1 then "a bough five metres over its fire's own place"
-                          else "a bough over the middle but not over the fire's own block column")
-                         & ": planned, and founded on the ground under it (the stake's place "
-                         & Img (Stake.Z - Ground_M, 2) & " m over the meadow), the band on the ground round it ("
-                         & Img (High) & " of them over a metre up)");
-               elsif Case_N = 1 then
-                  Check (Pl.Ok and then R.Done and then Stake.Z > Ground_M + 4.0 and then High > 0,
-                         "(with Set_Fire_Ground off, --no-fire-ground, as it was: the stake's place is on the bough, "
-                         & Img (Stake.Z - Ground_M, 2) & " m up, and " & Img (High) & " of the band arrive up there)");
-               else
-                  Check (Pl.Ok and then not R.Done,
-                         "(with it off, as it was: the plan says yes and the founding refuses, '"
-                         & Why_Not ((What => Raise_Stake, By => The_Player, Stake_At => (32.0, 32.0, Ground_M),
-                                     As_Square => True, Stake_Way => 0), R) & "')");
-               end if;
-            end;
-         end loop;
-      end loop;
-      Set_Fire_Ground (True);
-
-      --  and a tree whose foot stands on the fire's own block column (it is felled before anything is
-      --  made there): the stake's place is the ground beside its foot, not its top and not the ground
-      --  under its roots
-      for On in reverse Boolean loop
-         Rising_Land (Rise_M => 100.0);
-         Set_Fire_Ground (On);
-         for Z in Ground_Row - 2 .. Ground_Row + 12 loop        --  (a trunk, rooted as a tree's is)
-            Set (128, 128, Z, Log);
-         end loop;
-         Changed_World;
-         declare
-            Pl : constant Square_Plan := Plan_Square ((32.0, 32.0, Ground_M), 0);
-         begin
-            Found (32.0, 32.0, 0);
-            if On then
-               Check (Pl.Ok and then R.Done and then abs (Stake.Z - Ground_M) < 0.01
-                      and then (for all I in 1 .. Members => Where (I).Z < Ground_M + 1.0),
-                      "a tree's foot on its fire's own place: planned, and founded on the ground beside the foot (the"
-                      & " stake's place " & Img (Stake.Z - Ground_M, 2) & " m over the meadow)");
-            else
-               Check (Pl.Ok and then (not R.Done or else abs (Stake.Z - Ground_M) > 0.4),
-                      "(with Set_Fire_Ground off, as it was: "
-                      & (if R.Done then "the stake's place " & Img (Stake.Z - Ground_M, 2) & " m off the meadow's level)"
-                         else "refused after its plan said yes)"));
-            end if;
-         end;
-      end loop;
-      Set_Fire_Ground (True);
-
-      --  The square's path stepped with stone (John, 2026-11-21: "we need to do something about having
-      --  the .5m jumps in the path around the square too"; of the ways put to him, 2026-11-22: "Steps
-      --  of stone", and "The only thing left to fix on the square is the path jumps").
-      Put_Line ("the square's path stepped with stone:");
-      declare
-         --  How its path steps, as it stands (For_Square_Path_Slices): quarter metres read and those
-         --  at the floor's level; steps of two blocks or more from one to the next, and those of them
-         --  where a level one meets one that is not; quarter metres with a tread of stone, those of
-         --  them not all stone at one row, and their columns of stone.
-         type Path_Read is record
-            Slices, Level, Jumps, At_End, Stone_Sl, Stone_Part, Stone_Cols : Natural := 0;
-         end record;
-         function Read_Path return Path_Read is
-            None : constant := Integer'First;
-            type Row is array (0 .. 127) of Integer;
-            Mid, Lo, Hi : array (1 .. 4) of Row := [others => [others => None]];
-            Pr : Path_Read;
-            procedure Note
-              (Side : Positive; Slice, Slices : Natural; Columns : Positive; Lowest, Middle, Highest : Integer; Stone : Natural)
-            is
-               pragma Unreferenced (Slices);
-            begin
-               Mid (Side) (Slice) := Middle;
-               Lo (Side) (Slice) := Lowest;
-               Hi (Side) (Slice) := Highest;
-               Pr.Slices := Pr.Slices + 1;
-               if Lowest = 0 and then Highest = 0 then
-                  Pr.Level := Pr.Level + 1;
-               end if;
-               if Stone > 0 then
-                  Pr.Stone_Sl := Pr.Stone_Sl + 1;
-                  Pr.Stone_Cols := Pr.Stone_Cols + Stone;
-                  if Stone < Columns or else Lowest /= Highest then
-                     Pr.Stone_Part := Pr.Stone_Part + 1;
-                  end if;
-               end if;
-            end Note;
-         begin
-            For_Square_Path_Slices (Note'Access);
-            for Sd in 1 .. 4 loop
-               for K in 0 .. 126 loop
-                  if Mid (Sd) (K) /= None and then Mid (Sd) (K + 1) /= None
-                    and then abs (Mid (Sd) (K + 1) - Mid (Sd) (K)) >= 2
-                  then
-                     Pr.Jumps := Pr.Jumps + 1;
-                     if (Lo (Sd) (K) = 0 and then Hi (Sd) (K) = 0) /= (Lo (Sd) (K + 1) = 0 and then Hi (Sd) (K + 1) = 0) then
-                        Pr.At_End := Pr.At_End + 1;
-                     end if;
-                  end if;
-               end loop;
-            end loop;
-            return Pr;
-         end Read_Path;
-         --  The ground by the square as it stands: every block column's top and what it is of.
-         type World is array (Plan'Range (1), Plan'Range (2)) of Integer;
-         type World_Access is access World;
-         procedure Look (W : World_Access) is
-         begin
-            for Bx in W'Range (1) loop
-               for By in W'Range (2) loop
-                  W (Bx, By) := Top_B (Bx, By) * 64 + Material'Pos (Get (Bx, By, Top_B (Bx, By)));
-               end loop;
-            end loop;
-         end Look;
-         function Differ (A, C : World_Access) return Natural is
-            N : Natural := 0;
-         begin
-            for Bx in A'Range (1) loop
-               for By in A'Range (2) loop
-                  if A (Bx, By) /= C (Bx, By) then
-                     N := N + 1;
-                  end if;
-               end loop;
-            end loop;
-            return N;
-         end Differ;
-         Stone_Pos : constant Integer := Material'Pos (Fieldstone);
-         Path_Pos  : constant Integer := Material'Pos (Footpath);
-         W_Off, W_On, W_Bouts, W_Mixed, W_Back : constant World_Access := new World;
-      begin
-         --  squarely and aslant on ground rising a block a metre: with the steps off the path stands
-         --  two or three blocks off the level stretch's end at once; with them on it goes there a block
-         --  a quarter metre, every tread of stone; the levelled stretch, the stairs and everything
-         --  but the steps and the strips beside them are what they were
-         for Try in 1 .. 2 loop
-            declare
-               Aslant : constant Boolean := Try = 2;
-               Way    : constant Way_Index := (if Aslant then 1 else 0);
-               Mx     : constant Float := 38.0;
-               My     : constant Float := 32.25;
-               Pr     : array (Boolean) of Path_Read;
-               W0, W1 : array (Boolean) of Walls_View;
-               Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural := 99;
-               Pits   : array (Boolean) of Natural := [others => 99];
-               Treads, Changed, Far, Floor_Changed, Level_Changed : Natural := 0;
-            begin
-               for Steps in Boolean loop
-                  Rising_Land (Rise_M => 1.0, Diagonal => Aslant);
-                  Set_Path_Steps (Steps);
-                  Found (Mx + 0.1, My - 0.05, Way);
-                  Build_Camp_Now;
-                  Build_Paths_Now;
-                  W0 (Steps) := Square_Walls_State;
-                  Read_Plan;
-                  Build_Walls_Now;
-                  Run (2);
-                  W1 (Steps) := Square_Walls_State;
-                  Pr (Steps) := Read_Path;
-                  Pits (Steps) := Pits_By (Mx, My);
-                  if Steps then
-                     Compare (Mx, My, Aslant, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-                     Look (W_On);
-                  else
-                     Look (W_Off);
-                  end if;
-               end loop;
-               --  (what differs between the two: a tread, a path column of stone where one of trodden earth
-               --  was; anything else no further than two block columns from a tread; nothing of the floor;
-               --  no column of the path that stood at the floor's level)
-               for Bx in World'Range (1) loop
-                  for By in World'Range (2) loop
-                     if W_On (Bx, By) mod 64 = Stone_Pos and then W_Off (Bx, By) mod 64 = Path_Pos then
-                        Treads := Treads + 1;
-                        if W_Off (Bx, By) / 64 = Level then
-                           Level_Changed := Level_Changed + 1;
-                        end if;
-                     end if;
-                  end loop;
-               end loop;
-               for Bx in World'Range (1) loop
-                  for By in World'Range (2) loop
-                     if W_On (Bx, By) /= W_Off (Bx, By) then
-                        Changed := Changed + 1;
-                        if Zone_On ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) = 1 then
-                           Floor_Changed := Floor_Changed + 1;
-                        end if;
-                        if not (for some Dx in -2 .. 2 =>
-                                  Bx + Dx in World'Range (1)
-                                  and then (for some Dy in -2 .. 2 =>
-                                              By + Dy in World'Range (2)
-                                              and then W_On (Bx + Dx, By + Dy) mod 64 = Stone_Pos
-                                              and then W_Off (Bx + Dx, By + Dy) mod 64 = Path_Pos))
-                        then
-                           Far := Far + 1;
-                        end if;
-                     end if;
-                  end loop;
-               end loop;
-               Check (R.Done and then Pr (False).At_End >= 2 and then Pr (False).Stone_Sl = 0
-                      and then W0 (False).Path_Steps = 0 and then W1 (False).Stone_Left = 0,
-                      (if Aslant then "aslant" else "squarely") & " on ground rising a block a metre, with the steps off"
-                      & " (--no-path-steps), as it was: of " & Img (Pr (False).Slices) & " quarter metres of its path "
-                      & Img (Pr (False).Level) & " lie at the floor's level, and the path stands two blocks or more off the"
-                      & " next quarter metre at " & Img (Pr (False).Jumps) & " places, " & Img (Pr (False).At_End)
-                      & " of them where a levelled stretch ends");
-               Check (W0 (True).Path_Steps > 0 and then W0 (True).Step_Slices > 0
-                      and then W1 (True).Stone_Left = 0 and then W1 (True).Dig_Left = 0 and then W1 (True).Path_Steps = 0
-                      and then Pr (True).At_End = 0 and then Pr (True).Jumps <= Pr (False).Jumps - Pr (False).At_End
-                      and then Pr (True).Level = Pr (False).Level and then Pr (True).Slices = Pr (False).Slices
-                      and then Pr (True).Stone_Sl = W0 (True).Step_Slices and then Pr (True).Stone_Part = 0
-                      and then Pr (True).Stone_Cols = W0 (True).Path_Steps and then Treads = Pr (True).Stone_Cols,
-                      "with them on: " & Img (W0 (True).Step_Slices) & " quarter metres are planned as steps ("
-                      & Img (W0 (True).Path_Steps) & " block columns), and built: the path stands two blocks or more off"
-                      & " the next quarter metre at " & Img (Pr (True).Jumps) & " places, " & Img (Pr (True).At_End)
-                      & " of them where a levelled stretch ends; every step all of stone at one row ("
-                      & Img (Pr (True).Stone_Sl) & " quarter metres, " & Img (Pr (True).Stone_Cols) & " treads); as many"
-                      & " quarter metres at the floor's level as before (" & Img (Pr (True).Level) & ")");
-               Check (Off = 0 and then Unlaid = 0 and then Stray = 0 and then Floor_Off = 0 and then Floor_Stone = 0
-                      and then Pits (True) = 0 and then Pits (False) = 0
-                      and then W0 (True).Stairs = W0 (False).Stairs and then W0 (True).Stair_At = W0 (False).Stair_At
-                      and then W1 (True).Stair_At = W0 (False).Stair_At and then W1 (False).Stair_At = W0 (False).Stair_At
-                      and then Floor_Changed = 0 and then Level_Changed = 0 and then Far = 0 and then Changed >= Treads,
-                      "built as planned (" & Img (Off) & " off, " & Img (Unlaid) & " rows unlaid, " & Img (Stray)
-                      & " astray), no pit; **the stairs stand where they stood** (" & Img (W0 (True).Stairs) & " of them),"
-                      & " no column of the floor differs from the square without the steps (" & Img (Floor_Changed)
-                      & "), none of the path that lay at the floor's level (" & Img (Level_Changed) & "); of "
-                      & Img (Changed) & " block columns that differ, " & Img (Treads) & " are treads and " & Img (Far)
-                      & " lie further than two block columns from one (the strips beside the steps go by them)");
-            end;
-         end loop;
-         --  no stair is made by the steps: the middle of a side, where its stair stands or would, is
-         --  left as the path lies.  (Whether a side has a stair is read from the path before its
-         --  middle metre: a bank of three blocks or more all across.  On the north side here the path
-         --  stands three blocks over the floor from a metre west of the middle on, but for one block
-         --  column before the middle that stands two: no stair.  A flight from the levelled stretch's
-         --  end reaches that quarter metre as its third; brought to one row, three, it made the bank
-         --  three all across, and a stair was planned at the middle of a side that had none, after the
-         --  steps were laid, with nothing counted as done: found at two of 323 real squares by
-         --  tools/square_sites.sh, whose walls then never came to an end.)
-         declare
-            W0, W1 : Walls_View;
-            Pr : Path_Read;
-            Mx : constant Float := 38.0;
-            My : constant Float := 32.25;
-         begin
-            Rising_Land (Rise_M => 100.0);
-            Set_Path_Steps (True);
-            for Bx in B (Mx - 1.0) .. B (Mx + 4.0) - 1 loop          --  (five metres of it, from a metre west of the middle)
-               for By in B (My + 5.5) .. B (My + 20.0) loop
-                  for Z in Ground_Row - 1 .. Ground_Row + 1 loop
-                     Set (Bx, By, Z, Dirt);
-                  end loop;
-                  Set (Bx, By, Ground_Row + 2, Grass);
-               end loop;
-            end loop;
-            Set (B (Mx - 0.5), B (My + 5.75), Ground_Row + 2, Air);          --  (one column a block lower, before the middle)
-            Set (B (Mx - 0.5), B (My + 5.75), Ground_Row + 1, Grass);
-            Changed_World;
-            Found (Mx + 0.1, My - 0.05, 0);
-            Build_Camp_Now;
-            Build_Paths_Now;
-            W0 := Square_Walls_State;
-            Build_Walls_Now;
-            Run (2);
-            W1 := Square_Walls_State;
-            Pr := Read_Path;
-            Check (R.Done and then Square_Strips_Now (3) = 1 and then W0.Stairs = 0 and then W0.Step_Slices = 4
-                   and then W1.Stairs = 0 and then W1.Stone_Left = 0 and then W1.Dig_Left = 0 and then W1.Path_Steps = 0
-                   and then Pr.Stone_Sl = 4 and then Pr.Stone_Part = 0 and then Pr.At_End = 0
-                   and then Get (B (Mx - 0.5), B (My + 5.75), Ground_Row + 1) = Footpath
-                   and then Get (B (Mx - 0.5), B (My + 5.75), Ground_Row + 2) = Air,
-                   "a bank of three blocks beside the middle of a side, one block column of it two: no stair before the"
-                   & " steps (" & Img (W0.Stairs) & "), a flight of two steps to it from either end (" & Img (Pr.Stone_Sl)
-                   & " quarter metres of stone), the quarter metre before the middle left as it lies, and no stair after they are laid ("
-                   & Img (W1.Stairs) & "); nothing left to lay (" & Img (W1.Stone_Left) & " blocks)");
-         end;
-         --  the same whoever builds what first: the walls and steps laid a stone at a time; the paths
-         --  laid last metre first; and the walls built when half the paths are laid, then the rest
-         declare
-            Pr_B, Pr_M, Pr_K : Path_Read;
-            Left_B, Left_M : Natural := 99;
-            D_Bouts, D_Mixed, D_Mixed_Off, D_Back, D_Back_Off : Natural := 0;
-            N : Natural := 0;
-         begin
-            --  (W_On holds the aslant square from the loop above: the square made squarely again, at once)
-            Rising_Land (Rise_M => 1.0);
-            Set_Path_Steps (True);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now;
-            Build_Walls_Now;
-            Run (2);
-            Look (W_On);
-            Rising_Land (Rise_M => 1.0);
-            Set_Path_Steps (True);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now;
-            while N < 20_000 and then (Square_Walls_State.Stone_Left > 0 or else Square_Walls_State.Dig_Left > 0) loop
-               Build_Walls_Now (Most => 1);
-               N := N + 1;
-            end loop;
-            Run (2);
-            Left_B := Square_Walls_State.Stone_Left + Square_Walls_State.Dig_Left;
-            Pr_B := Read_Path;
-            Look (W_Bouts);
-            D_Bouts := Differ (W_On, W_Bouts);
-            --  half the paths, the walls, the rest, the walls
-            Rising_Land (Rise_M => 1.0);
-            Set_Path_Steps (True);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now (Most => 26);
-            Build_Walls_Now;
-            Build_Paths_Now;
-            Build_Walls_Now;
-            Run (2);
-            Left_M := Square_Walls_State.Stone_Left + Square_Walls_State.Dig_Left;
-            Pr_M := Read_Path;
-            Look (W_Mixed);
-            D_Mixed := Differ (W_On, W_Mixed);
-            --  the paths laid backward (and the same with the steps off, for what the path itself does)
-            Rising_Land (Rise_M => 1.0);
-            Set_Path_Steps (True);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now (Backward => True);
-            Build_Walls_Now;
-            Run (2);
-            Pr_K := Read_Path;
-            Look (W_Back);
-            D_Back := Differ (W_On, W_Back);
-            Rising_Land (Rise_M => 1.0);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now (Backward => True);
-            Build_Walls_Now;
-            Run (2);
-            Look (W_Back);
-            Rising_Land (Rise_M => 1.0);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now;
-            Build_Walls_Now;
-            Run (2);
-            Look (W_Off);
-            D_Back_Off := Differ (W_Off, W_Back);
-            --  (and half the paths, the walls, the rest, with the steps off: what building a wall before
-            --  its corner's other path is laid does by itself)
-            Rising_Land (Rise_M => 1.0);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now (Most => 26);
-            Build_Walls_Now;
-            Build_Paths_Now;
-            Build_Walls_Now;
-            Run (2);
-            Look (W_Back);
-            D_Mixed_Off := Differ (W_Off, W_Back);
-            Check (Left_B = 0 and then D_Bouts = 0 and then Pr_B.At_End = 0 and then N > 50,
-                   "laid a stone at a time (" & Img (N) & " bouts: a step is dug only with the stone for its tread in"
-                   & " hand), the square stands as it does built at once: " & Img (D_Bouts) & " block columns differ");
-            Check (Left_M = 0 and then D_Mixed = D_Mixed_Off and then Pr_M.At_End = 0,
-                   "its walls built when half its path is laid, then the rest of the path and the rest of the walls: "
-                   & Img (D_Mixed) & " block columns differ from the square whose path was all laid first, as many as"
-                   & " with the steps off (" & Img (D_Mixed_Off) & ": a strip's corner walled by one side's path before"
-                   & " the other's is laid; the steps add nothing to it); no step of two blocks or more at a levelled"
-                   & " stretch's end (" & Img (Pr_M.At_End) & ")");
-            Check (D_Back = D_Back_Off and then Pr_K.At_End = 0,
-                   "its path laid last metre first: " & Img (D_Back) & " block columns differ from the square laid first"
-                   & " metre first, as many as with the steps off (" & Img (D_Back_Off) & ": the steps add nothing to what"
-                   & " the order of laying does to the path itself)");
-         end;
-         --  **a strip's column waits for the path it is planned against** (2026-11-22, later;
-         --  Set_Strip_Wait): the walls built when half the path's metres are laid, then the rest of
-         --  the path and the rest of the walls, against the square whose path was all laid first.  A
-         --  column of two sides' strips was walled by the side whose path was laid, and a column
-         --  beside a quarter metre that later became a step was capped a block over it; nothing
-         --  takes laid stone up.  Waiting, the square stands the same either way; and built in
-         --  order it is the square it was.
-         declare
-            D, Left : array (Boolean) of Natural := [others => 99];
-            D_Order : Natural := 99;
-         begin
-            for Wait in Boolean loop
-               Rising_Land (Rise_M => 1.0);
-               Set_Path_Steps (True);
-               Set_Strip_Wait (Wait);
-               Found (38.1, 32.2, 0);
-               Build_Camp_Now;
-               Build_Paths_Now;
-               Build_Walls_Now;
-               Run (2);
-               Look (if Wait then W_On else W_Off);
-               Rising_Land (Rise_M => 1.0);
-               Set_Path_Steps (True);
-               Set_Strip_Wait (Wait);
-               Found (38.1, 32.2, 0);
-               Build_Camp_Now;
-               Build_Paths_Now (Most => 26);
-               Build_Walls_Now;
-               Build_Paths_Now;
-               Build_Walls_Now;
-               Run (2);
-               Left (Wait) := Square_Walls_State.Stone_Left + Square_Walls_State.Dig_Left;
-               Look (W_Mixed);
-               D (Wait) := Differ ((if Wait then W_On else W_Off), W_Mixed);
-            end loop;
-            D_Order := Differ (W_On, W_Off);
-            Check (R.Done and then D (False) > 0 and then D (True) = 0 and then D_Order = 0
-                   and then Left (True) = 0 and then Left (False) = 0,
-                   "its walls built when half its path is laid, then the rest of the path and the rest of the walls: with"
-                   & " a strip's column walled as soon as one path beside it is laid (--no-strip-wait) " & Img (D (False))
-                   & " block columns differ from the square whose path was all laid first; **waiting for the path it is"
-                   & " planned against, none** (" & Img (D (True)) & "); nothing of the walls is left to lay either way, and"
-                   & " built in order the square is the square it was (" & Img (D_Order) & " block columns differ)");
-         end;
-         Set_Strip_Wait (False);
-         --  one standing on a quarter metre of path that is cut down to a step: on the step when the
-         --  bout is done (the laying has its guard, one who stands where a block goes; the digging
-         --  takes the ground from under whoever stands on it)
-         declare
-            Sx, Sy : Integer := 0;
-            Was, Planned : Integer := 0;
-            W : Vec3;
-         begin
-            Rising_Land (Rise_M => 1.0);
-            Set_Path_Steps (True);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now;
-            Run (1);
-            Read_Plan;
-            for Bx in Plan'Range (1) loop
-               for By in Plan'Range (2) loop
-                  if Sx = 0 and then Plan (Bx, By).Top /= None and then Get (Bx, By, Top_B (Bx, By)) = Footpath
-                    and then Top_B (Bx, By) >= Plan (Bx, By).Top + 2
-                    and then Zone_On ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) = 0
-                  then
-                     Sx := Bx;
-                     Sy := By;
-                     Was := Top_B (Bx, By);
-                     Planned := Plan (Bx, By).Top;
-                  end if;
-               end loop;
-            end loop;
-            Hold_Still (1, ((Float (Sx) + 0.5) * 0.25, (Float (Sy) + 0.5) * 0.25, Float (Was + 1) * 0.25), 600.0);
-            Build_Walls_Now;
-            W := Where (1);
-            Check (Sx > 0 and then Was - Planned = 2 and then Top_B (Sx, Sy) = Planned
-                   and then Get (Sx, Sy, Planned) = Fieldstone and then B (W.X) = Sx and then B (W.Y) = Sy
-                   and then abs (W.Z - Float (Planned + 1) * 0.25) < 0.01
-                   and then Castle.Nav."=" (Castle.Nav.Plan (W, Stake).Result, Castle.Nav.Found),
-                   "one standing on a quarter metre of path that is cut two blocks down to a step stands on the step"
-                   & " when the bout is done (" & Img (W.Z - Float (Planned + 1) * 0.25, 2) & " m over its tread), and has"
-                   & " its way to the fire");
-         end;
-         --  the band builds them, with the walls: stone prised off the boulder, a load at a time
-         --  (and again with the corners laid as one and stepped, 2026-11-22, later: the landings in
-         --  the square metres where two sides' paths cross are built by the band with the rest)
-         for Corners in Boolean loop
-         declare
-            W0, W1 : Walls_View;
-            Pr : Path_Read;
-            Done_At, No_Way, In_Wall, Pits : Natural := 0;
-            Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural;
-            Saved_Ok : Boolean := True;
-            Halfway  : Boolean := False;
-            Steps_0  : Natural := 0;
-            Far_Steps : Natural := 0;     --  (steps' columns 6.5 m or more east or north of the fire)
-            Landings, Part_Landings, Corner_Treads : Natural := 0;
-            W_Now : constant World_Access := new World;
-         begin
-            --  (rising a block every metre and a third to the north-east: banks, and strips, on all four
-            --  sides; the north and the east sides' paths lie past 6.5 m from the fire)
-            if Corners then
-               --  (level ground, the land beyond the floor's north-east corner three blocks higher: the east
-               --  and the north sides' levelled stretches run up to a corner that is not level, which is
-               --  made a landing a block up)
-               Rising_Land (Rise_M => 100.0, Sources => True);
-               Fill (Pond_X0 - 0.25, Pond_Y0 - 0.25, Pond_X1 + 0.25, Pond_Y1 + 0.25, Ground_Row - 1, Ground_Row - 1, Grass);
-               for Bx in B (38.0 + 5.5) .. B (38.0 + 9.0) loop     --  (the pond, which lies under this square, filled)
-                  for By in B (32.25 + 5.5) .. B (32.25 + 9.0) loop
-                     for Z in Ground_Row - 1 .. Ground_Row + 1 loop
-                        Set (Bx, By, Z, Dirt);
-                     end loop;
-                     Set (Bx, By, Ground_Row + 2, Grass);
-                  end loop;
-               end loop;
-               Changed_World;
-            else
-               Rising_Land (Rise_M => 1.3, Sources => True, Diagonal => True);
-            end if;
-            Set_Path_Steps (True);
-            Set_Corner_Whole (Corners);
-            Set_Corner_Steps (Corners);
-            Found (38.1, 32.2, 0);
-            Build_Camp_Now;
-            Build_Paths_Now;
-            Stoke (400.0);                             --  (its fire lit: the walls wait for that)
-            Run (1);
-            W0 := Square_Walls_State;
-            Steps_0 := W0.Path_Steps;
-            Read_Plan;
-            for Bx in Plan'Range (1) loop
-               for By in Plan'Range (2) loop
-                  if Plan (Bx, By).Top /= None and then Get (Bx, By, Top_B (Bx, By)) = Footpath
-                    and then Top_B (Bx, By) /= Plan (Bx, By).Top
-                    and then Zone_On ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) = 0
-                    and then Float'Max ((Float (Bx) + 0.5) * 0.25 - 38.0, (Float (By) + 0.5) * 0.25 - 32.25) >= 6.5
-                  then
-                     Far_Steps := Far_Steps + 1;
-                  end if;
-               end loop;
-            end loop;
-            for S in 1 .. 14_000 loop
-               Run (1);
-               for I in 1 .. Members loop
-                  declare
-                     W : constant Vec3 := Where (I);
-                  begin
-                     if not Castle.Nav."=" (Castle.Nav.Plan (W, Stake).Result, Castle.Nav.Found) then
-                        No_Way := No_Way + 1;
-                     end if;
-                     if Get (B (W.X), B (W.Y), B (W.Z + 0.05) + 2) = Fieldstone
-                       or else Get (B (W.X), B (W.Y), B (W.Z + 0.05) + 3) = Fieldstone
-                     then
-                        In_Wall := In_Wall + 1;
-                     end if;
-                  end;
-               end loop;
-               if S mod 20 = 0 then
-                  Pits := Pits + Pits_By (38.0, 32.25);
-               end if;
-               --  (saved with some of its steps made and some not)
-               if not Halfway and then Square_Walls_State.Path_Steps in 1 .. Steps_0 - 4 then
-                  Halfway := True;
-                  declare
-                     Data : constant Bytes := Save;
-                     Left : constant Natural := Square_Walls_State.Path_Steps;
-                     Ok   : Boolean;
-                  begin
-                     Load (Data, Ok);
-                     Saved_Ok := Ok and then Save = Data and then Square_Walls_State.Path_Steps = Left;
-                  end;
-               end if;
-               if Square_Walls_State.Stone_Left = 0 and then Square_Walls_State.Dig_Left = 0 then
-                  Done_At := S;
-                  exit;
-               end if;
-            end loop;
-            Run (30);
-            W1 := Square_Walls_State;
-            Pr := Read_Path;
-            Compare (38.0, 32.25, False, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-            Look (W_Now);
-            for Cn in 1 .. 4 loop
-               declare
-                  N, Stone_N : Natural := 0;
-                  Lo : Integer := Integer'Last;
-                  Hi : Integer := Integer'First;
-               begin
-                  for Bx in World'Range (1) loop
-                     for By in World'Range (2) loop
-                        if Square_Crossing (Bx, By) = Cn then
-                           N := N + 1;
-                           Lo := Integer'Min (Lo, W_Now (Bx, By) / 64);
-                           Hi := Integer'Max (Hi, W_Now (Bx, By) / 64);
-                           if W_Now (Bx, By) mod 64 = Stone_Pos then
-                              Stone_N := Stone_N + 1;
-                           end if;
-                        end if;
-                     end loop;
-                  end loop;
-                  Corner_Treads := Corner_Treads + Stone_N;
-                  if Stone_N > 0 and then Stone_N = N and then Lo = Hi then
-                     Landings := Landings + 1;
-                  elsif Stone_N > 0 then
-                     Part_Landings := Part_Landings + 1;
-                  end if;
-               end;
-            end loop;
-            --  (the tools' count of stone takes a column in the inner quarter of a corner for both its
-            --  sides and one in the outer quarter for neither: with the corners stepped it is not the
-            --  count of treads)
-            Check (R.Done and then Steps_0 > 8 and then (Corners or else Far_Steps > 0) and then Done_At > 0 and then No_Way = 0
-                   and then In_Wall = 0 and then Pits = 0 and then W1.Stone_Left = 0 and then W1.Path_Steps = 0
-                   and then Pr.Stone_Sl = W0.Step_Slices and then (Corners or else Pr.Stone_Cols = Steps_0)
-                   and then Pr.Stone_Part = 0
-                   and then (if Corners then Landings >= 1 and then Part_Landings = 0 and then Pr.At_End = 0
-                             else Corner_Treads = 0)
-                   and then Off = 0 and then Unlaid = 0 and then Stray = 0 and then Floor_Off = 0 and then Floor_Stone = 0
-                   and then (Corners or else Halfway) and then Saved_Ok
-                   and then (for all I in 1 .. Members => Carried (I) = 0),
-                   (if Corners then "with the corners laid as one and stepped, on level ground with the land beyond one"
-                      & " corner three blocks higher (" & Img (Landings) & " of the corners a landing, "
-                      & Img (Corner_Treads) & " treads in it, none partly made: " & Img (Part_Landings) & "): "
-                    else "")
-                   & "built by the band, with the walls" & (if Corners then "" else ", on ground rising to the north-east")
-                   & ": its " & Img (Steps_0)
-                   & " treads in " & Img (W0.Step_Slices) & " quarter metres laid (" & Img (Pr.Stone_Cols) & " of stone; "
-                   & Img (Far_Steps) & " of them 6.5 m and more east or north of the fire, past the last square metre"
-                   & " the camp's ground is counted in), all done in" & Done_At'Image & " colony seconds; at"
-                   & " every second each of the six has a way to the fire (" & Img (No_Way) & " without) and none stands"
-                   & " in stone (" & Img (In_Wall) & "); every twenty seconds no spot by it is a pit (" & Img (Pits)
-                   & (if Corners then "); (a landing half made is saved in the corners' own check: here all of it is laid"
-                        & " between two looks)"
-                      else "); saved with some steps made and some not, it loads to the same bytes and the same steps still"
-                        & " to make")
-                   & "; at the end every column stands as planned, and nobody is left holding stone ("
-                   & Img (Pr.At_End) & " steps of two blocks or more left at a levelled stretch's end"
-                   & (if Corners then ")" else ": where two sides' paths cross)"));
-         end;
-         end loop;
-         Set_Corner_Whole (False);
-         Set_Corner_Steps (False);
-         --  **the square metre where two sides' paths cross laid as one** (2026-11-22, later;
-         --  Set_Corner_Whole): squarely and aslant on level ground with the land beyond one corner of
-         --  the floor a block higher and one block column of that corner's square metre three blocks
-         --  higher, the path laid first metre first and last metre first.  A quarter metre of each
-         --  side's at a time, as it was, the columns beside that one were level or not by whichever
-         --  side's metre reached them first; laid as one, it is the same square metre either way: all
-         --  of it at the floor's level, or all of it as the land lay.
-         for Try in 1 .. 2 loop
-            declare
-               Aslant : constant Boolean := Try = 2;
-               Way    : constant Way_Index := (if Aslant then 1 else 0);
-               Ex     : constant Float := (if Aslant then 1.0 / Sqrt (2.0) else 1.0);
-               Ey     : constant Float := (if Aslant then 1.0 / Sqrt (2.0) else 0.0);
-               W_Raw  : constant World_Access := new World;
-               D      : array (Boolean) of Natural := [others => 0];
-               Corners, Level_C, Land_C, Mixed_C, Unlaid : Natural := 0;
-               Hump_X, Hump_Y : Integer := 0;
-               Best   : Float := Float'Last;
-               Left_High : Natural := 99;
-               High_Top  : Material := Air;
-               procedure Corner_Land (Hump : Boolean; High : Boolean := False) is
-               begin
-                  Rising_Land (Rise_M => 100.0);
-                  for Bx in World'Range (1) loop
-                     for By in World'Range (2) loop
-                        declare
-                           Dx : constant Float := (Float (Bx) + 0.5) * 0.25 - 38.0;
-                           Dy : constant Float := (Float (By) + 0.5) * 0.25 - 32.25;
-                        begin
-                           if Dx * Ex + Dy * Ey >= 5.5 and then Dy * Ex - Dx * Ey >= 5.5
-                             and then Dx * Ex + Dy * Ey < 8.5 and then Dy * Ex - Dx * Ey < 8.5
-                           then
-                              --  (the meadow's top is the row under Ground_Row)
-                              for Z in -1 .. (if High then 7 else -1) loop
-                                 Set (Bx, By, Ground_Row + Z, Dirt);
-                              end loop;
-                              Set (Bx, By, Ground_Row + (if High then 8 else 0), Grass);
-                           end if;
-                        end;
-                     end loop;
-                  end loop;
-                  if Hump and then not High then
-                     Set (Hump_X, Hump_Y, Ground_Row, Dirt);
-                     Set (Hump_X, Hump_Y, Ground_Row + 1, Dirt);
-                     Set (Hump_X, Hump_Y, Ground_Row + 2, Grass);
-                  end if;
-                  Changed_World;
-               end Corner_Land;
-            begin
-               --  (which block column: the one of that corner's square metre nearest the square's middle)
-               Corner_Land (Hump => False);
-               Set_Corner_Whole (True);
-               Found (38.1, 32.2, Way);
-               Build_Camp_Now;
-               for Bx in World'Range (1) loop
-                  for By in World'Range (2) loop
-                     declare
-                        Dx : constant Float := (Float (Bx) + 0.5) * 0.25 - 38.0;
-                        Dy : constant Float := (Float (By) + 0.5) * 0.25 - 32.25;
-                     begin
-                        if Square_Crossing (Bx, By) > 0 and then Dx * Ex + Dy * Ey > 0.0 and then Dy * Ex - Dx * Ey > 0.0
-                          and then Dx * Dx + Dy * Dy < Best
-                        then
-                           Best := Dx * Dx + Dy * Dy;
-                           Hump_X := Bx;
-                           Hump_Y := By;
-                        end if;
-                     end;
-                  end loop;
-               end loop;
-               for Whole in Boolean loop
-                  for Back in Boolean loop
-                     Corner_Land (Hump => True);
-                     Set_Corner_Whole (Whole);
-                     Look (W_Raw);
-                     Found (38.1, 32.2, Way);
-                     Build_Camp_Now;
-                     Build_Paths_Now (Backward => Back);
-                     Run (1);
-                     Look (if Back then W_Back else W_On);
-                     if Whole and then not Back then
-                        Read_Plan;                             --  (for the floor's level)
-                        for Cn in 1 .. 4 loop
-                           declare
-                              N, At_Level, As_Land : Natural := 0;
-                           begin
-                              for Bx in World'Range (1) loop
-                                 for By in World'Range (2) loop
-                                    if Square_Crossing (Bx, By) = Cn then
-                                       N := N + 1;
-                                       if W_On (Bx, By) mod 64 /= Path_Pos then
-                                          Unlaid := Unlaid + 1;
-                                       end if;
-                                       if W_On (Bx, By) / 64 = Level then
-                                          At_Level := At_Level + 1;
-                                       end if;
-                                       if W_On (Bx, By) / 64 = W_Raw (Bx, By) / 64 then
-                                          As_Land := As_Land + 1;
-                                       end if;
-                                    end if;
-                                 end loop;
-                              end loop;
-                              if N > 0 then
-                                 Corners := Corners + 1;
-                                 if At_Level = N then
-                                    Level_C := Level_C + 1;
-                                 elsif As_Land = N then
-                                    Land_C := Land_C + 1;
-                                 else
-                                    Mixed_C := Mixed_C + 1;
-                                 end if;
-                              end if;
-                           end;
-                        end loop;
-                     end if;
-                  end loop;
-                  D (Whole) := Differ (W_On, W_Back);
-               end loop;
-               --  (and all the land beyond that corner two and a quarter metres over the floor's level, a
-               --  block out of the crossing's own reading and the last a stretch at the floor's level
-               --  finds: it is laid where it lies, as its stretch finds it, and its metre is not left to lay.
-               --  Passed over, the metre was counted again each second and somebody sent to it for ever:
-               --  found by tools/square_sites.sh, whose square saved half built ran on to another state.)
-               Corner_Land (Hump => True, High => True);
-               Set_Corner_Whole (True);
-               Found (38.1, 32.2, Way);
-               Build_Camp_Now;
-               Build_Paths_Now;
-               Run (3);
-               Left_High := Paths_To_Lay;
-               High_Top := Get (Hump_X, Hump_Y, Top_B (Hump_X, Hump_Y));
-               Check (R.Done and then Hump_X > 0 and then D (False) > 0 and then D (True) = 0 and then Corners = 4
-                      and then Mixed_C = 0 and then Unlaid = 0 and then Level_C = 3 and then Land_C = 1
-                      and then Left_High = 0 and then High_Top = Footpath,
-                      "the square metre where two sides' paths cross, " & (if Aslant then "aslant" else "squarely")
-                      & ", one block column of it three blocks over the floor's level and the rest one: laid a quarter"
-                      & " metre of each side's at a time (--no-corner-whole) the square stands otherwise at "
-                      & Img (D (False)) & " block columns with its path laid last metre first; **laid as one, at none** ("
-                      & Img (D (True)) & "); of its four corners " & Img (Level_C) & " lie all at the floor's level and "
-                      & Img (Land_C) & " all as the land lay, none partly (" & Img (Mixed_C) & "), every column of them"
-                      & " path (" & Img (Unlaid) & " not); with the land beyond that corner two and a quarter metres up"
-                      & " it is laid where it lies and no metre is left to lay (" & Img (Left_High) & ")");
-            end;
-         end loop;
-         --  **the steps run into and through the corners** (2026-11-22, later; Set_Corner_Steps, with
-         --  the corners laid as one): the square metre where two sides' paths cross is one step of a
-         --  flight, a landing, and a flight that comes to it along one side goes on along the other.
-         --  Squarely and aslant, on level ground with (1) the land beyond one corner of the floor
-         --  three blocks higher: both sides' levelled stretches run up to a corner that is not
-         --  level; (2) all the land beyond one side three blocks higher: the side before it runs
-         --  level up to the corner, the side beyond lies three blocks up all along.
-         for Try in 1 .. 4 loop
-            declare
-               Aslant : constant Boolean := Try mod 2 = 0;
-               Side_Up : constant Boolean := Try > 2;
-               Way    : constant Way_Index := (if Aslant then 1 else 0);
-               Ex     : constant Float := (if Aslant then 1.0 / Sqrt (2.0) else 1.0);
-               Ey     : constant Float := (if Aslant then 1.0 / Sqrt (2.0) else 0.0);
-               Pr     : array (Boolean) of Path_Read;
-               W0, W1 : array (Boolean) of Walls_View;
-               Pits   : array (Boolean) of Natural := [others => 99];
-               Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone : Natural := 99;
-               Landings, Part_Landings, Floor_Changed, D_Back, D_Bouts, N_Bouts, Left_B : Natural := 0;
-               Saved_Half, Saved_Ok : Boolean := False;
-               W_Fwd  : constant World_Access := new World;
-               procedure Corner_Land is
-               begin
-                  Rising_Land (Rise_M => 100.0);
-                  for Bx in World'Range (1) loop
-                     for By in World'Range (2) loop
-                        declare
-                           Dx : constant Float := (Float (Bx) + 0.5) * 0.25 - 38.0;
-                           Dy : constant Float := (Float (By) + 0.5) * 0.25 - 32.25;
-                           U  : constant Float := Dx * Ex + Dy * Ey;
-                           V  : constant Float := Dy * Ex - Dx * Ey;
-                        begin
-                           if V >= 5.5 and then V < 12.0 and then abs U < 12.0 and then (Side_Up or else U >= 5.5) then
-                              --  (the meadow's top is the row under Ground_Row)
-                              for Z in Ground_Row - 1 .. Ground_Row + 1 loop
-                                 Set (Bx, By, Z, Dirt);
-                              end loop;
-                              Set (Bx, By, Ground_Row + 2, Grass);
-                           end if;
-                        end;
-                     end loop;
-                  end loop;
-                  Changed_World;
-                  Set_Path_Steps (True);
-                  Set_Corner_Whole (True);
-               end Corner_Land;
-            begin
-               for Steps in Boolean loop
-                  Corner_Land;
-                  Set_Corner_Steps (Steps);
-                  Found (38.1, 32.2, Way);
-                  Build_Camp_Now;
-                  Build_Paths_Now;
-                  W0 (Steps) := Square_Walls_State;
-                  Read_Plan;
-                  Build_Walls_Now;
-                  Run (2);
-                  W1 (Steps) := Square_Walls_State;
-                  Pr (Steps) := Read_Path;
-                  Pits (Steps) := Pits_By (38.0, 32.25);
-                  if Steps then
-                     Compare (38.0, 32.25, Aslant, Off, Unlaid, Stray, Floor_Off, Floor_Stone, Strip_Stone);
-                     Look (W_On);
-                     for Cn in 1 .. 4 loop
-                        declare
-                           N, Stone_N : Natural := 0;
-                           Lo : Integer := Integer'Last;
-                           Hi : Integer := Integer'First;
-                        begin
-                           for Bx in World'Range (1) loop
-                              for By in World'Range (2) loop
-                                 if Square_Crossing (Bx, By) = Cn then
-                                    N := N + 1;
-                                    Lo := Integer'Min (Lo, W_On (Bx, By) / 64);
-                                    Hi := Integer'Max (Hi, W_On (Bx, By) / 64);
-                                    if W_On (Bx, By) mod 64 = Stone_Pos then
-                                       Stone_N := Stone_N + 1;
-                                    end if;
-                                 end if;
-                              end loop;
-                           end loop;
-                           if Stone_N > 0 and then Stone_N = N and then Lo = Hi then
-                              Landings := Landings + 1;
-                           elsif Stone_N > 0 then
-                              Part_Landings := Part_Landings + 1;
-                           end if;
-                        end;
-                     end loop;
-                  else
-                     Look (W_Off);
-                  end if;
-               end loop;
-               for Bx in World'Range (1) loop
-                  for By in World'Range (2) loop
-                     if W_On (Bx, By) /= W_Off (Bx, By)
-                       and then Zone_On ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25) = 1
-                     then
-                        Floor_Changed := Floor_Changed + 1;
-                     end if;
-                  end loop;
-               end loop;
-               --  (laid last metre first, and a stone at a time: the same square)
-               Corner_Land;
-               Set_Corner_Steps (True);
-               Found (38.1, 32.2, Way);
-               Build_Camp_Now;
-               Build_Paths_Now (Backward => True);
-               Build_Walls_Now;
-               Run (2);
-               Look (W_Back);
-               D_Back := Differ (W_On, W_Back);
-               Corner_Land;
-               Set_Corner_Steps (True);
-               Found (38.1, 32.2, Way);
-               Build_Camp_Now;
-               Build_Paths_Now;
-               while N_Bouts < 20_000 and then (Square_Walls_State.Stone_Left > 0 or else Square_Walls_State.Dig_Left > 0) loop
-                  Build_Walls_Now (Most => 1);
-                  N_Bouts := N_Bouts + 1;
-                  --  (saved with a landing half made: it loads to the same bytes and the same steps still to make)
-                  if not Saved_Half and then Square_Walls_State.Path_Steps > 0
-                    and then (for some Bx in World'Range (1) =>
-                                (for some By in World'Range (2) =>
-                                   Square_Crossing (Bx, By) > 0 and then Get (Bx, By, Top_B (Bx, By)) = Fieldstone))
-                    and then (for some Bx in World'Range (1) =>
-                                (for some By in World'Range (2) =>
-                                   Square_Crossing (Bx, By) > 0 and then Get (Bx, By, Top_B (Bx, By)) = Footpath
-                                   and then Top_B (Bx, By) /= Level))
-                  then
-                     Saved_Half := True;
-                     declare
-                        Data : constant Bytes := Save;
-                        Left : constant Natural := Square_Walls_State.Path_Steps;
-                        Ok   : Boolean;
-                     begin
-                        Load (Data, Ok);
-                        Saved_Ok := Ok and then Save = Data and then Square_Walls_State.Path_Steps = Left;
-                     end;
-                  end if;
-               end loop;
-               Run (2);
-               Left_B := Square_Walls_State.Stone_Left + Square_Walls_State.Dig_Left;
-               Look (W_Fwd);
-               D_Bouts := Differ (W_On, W_Fwd);
-               --  (beyond one corner: both levelled stretches end at the corner, two jumps at a levelled
-               --  stretch's end, each said to be at a crossing; beyond one side: the side before it steps
-               --  up a block beside the strip's end and stands two blocks under the corner)
-               Check (R.Done and then Pr (False).Jumps >= 1 and then Pr (True).Jumps = 0 and then Pr (True).At_End = 0
-                      and then (Side_Up or else (Pr (False).At_End >= 2 and then W0 (False).Steps_Barred (At_Crossing) >= 2))
-                      and then Landings >= 1 and then Part_Landings = 0 and then Pr (True).Stone_Part = 0
-                      and then Pr (True).Stone_Sl = W0 (True).Step_Slices and then W0 (True).Path_Steps > W0 (False).Path_Steps
-                      and then W1 (True).Stone_Left = 0 and then W1 (True).Dig_Left = 0 and then W1 (True).Path_Steps = 0
-                      and then W0 (True).Steps_Barred (At_Crossing) = 0,
-                      (if Aslant then "aslant" else "squarely") & ", "
-                      & (if Side_Up then "all the land beyond one side" else "the land beyond one corner of the floor")
-                      & " three blocks higher: with no step where two sides' paths cross (--no-corner-steps) the path"
-                      & " stands two blocks or more off the next quarter metre at " & Img (Pr (False).Jumps) & " places ("
-                      & Img (Pr (False).At_End) & " of them a levelled stretch's end, "
-                      & Img (W0 (False).Steps_Barred (At_Crossing)) & " said to be at a crossing); **with the steps run"
-                      & " into the corners, at none** (" & Img (Pr (True).Jumps) & "): " & Img (Landings)
-                      & " of the corners are landings, every column of stone at one row, none partly ("
-                      & Img (Part_Landings) & "); " & Img (W0 (True).Path_Steps) & " treads planned for "
-                      & Img (W0 (False).Path_Steps) & ", all laid");
-               Check (Off = 0 and then Unlaid = 0 and then Stray = 0 and then Floor_Off = 0 and then Floor_Stone = 0
-                      and then Pits (True) = 0 and then Pits (False) = 0 and then Floor_Changed = 0
-                      and then W0 (True).Stairs = W0 (False).Stairs and then W0 (True).Stair_At = W0 (False).Stair_At
-                      and then W1 (True).Stair_At = W0 (False).Stair_At
-                      and then D_Back = 0 and then D_Bouts = 0 and then Left_B = 0 and then N_Bouts > 10
-                      and then Saved_Half and then Saved_Ok,
-                      "built as planned (" & Img (Off) & " off, " & Img (Unlaid) & " rows unlaid, " & Img (Stray)
-                      & " astray), no pit; the stairs stand where they stood (" & Img (W0 (True).Stairs) & " of them), no"
-                      & " column of the floor differs (" & Img (Floor_Changed) & "); **its path laid last metre first, the"
-                      & " square stands the same** (" & Img (D_Back) & " block columns differ), and laid a stone at a time ("
-                      & Img (N_Bouts) & " bouts, " & Img (D_Bouts) & " differ), saved and loaded with a landing half made"
-                      & " (the same bytes, the same steps still to make)");
-            end;
-         end loop;
-         Set_Corner_Steps (False);
-         Set_Corner_Whole (False);
-      end;
-      Set_Path_Steps (False);
-   end;
+   Square_Walk_Checks;
 
    --  a metre of path under a bough (found 2026-11-21 on the path round a square of eleven metres on
    --  sloping ground: a tree beside it, not felled for it, a bough of it over one metre of the path;
@@ -17981,6 +22477,41 @@ begin
          end if;
       end;
       Set_Line_Ground (True);
+   end loop;
+
+   --  and under a bough seven metres up (found 2026-12-12 at a corner of a stockpile's pathway in the wood at
+   --  832 964: the ground under the point was looked for six metres down and no further, Top_By's reach, and the
+   --  point kept the bough's height; Castle.Colony.Set_Line_Down)
+   for On in Boolean loop
+      Set_Up (With_Stockpile => False, With_Labour => True, With_Bushes => False);
+      Set_Line_Down (On);
+      declare
+         Laid : Natural;
+         A, C : Vec3;
+         Paved : Natural;
+      begin
+         Fill (35.0, 39.0, 37.0, 41.0, Ground_Row + 27, Ground_Row + 27, Log);
+         Changed_World;
+         Run (1);
+         A := Path_Line_Start ((24.0, 40.0, Ground_M));
+         C := Path_Line_End (A, (36.0, 40.0, Ground_M));
+         Lay_Path (A, C, Laid);
+         for S in 1 .. 900 loop
+            Run (1);
+            exit when Paths_To_Lay = 0;
+         end loop;
+         Paved := Count_In (B (24.0), B (39.5), B (36.0) - 1, B (40.5) - 1, Ground_Row - 1, Ground_Row - 1, Footpath);
+         if On then
+            Check (abs (C.Z - Ground_M) < 0.01 and then Paved = 192,
+                   "a path's line that ends under a bough seven metres up ends at the ground's height (" & Img (C.Z - Ground_M, 2)
+                   & " m over it), and every block column of its twelve metres is laid (" & Img (Paved) & " of 192)");
+         else
+            Check (C.Z - Ground_M > 6.0 and then Paved < 192,
+                   "(with Set_Line_Down off, --no-line-down, the end is the bough's top, " & Img (C.Z - Ground_M, 2)
+                   & " m up, as it was: " & Img (192 - Paved) & " block columns by that end are never laid)");
+         end if;
+      end;
+      Set_Line_Down (True);
    end loop;
 
    --  the stockyard put down whole (John, 2026-11-21: "For the stockyard, lets expand the zones to 20x20"; his
@@ -18440,7 +22971,7 @@ begin
             Data : constant Bytes := Save;
          begin
             Load (Data, Ok);
-            Check (Ok and then Save = Data and then Natural (Data (0)) = 46 and then Storehouse_Lie = L0
+            Check (Ok and then Save = Data and then Natural (Data (0)) = 76 and then Storehouse_Lie = L0
                    and then L0.W = 48 and then L0.D = 32 and then L0.Front_Least = 6,
                    "begun 12 m by 8 m, then the size said otherwise: saved (as 44) and loaded to the same bytes, it"
                    & " keeps its walls and its place");
@@ -18701,7 +23232,7 @@ begin
                    & ")");
             Reset;
             Load (Data, Ok);
-            Check (Ok and then Save = Data and then Natural (Data (0)) = 46 and then Two_At > 0
+            Check (Ok and then Save = Data and then Natural (Data (0)) = 76 and then Two_At > 0
                    and then Cell_At (Two_At).Second and then Seconds = Twos_On,
                    "and it comes back from a save (2 in its place's byte), to the same bytes");
          end;
@@ -18733,7 +23264,7 @@ begin
       --  (Low: its floor at its path's level at the lower corner of its front, the rule of 2026-11-22)
       procedure Scene
         (Bank : Profile; W : Way_Index; Corner : Boolean; Cells : out Natural; Levelled : Boolean := True;
-         Low : Boolean := False)
+         Low : Boolean := False; Level : Boolean := True)
       is
          Mid : constant Vec3 := (40.1, 42.3, Ground_M);
       begin
@@ -18745,6 +23276,7 @@ begin
          Set_Store_Size (48, 32, 6);
          Set_Yard_Stair_Corner (Corner);
          Set_Yard_Floor_Low (Low);
+         Set_Zone_Level (Level);       --  (a zone's ground made at its path's height, 2026-11-27: on unless said)
          declare
             P  : constant Placement := Box_At (Stockyard_Box, Mid, W);
             L  : constant Float := Flat (P.Corner (1), P.Corner (2));
@@ -18800,6 +23332,8 @@ begin
       function Even_2 (T : Float) return Integer is (if T >= 0.0 then 2 else 2);
       function Two_Four (T : Float) return Integer is (if T < 10.0 then 2 else 4);
       function Hump (T : Float) return Integer is (if T in 6.0 .. 14.0 then 3 else 0);
+      --  (and level for its first half, a block over for its second: a path about level)
+      function One_Up (T : Float) return Integer is (if T < 10.0 then 0 else 1);
       --  (and rising a block every two metres to ten, two and a half metres, at its end)
       function Steep (T : Float) return Integer is (Integer'Max (0, Integer'Min (10, Integer (Float'Floor (T / 1.9)))));
       --  (and three over all along but for its first quarter metre, a block over: a step up to it from the meadow,
@@ -19151,7 +23685,7 @@ begin
          begin
             Set_Yard_Stair_Corner (False);
             Load (Data, Ok);
-            Check (Ok and then Save = Data and then Natural (Data (0)) = 46 and then W0.Way_End in 1 .. 2
+            Check (Ok and then Save = Data and then Natural (Data (0)) = 76 and then W0.Way_End in 1 .. 2
                    and then Stockyard_Walls.Way_End = W0.Way_End and then Stockyard_Walls.Stair = W0.Stair,
                    "saved and loaded where a stockyard's stair is at the middle: the same bytes, its way"
                    & " in at " & End_Word (Stockyard_Walls.Way_End) & " still: a storehouse keeps the way it was begun with");
@@ -19354,6 +23888,40 @@ begin
                 & " the path stands over the floor there (" & Img (Steps) & " block columns, every one a tread of stone);"
                 & " built as planned, no pit, a way from the fire into the storehouse and back");
       end;
+      --  A zone's ground made at its path's height (John, 2026-11-27: "so it doesn't get built under
+      --  the path when raising it is the preferred method"): its path about level along its front, a
+      --  block higher at one corner than at the other: the floor at the higher corner's row, so that
+      --  no corner lies under its path; with that rule off, at the lower corner's, as he ruled on
+      --  2026-11-22.  (Where its path climbs more than a block, his word of that day stands: every
+      --  line above runs with the rule on.)
+      declare
+         Cells : Natural;
+         W, W0 : Yard_Walls;
+         Fr    : Yard_Front;
+         L     : Level_View;
+      begin
+         Scene (One_Up'Access, 0, True, Cells, Low => True, Level => False);
+         W0 := Stockyard_Walls;
+         Scene (One_Up'Access, 0, True, Cells, Low => True);
+         W := Stockyard_Walls;
+         Fr := Stockyard_Front;
+         L := House_Level (Storehouse);
+         Build_Paths_Now;
+         Build_Homes_Now (As_Laid => True);
+         Compare;
+         Check (Cells = 400 and then W0.Floor_Row = Ground_Row - 1 and then W0.Stair = 0
+                and then W.Floor_Row = Ground_Row and then W.Stair = 0 and then W.Rise = 0 and then Steps = 0
+                and then L.Known and then L.By_Path and then L.Why = Raised and then L.To = Ground_Row
+                and then Fr (Low_End).Mid <= 0 and then Fr (High_End).Mid <= 0
+                and then Integer'Min (Fr (Low_End).Mid, Fr (High_End).Mid) = -1
+                and then Off = 0 and then Unlaid = 0 and then Pits = 0 and then Way_In > 0.0,
+                "its path a block higher at one corner than at the other: the floor at the higher corner's row ("
+                & Img (W.Floor_Row) & "), no corner under its path (" & Img (Fr (Low_End).Mid) & " and "
+                & Img (Fr (High_End).Mid) & " rows from the floor to the path at its two ends), no stair; with the rule"
+                & " off at the lower corner's (" & Img (W0.Floor_Row) & "); built as planned (" & Img (Off) & " off, "
+                & Img (Unlaid) & " unlaid), no pit, a way from the fire into the storehouse and back (this fails with"
+                & " the clause cut from Floor_By_Path)");
+      end;
       --  one row, read once, and kept: saved where the rule is on and loaded where it is off (and
       --  where the stair is at the middle), the same bytes, the same floor and way
       declare
@@ -19375,7 +23943,7 @@ begin
             Load (Data, Ok);
             Same_2 := Ok and then Save = Data and then Stockyard_Walls.Floor_Row = W0.Floor_Row
               and then Stockyard_Walls.Way_End = W0.Way_End and then Stockyard_Walls.Stair = W0.Stair;
-            Check (Same_1 and then Same_2 and then Natural (Data (0)) = 46 and then W0.Stair = 56,
+            Check (Same_1 and then Same_2 and then Natural (Data (0)) = 76 and then W0.Stair = 56,
                    "saved, and loaded where a stockyard's floor is chosen from the land, and where its stair is at the"
                    & " middle: the same bytes, the same floor, way and stair: a storehouse keeps what it"
                    & " was begun with");
@@ -19781,6 +24349,353 @@ begin
       Check (Stood (True) and then Door_Jumps (True) = 0 and then Door_Remade (True) >= 2,
              "with the rule: none;" & Door_Remade (True)'Image & " columns of its way were made again, a step of a block"
              & " between its landing and the path");
+   end;
+
+   --  "I noticed that if a pathway rises .25m in front of a stair then the stair is uneven the landing need
+   --  to be level" (John, 2026-12-12; Set_Stair_Landing).  A hovel beside a path that comes to rise a block
+   --  at the middle of its door: its way is made a block column at a time to the path's top beyond it, so
+   --  half its width has a step more than the other half.  With the rule the path's own columns before the
+   --  way, across its width and a path's width out, are cut to the lower row when the way is made, and
+   --  again when a metre of the path is laid before a way that is made already; the path beyond is stepped
+   --  to it and the landing is not moved after.  (The lines of the rule's switch off show the fault at each
+   --  of the two moments; neither call was cut out alone.)
+   Put_Line ("a stair's landing is level:");
+   declare
+      type Outcome is record
+         Stood : Boolean := False;
+         Ways, Uneven, Cut : Natural := 0;
+         Rows : Natural := 0;              --  (how many rows the landing's sixteen columns lie at)
+         Not_Path : Natural := 0;          --  (and those of them that are not footpath)
+         Again_Uneven, Again_Rows, Again_Cut, Again_Not_Path : Natural := 0;
+         Laid_Again : Natural := 0;
+      end record;
+      Out_Of : array (Boolean) of Outcome;
+   begin
+      for Rule in Boolean loop
+         Set_Up (With_Bushes => False, With_Demand => True, With_Labour => True);
+         Set_Path_Level (True);
+         Set_Paths_Meet (True);
+         Set_Door_Meet (True);
+         Set_Stair_Landing (Rule);
+         declare
+            Laid, Lots, Placed : Natural;
+            O : Outcome renames Out_Of (Rule);
+            Dy : Integer := 0;             --  (the block column along the path at the middle of its door)
+            X0 : constant Integer := B (43.5);
+            X1 : constant Integer := B (44.5) - 1;
+            --  (the landing as it lies: the path's four columns across, the way's four along)
+            procedure Look (Rows, Not_Path : out Natural) is
+               Lo : Integer := Integer'Last;
+               Hi : Integer := Integer'First;
+            begin
+               Not_Path := 0;
+               for X in X0 .. X1 loop
+                  for Y in Dy - 2 .. Dy + 1 loop
+                     declare
+                        Top : Integer := -1;
+                     begin
+                        for Z in reverse Ground_Row - 6 .. Ground_Row + 6 loop
+                           if Get (X, Y, Z) /= Air then
+                              Top := Z;
+                              exit;
+                           end if;
+                        end loop;
+                        Lo := Integer'Min (Lo, Top);
+                        Hi := Integer'Max (Hi, Top);
+                        if Top < 0 or else Get (X, Y, Top) /= Footpath then
+                           Not_Path := Not_Path + 1;
+                        end if;
+                     end;
+                  end loop;
+               end loop;
+               Rows := Hi - Lo + 1;
+            end Look;
+         begin
+            Build_Paths_Now;
+            Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+            Build_Paths_Now;
+            Zone_Housing (44.6, 22.0, 55.0, 40.0, Lots);
+            Supply (Wood, 20, Placed);
+            Supply (Straw, 60, Placed);
+            Supply (Stone, 60, Placed);
+            Set_Job (3, Forester);
+            Set_Job (2, Gatherer);
+            for S in 1 .. 2_000 loop
+               Run (1);
+               exit when House_Count > 0;
+            end loop;
+            if House_Count > 0 then
+               Dy := B (House_At (1).Door.Y);
+               --  (the path a block higher from the middle of its door on, as a path laid over rising land is)
+               for X in X0 .. X1 loop
+                  for Y in Dy .. B (58.0) - 1 loop
+                     if Get (X, Y, Ground_Row - 1) = Footpath then
+                        Set (X, Y, Ground_Row - 1, Dirt);
+                        Set (X, Y, Ground_Row, Footpath);
+                     end if;
+                  end loop;
+               end loop;
+               for S in 1 .. 40_000 loop
+                  Run (1);
+                  exit when House_At (1).Phase = Standing;
+               end loop;
+               O.Stood := House_At (1).Phase = Standing;
+               O.Ways := Stair_Landings.Ways;
+               O.Uneven := Stair_Landings.Uneven;
+               O.Cut := Landing_Columns_Cut;
+               Look (O.Rows, O.Not_Path);
+               --  (and the path before its door taken up and laid again over land that rises there: the metre
+               --  laid before a way that is made)
+               for X in X0 .. X1 loop
+                  for Y in Dy - 4 .. Dy + 3 loop
+                     for Z in Ground_Row - 1 .. Ground_Row + 1 loop
+                        Set (X, Y, Z, Air);
+                     end loop;
+                     Set (X, Y, Ground_Row - 2, Dirt);
+                     if Y >= Dy then
+                        Set (X, Y, Ground_Row - 1, Dirt);
+                        Set (X, Y, Ground_Row, Grass);
+                     else
+                        Set (X, Y, Ground_Row - 1, Grass);
+                     end if;
+                  end loop;
+               end loop;
+               Set_Path_Verge (Path_Verge);          --  (every stretch read again)
+               Run (1);
+               O.Laid_Again := Paths_To_Lay;
+               Build_Paths_Now;
+               O.Again_Uneven := Stair_Landings.Uneven;
+               O.Again_Cut := Landing_Columns_Cut;
+               Look (O.Again_Rows, O.Again_Not_Path);
+            end if;
+         end;
+      end loop;
+      Check (Out_Of (False).Stood and then Out_Of (False).Ways = 1 and then Out_Of (False).Uneven = 1
+             and then Out_Of (False).Cut = 0 and then Out_Of (False).Rows = 2 and then Out_Of (False).Not_Path = 0,
+             "as it was (--no-stair-landing): a hovel's way made to a path that rises a block at the middle of its door"
+             & " lands on a path at" & Out_Of (False).Rows'Image & " rows across its width (" & Img (Out_Of (False).Uneven)
+             & " of" & Out_Of (False).Ways'Image & " ways counted uneven), nothing of the path cut");
+      Check (Out_Of (True).Stood and then Out_Of (True).Ways = 1 and then Out_Of (True).Uneven = 0
+             and then Out_Of (True).Cut in 4 .. 16 and then Out_Of (True).Rows = 1 and then Out_Of (True).Not_Path = 0,
+             "with the rule: one row, all of it footpath (" & Img (Out_Of (True).Uneven) & " of" & Out_Of (True).Ways'Image
+             & " ways uneven);" & Out_Of (True).Cut'Image & " block columns of the path were cut a block to it");
+      Check (Out_Of (False).Laid_Again > 0 and then Out_Of (False).Again_Uneven = 1 and then Out_Of (False).Again_Rows = 2
+             and then Out_Of (False).Again_Cut = 0,
+             "as it was: the path before its door taken up and laid again over land that rises there (" & Img (Out_Of (False).Laid_Again)
+             & " metres to lay) lies at" & Out_Of (False).Again_Rows'Image & " rows before the way");
+      Check (Out_Of (True).Laid_Again > 0 and then Out_Of (True).Again_Uneven = 0 and then Out_Of (True).Again_Rows = 1
+             and then Out_Of (True).Again_Not_Path = 0 and then Out_Of (True).Again_Cut > Out_Of (True).Cut,
+             "with the rule: at one row again as its metre is laid," & Natural'Image (Out_Of (True).Again_Cut - Out_Of (True).Cut)
+             & " more block columns cut to it");
+   end;
+
+   --  "we need to clear the obstacles that intersect with the paths" (John, 2026-11-27): a path ordered
+   --  across the oak, a bush and the south part of the boulder of the made-up meadow (its strip the block
+   --  columns 100 .. 103 north to south: the oak's foot is 100 100, the rock's columns there 101 .. 103 of
+   --  its 101 .. 107, twenty-nine of its blocks over the turf).  With the rule the band fells the tree and
+   --  takes its stump out, prises the strip's part of the rock off block by block and cuts the bush as its
+   --  metres are laid; the path lies at the meadow's own row all along, nothing over it, the rest of the
+   --  rock beside it as it stood.
+   --  Proved by cutting, each in a copy (2026-11-27, thirteen cuts).  The first line FAILS with Rock_Lies'
+   --  reading taken out of For_Path_Work (the rock's foot is never path), with Go_Path_Rock's call cut
+   --  from Think_Build (the rock stands), with Go_Fell_Path's cut (the oak stands), with the two reasons
+   --  cut from Think, or the rock's alone (rock is left once the last metre of earth is laid), with
+   --  Clear_Over cut (the bush stands), with Bush_Cut cut (the bush's record keeps what is gone) and with
+   --  Next_Near's strip cut (stone is taken off the rock beside the path).  The third FAILS with
+   --  Build_Paths_Now clearing as it lays (the bush is cut by it), and with Rock_Lies answering for any
+   --  block shut on every side (two metres are counted as path to lay on top of the rock as it stands;
+   --  the first line passes with that cut: whoever prises is at the rock's top before whoever lays, so
+   --  "footpath was never laid higher" did not see it there).  The fourth FAILS with the tree's reason
+   --  alone cut from Think and with Path_Stump cut from Step_Wood's chopping.  With Stump_Out's call cut
+   --  from Fell every line still PASSES: the stump left is then taken out as a stump is (Path_Stump, the
+   --  fourth line's way); and the third passes with the rock's reason alone cut (each block prised leaves
+   --  rock in the ground to lay, which is a reason by itself).
+   Bush_Clearing_Checks;
+   Unlisted_Bush_Checks;
+   Put_Line ("what stands on a path is cleared as the path is laid:");
+   declare
+      X0 : constant Integer := B (21.0);
+      X1 : constant Integer := B (35.0) - 1;
+      Row : constant Integer := Ground_Row - 1;        --  (the meadow's own top row)
+      type Outcome is record
+         Rock_On, Rock_Off, Rock_Under, Bush_On, Bush_All, Not_Path, Over, Highest : Natural := 0;
+         Trees_0, Rocks_0, Trees_1, Rocks_1, To_Lay : Natural := 0;
+         Oak_Down, Oak_Gone : Boolean := False;
+         Stone, Logs, Record_N, Record_Ripe, Done_At : Natural := 0;
+      end record;
+      procedure Look (O : in out Outcome) is
+      begin
+         O.Rock_On := Count_In (Rock_X - 3, 101, Rock_X + 3, 103, Ground_Row, Ground_Row + 4, Boulder);
+         O.Rock_Off := Count_In (Rock_X - 3, 104, Rock_X + 3, 107, Ground_Row - 3, Ground_Row + 4, Boulder)
+           + Count_In (Rock_X - 3, 97, Rock_X + 3, 99, Ground_Row - 3, Ground_Row + 4, Boulder);
+         O.Rock_Under := Count_In (Rock_X - 3, 100, Rock_X + 3, 103, Ground_Row - 3, Ground_Row - 2, Boulder);
+         O.Bush_On := Count_In (X0, 100, X1, 103, Ground_Row, Ground_Row + 8, Berry_Bush)
+           + Count_In (X0, 100, X1, 103, Ground_Row, Ground_Row + 8, Bare_Bush);
+         O.Bush_All := Count_In (B (26.0), 96, B (30.0), 108, Ground_Row, Ground_Row + 8, Berry_Bush)
+           + Count_In (B (26.0), 96, B (30.0), 108, Ground_Row, Ground_Row + 8, Bare_Bush);
+         O.Not_Path := 0;
+         O.Over := 0;
+         for X in X0 .. X1 loop
+            for Y in 100 .. 103 loop
+               if Get (X, Y, Row) /= Footpath then
+                  O.Not_Path := O.Not_Path + 1;
+               end if;
+               for Z in Ground_Row .. Ground_Row + 8 loop
+                  if Get (X, Y, Z) /= Air then
+                     O.Over := O.Over + 1;
+                  end if;
+                  if Get (X, Y, Z) = Footpath then
+                     O.Highest := Natural'Max (O.Highest, Z - Row);
+                  end if;
+               end loop;
+            end loop;
+         end loop;
+         O.Stone := Stored (Stone);
+         for I in 1 .. Members loop
+            if Carrying (I) = Stone then
+               O.Stone := O.Stone + Carried (I);
+            end if;
+         end loop;
+         O.Logs := Logs_Lying + Stored (Wood);
+         for I in 1 .. Members loop
+            if Carrying (I) = Wood then
+               O.Logs := O.Logs + Carried (I);
+            end if;
+         end loop;
+         O.Oak_Gone := (for all Z in Ground_Row - 3 .. Ground_Row + 24 => Get (100, 100, Z) /= Log);
+         O.Record_N := 0;
+         O.Record_Ripe := 0;
+         for K in 1 .. Bush_Slots loop
+            if Bush_Alive (K) and then Flat (Bush_Centre (K), (28.0, 25.5, 0.0)) < 2.0 then
+               O.Record_N := O.Record_N + 1;
+               O.Record_Ripe := O.Record_Ripe + Bush_Ripe (K);
+            end if;
+         end loop;
+      end Look;
+      --  Rule: Set_Path_Clear; At_Once: the path's earth laid on the spot first (Build_Paths_Now), so that
+      --  nothing but what stands on it is left for the band; Stump: the oak felled before, as a forester
+      --  fells, its stump left; Rock: the boulder is there
+      procedure Try (Rule, At_Once, Stump : Boolean; Before, After : out Outcome; Seconds : Natural := 6_000;
+                     Rock : Boolean := True) is
+         Laid : Natural;
+         Oak  : Natural := 0;
+         procedure Lop (Bx, By, Bz : Integer; M : Material) is
+            pragma Unreferenced (M);
+         begin
+            if Bz > Ground_Row then
+               Set (Bx, By, Bz, Air);
+            end if;
+         end Lop;
+      begin
+         Before := (others => <>);
+         After := (others => <>);
+         Set_Up (With_Bushes => False, With_Trees => True, With_Porter_Ground => Rock, With_Labour => True,
+                 Bush_X => 28.0, Bush_Y => 25.5);
+         Set_Path_Clear (Rule);
+         if Stump then
+            Shape (The_Trees (1).I, The_Trees (1).J, Lop'Access);
+            Changed_World;
+         end if;
+         Lay_Path ((21.0, 25.5, Ground_M), (35.0, 25.5, Ground_M), Laid);
+         if At_Once then
+            Build_Paths_Now;
+         end if;
+         Run (2);
+         Look (Before);
+         Before.Trees_0 := Path_Trees_Left;
+         Before.Rocks_0 := Path_Rocks_Left;
+         Before.To_Lay := Paths_To_Lay;
+         for K in 1 .. Tree_Count loop
+            if Tree_At (K).Bx = 100 then
+               Oak := K;
+            end if;
+         end loop;
+         for S in 1 .. Seconds loop
+            Run (1);
+            --  (footpath is never laid over the meadow's row: on top of the rock as it stands)
+            for X in Rock_X - 3 .. Rock_X + 3 loop
+               for Y in 100 .. 103 loop
+                  for Z in Ground_Row .. Ground_Row + 4 loop
+                     if Get (X, Y, Z) = Footpath then
+                        After.Highest := Natural'Max (After.Highest, Z - Row);
+                     end if;
+                  end loop;
+               end loop;
+            end loop;
+            if Rule and then Paths_To_Lay = 0 and then Path_Rocks_Left = 0 and then Path_Trees_Left = 0
+              and then (for all I in 1 .. Members => Carrying (I) /= Stone)
+            then
+               After.Done_At := S;
+               exit;
+            end if;
+         end loop;
+         Run (30);
+         declare
+            High : constant Natural := After.Highest;
+            Done : constant Natural := After.Done_At;
+         begin
+            Look (After);
+            After.Highest := Natural'Max (After.Highest, High);
+            After.Done_At := Done;
+         end;
+         After.Trees_1 := Path_Trees_Left;
+         After.Rocks_1 := Path_Rocks_Left;
+         After.To_Lay := Paths_To_Lay;
+         After.Oak_Down := Oak > 0 and then Tree_Down (Oak);
+         Set_Path_Clear (False);
+      end Try;
+      B1, A1, B2, A2, B3, A3, B4, A4 : Outcome;
+      Columns : constant Natural := (X1 - X0 + 1) * 4;
+   begin
+      Try (Rule => True, At_Once => False, Stump => False, Before => B1, After => A1);
+      Check (B1.Rock_On = 29 and then B1.Trees_0 = 1 and then B1.Rocks_0 = 1 and then B1.Bush_On > 0
+             and then A1.Done_At > 0 and then A1.Not_Path = 0 and then A1.Over = 0 and then A1.Highest = 0
+             and then A1.Rock_On = 0 and then A1.Rock_Off = B1.Rock_Off and then A1.Rock_Under = B1.Rock_Under
+             and then A1.Stone = B1.Rock_On and then A1.Oak_Down and then A1.Oak_Gone and then A1.Logs > 0
+             and then B1.Bush_All > B1.Bush_On and then B1.Record_N = 1
+             and then A1.Bush_On = 0 and then A1.Bush_All = 0 and then A1.Record_N = 0 and then A1.Record_Ripe = 0
+             and then A1.Trees_1 = 0 and then A1.Rocks_1 = 0 and then A1.To_Lay = 0,
+             "a path across an oak, a bush and a boulder (" & Columns'Image & " block columns of strip,"
+             & B1.Rock_On'Image & " blocks of the rock over it,"
+             & B1.Bush_On'Image & " of the bush): after" & A1.Done_At'Image & " colony seconds" & A1.Not_Path'Image
+             & " of its columns are not footpath at the meadow's own row and" & A1.Over'Image
+             & " blocks stand over it; footpath was never laid higher (" & A1.Highest'Image & " );" & A1.Rock_On'Image
+             & " blocks of rock over the strip, the rock beside it" & A1.Rock_Off'Image & " blocks as before ("
+             & B1.Rock_Off'Image & " ), under the path" & A1.Rock_Under'Image & " as before (" & B1.Rock_Under'Image
+             & " );" & A1.Stone'Image & " stone stored or in hand; the oak down and nothing of it left,"
+             & A1.Logs'Image & " logs of it; the whole bush cleared, including"
+             & Natural'Image (B1.Bush_All - B1.Bush_On) & " blocks beside the path, no ripe record left");
+      Try (Rule => False, At_Once => False, Stump => False, Before => B2, After => A2, Seconds => A1.Done_At);
+      Check (B2.Trees_0 = 0 and then B2.Rocks_0 = 0
+             and then A2.Rock_On = 29 and then not A2.Oak_Down and then A2.Bush_On = B2.Bush_On
+             and then A2.Not_Path > 0 and then A2.Stone = 0,
+             "as it was (--no-path-clear): the same order, the same time:" & A2.Rock_On'Image
+             & " blocks of rock over the strip, the oak standing, the bush on the path (" & A2.Bush_On'Image
+             & " blocks )," & A2.Not_Path'Image & " columns of the strip not footpath," & A2.To_Lay'Image
+             & " metres counted as still to lay");
+      --  nothing else for the band to build: the path's earth laid on the spot, which clears nothing (as
+      --  --paths-built always laid); what stands on it is then reason enough to turn to it (Think: the
+      --  gate-71 lesson of the stockpile's tree).  The bush on what was laid at once stays.
+      Try (Rule => True, At_Once => True, Stump => False, Before => B3, After => A3);
+      Check (B3.To_Lay = 0 and then B3.Rock_On = 29 and then B3.Bush_On = B1.Bush_On and then B3.Trees_0 = 1
+             and then B3.Rocks_0 = 1
+             and then A3.Done_At > 0 and then A3.Rock_On = 0 and then A3.Oak_Down and then A3.Oak_Gone
+             and then A3.Highest = 0 and then A3.Bush_On = B3.Bush_On
+             and then A3.Not_Path = 0 and then A3.Rock_Off = B3.Rock_Off,
+             "the path's earth laid on the spot (Build_Paths_Now clears nothing: the rock's" & B3.Rock_On'Image
+             & " blocks, the oak and the bush's" & B3.Bush_On'Image & " stand after it," & B3.To_Lay'Image
+             & " metres to lay): the band turns to what stands on it with nothing else to build, done after"
+             & A3.Done_At'Image & " colony seconds;" & A3.Not_Path'Image & " columns not footpath, the bush on what"
+             & " was laid at once stays (" & A3.Bush_On'Image & " blocks )");
+      --  the stump of a tree felled before the path was ordered, on a path laid on the spot with no rock
+      --  on it: the stump alone is reason enough (the tree's reason in Think by itself; the line above
+      --  passes with it cut, the rock's reason bringing whoever thinks to the tree as well)
+      Try (Rule => True, At_Once => True, Stump => True, Before => B4, After => A4, Rock => False);
+      Check (B4.Trees_0 = 1 and then B4.Rocks_0 = 0 and then B4.To_Lay = 0 and then not B4.Oak_Gone
+             and then A4.Done_At > 0 and then A4.Oak_Gone and then A4.Not_Path = 0 and then A4.Trees_1 = 0,
+             "a stump on the strip of a path laid already (the oak felled before, as a forester fells), nothing"
+             & " else to build: taken out, roots and all, and the path laid over it; done after" & A4.Done_At'Image
+             & " colony seconds");
    end;
 
    --  "let's also have builders who finish their project help finish larger projects together": a
@@ -20459,7 +25374,7 @@ begin
       end loop;
       Check (Got (False).Cells >= 40 and then Got (False).Flat = 0 and then Got (False).Z_Hi - Got (False).Z_Lo >= 1.25
              and then Got (False).Rows_Hi - Got (False).Rows_Lo >= 5,
-             "each place by itself (the default): its" & Got (False).Cells'Image & " places lie from " & Img (Got (False).Z_Lo, 2)
+             "each place by itself (the rule off, --no-pile-flat): its" & Got (False).Cells'Image & " places lie from " & Img (Got (False).Z_Lo, 2)
              & " to " & Img (Got (False).Z_Hi, 2) & " m, its ground's tops" & Integer'Image (Got (False).Rows_Hi - Got (False).Rows_Lo)
              & " blocks apart");
       Check (Got (True).Cells >= 40 and then Got (True).Flat = 1 and then Got (True).Note.By_Path
@@ -20838,6 +25753,445 @@ begin
                 & " blocks of it there, none left where it stood");
       end;
    end;
+   --  (2026-12-11, his "The stockpiles are to be flattened now": a stockpile put down whole is made one
+   --  level at its front path, read by its own frame: the middle of its ground's first half metre from its
+   --  front path, raised to that path's row where the path lies about level and only holes are filled.  The
+   --  rise north of the path, as above, with paths up it beside the box's two sides from two metres in: the
+   --  reading of before, every block column of its ground with a path's column beside it, takes those
+   --  sides' columns too and goes up the rise, as a stockpile dragged over the same ground still is; this
+   --  one is where it is without them.  With the reading of before for a box the second line fails.  And
+   --  on the level meadow with its front's first half metre dug a block under its path: raised to the
+   --  path's row (Set_Zone_Level), a block filled under that half metre and nothing cut)
+   declare
+      type Front_Got is record
+         Cells : Natural := 0;
+         Made  : Boolean := False;           --  made one level
+         Note  : Flat_Note;
+      end record;
+      --  (Side: paths beside its two sides; Drag: zoned by dragging over the same ground; Dip: the level
+      --  meadow, its front's first half metre a block under its path)
+      function Try_Front (Side, Drag, Dip : Boolean) return Front_Got is
+         G    : Front_Got;
+         Laid : Natural;
+         F0   : Natural;
+      begin
+         Reset;
+         Set_Beds (False);
+         Set_Curing (False);
+         Castle.Herds.Set_Scatter (True);
+         Set_Labour (False);
+         Set_Needs (False);
+         Set_Skills (False);
+         Set_Demand_Chain (False);
+         Set_Place_Level (True);
+         Set_Box_Place (True);
+         Set_Pile_Flat (True);
+         Meadow;
+         if Dip then
+            Fill (2.0, 25.0, 46.0, 25.5, Ground_Row - 1, Ground_Row - 1, Air);
+            Fill (2.0, 25.0, 46.0, 25.5, Ground_Row - 2, Ground_Row - 2, Grass);
+         else
+            for K in 0 .. 7 loop
+               Fill (2.0, 26.0 + Float (K), 46.0, 46.0, Ground_Row + K, Ground_Row + K, Grass);
+            end loop;
+         end if;
+         Changed_World;
+         Hours := 16.0 * 24.0;
+         Place_Stake (Stake_P, 6, 42);
+         Lay_Path ((20.5, 24.5, Ground_M), (40.0, 24.5, Ground_M), Laid);
+         if Side then
+            Lay_Path ((22.5, 27.0, Ground_M + 0.5), (22.5, 35.0, Ground_M + 2.0), Laid);
+            Lay_Path ((33.5, 27.0, Ground_M + 0.5), (33.5, 35.0, Ground_M + 2.0), Laid);
+         end if;
+         F0 := Piles_Flattened;
+         if Drag then
+            Zone_Stockpile (23.0, 25.0, 33.0, 35.0, G.Cells);
+         else
+            Place_Box (Stockpile_Box, (28.0, 30.5, Ground_M), 0, G.Cells);
+         end if;
+         G.Made := Piles_Flattened = F0 + 1;
+         G.Note := Last_Flat;
+         return G;
+      end Try_Front;
+      Bare : constant Front_Got := Try_Front (Side => False, Drag => False, Dip => False);
+      Beside : constant Front_Got := Try_Front (Side => True, Drag => False, Dip => False);
+      Dragged : constant Front_Got := Try_Front (Side => True, Drag => True, Dip => False);
+      Dipped : constant Front_Got := Try_Front (Side => False, Drag => False, Dip => True);
+   begin
+      Check (Bare.Cells > 0 and then Bare.Made and then Bare.Note.Reading = Front_Row and then Bare.Note.Level_M = Ground_M
+             and then Bare.Note.Cut_Most = 8 and then Bare.Note.Fill_Most = 0,
+             "put down whole on the rise: made one level at " & Img (Bare.Note.Level_M, 2) & " m, the middle of its ground's"
+             & " first half metre from its front path (the deepest cut" & Bare.Note.Cut_Most'Image & " blocks)");
+      Check (Beside.Cells = Bare.Cells and then Beside.Made and then Beside.Note.Reading = Front_Row
+             and then Beside.Note.Level_M = Bare.Note.Level_M and then Beside.Note.Moved = Bare.Note.Moved
+             and then Dragged.Cells > 0 and then Dragged.Made and then Dragged.Note.Reading = Beside_Path
+             and then Dragged.Note.Level_M >= Ground_M + 0.5,
+             "with paths up the rise beside its two sides: the same, at " & Img (Beside.Note.Level_M, 2) & " m ("
+             & Beside.Note.Moved'Image & " blocks moved, as without them); dragged over the same ground, its level read"
+             & " as before (its ground beside any path), at " & Img (Dragged.Note.Level_M, 2) & " m");
+      Check (Dipped.Cells > 0 and then Dipped.Made and then Dipped.Note.Reading = Front_Path
+             and then Dipped.Note.Level_M = Ground_M and then Dipped.Note.Fill_Most = 1 and then Dipped.Note.Cut_Most = 0,
+             "its front's first half metre a block under its path, the rest at the path's row: raised to the path's"
+             & " row, " & Img (Dipped.Note.Level_M, 2) & " m (the highest fill" & Dipped.Note.Fill_Most'Image
+             & " block, the deepest cut" & Dipped.Note.Cut_Most'Image & ")");
+   end;
+   --  (2026-12-11: put down where nothing of it is to move, nothing is touched: no block of the world
+   --  written (its bush is not lifted and put back) and nobody walking told to find its way again; on the
+   --  rise both are done.  The band about its work, walking to the bushes south of its path as it is put
+   --  down.  With every flattening touching its ground as before, the first line fails)
+   declare
+      type Touch_Got is record
+         Cells, Walking, Stacks, Replans : Natural := 0;
+         Note : Flat_Note;
+      end record;
+      function Try_Touch (Rise : Boolean) return Touch_Got is
+         G    : Touch_Got;
+         Laid : Natural;
+         V0   : array (0 .. 7, 0 .. 7) of Natural;
+         W0   : array (1 .. Max_Members) of Vec3;
+         R0   : Natural;
+      begin
+         Reset;
+         Set_Beds (False);
+         Set_Curing (False);
+         Castle.Herds.Set_Scatter (True);
+         Set_Labour (False);
+         Set_Needs (False);
+         Set_Skills (False);
+         Set_Demand_Chain (False);
+         Set_Place_Level (True);
+         Set_Box_Place (True);
+         Set_Pile_Flat (True);
+         Meadow;
+         if Rise then
+            for K in 0 .. 7 loop
+               Fill (2.0, 26.0 + Float (K), 46.0, 46.0, Ground_Row + K, Ground_Row + K, Grass);
+            end loop;
+         else
+            Put_Bush (28.0, 30.0);               --  (in its box)
+         end if;
+         Put_Bush (35.0, 14.0);
+         Put_Bush (8.0, 10.0);
+         Put_Bush (14.0, 16.0);
+         Changed_World;
+         Hours := 16.0 * 24.0 + 9.0;
+         Place_Stake (Stake_P, 6, 42);
+         Lay_Path ((20.5, 24.5, Ground_M), (40.0, 24.5, Ground_M), Laid);
+         Index_All;
+         Run (4);
+         for I in 1 .. Members loop
+            W0 (I) := Where (I);
+         end loop;
+         Run (1);
+         for I in 1 .. Members loop
+            if Flat (Where (I), W0 (I)) > 0.01 then
+               G.Walking := G.Walking + 1;
+            end if;
+         end loop;
+         for CX in V0'Range (1) loop
+            for CY in V0'Range (2) loop
+               V0 (CX, CY) := Test_World.Version (CX, CY);
+            end loop;
+         end loop;
+         R0 := Flat_Replans;
+         Place_Box (Stockpile_Box, (28.0, 30.5, Ground_M), 0, G.Cells);
+         G.Note := Last_Flat;
+         G.Replans := Flat_Replans - R0;
+         for CX in V0'Range (1) loop
+            for CY in V0'Range (2) loop
+               if Test_World.Version (CX, CY) /= V0 (CX, CY) then
+                  G.Stacks := G.Stacks + 1;
+               end if;
+            end loop;
+         end loop;
+         return G;
+      end Try_Touch;
+      Level : constant Touch_Got := Try_Touch (Rise => False);
+      Risen : constant Touch_Got := Try_Touch (Rise => True);
+   begin
+      Check (Level.Cells > 0 and then Level.Walking > 0 and then Level.Note.Moved = 0 and then Level.Note.Bushes = 0
+             and then Level.Stacks = 0 and then Level.Replans = 0,
+             "put down on level ground with a bush in it, the band walking (" & Img (Level.Walking) & " of them): no stack of"
+             & " the world written (" & Img (Level.Stacks) & "), no bush lifted (" & Img (Level.Note.Bushes)
+             & "), nobody told to find its way again (" & Img (Level.Replans) & ")");
+      Check (Risen.Cells > 0 and then Risen.Walking > 0 and then Risen.Note.Moved > 0 and then Risen.Stacks > 0
+             and then Risen.Replans > 0,
+             "on the rise, the band walking (" & Img (Risen.Walking) & "):" & Risen.Note.Moved'Image & " blocks moved in"
+             & Risen.Stacks'Image & " stacks, and" & Risen.Replans'Image & " walking told to find their ways again");
+   end;
+   --  (2026-12-11: a bush that stands in a hollow a block deep under its own lowest blocks, on level
+   --  ground: the block columns under it read Thing_Over with the bush on them and are filled once it is
+   --  lifted off, so the first pass counts them as something to move (To_Do_At, Lifted): the bush is
+   --  lifted, the hollow filled and the bush put back a block up, as every flattening did before.  Every
+   --  other block column of it lies at the level, so that is the only thing that moves.  And put down
+   --  before any stack is looked through for bushes, on level ground: no stack is looked through before its
+   --  time (a bush in a stack round it stays unknown); on the rise the same put-down looks them through.
+   --  Proved by cutting, 2026-12-11, each cut alone and the section run: with To_Do_At's Lifted taken out the
+   --  first line fails (nothing filled, the 21 block columns of the hollow left low under the bush) and the
+   --  others pass; with the stacks looked through whether anything moves or not, as before, the second fails
+   --  (the bush known after the put-down on level ground) and the others pass)
+   declare
+      type Early_Got is record
+         Cells, Known_0, Known_1 : Natural := 0;
+         Note : Flat_Note;
+      end record;
+      --  (put down at once after the stake, before any stack is looked through; a bush in a stack the
+      --  put-down's look reaches, outside its box)
+      function Try_Early (Rise : Boolean) return Early_Got is
+         G    : Early_Got;
+         Laid : Natural;
+      begin
+         Reset;
+         Set_Beds (False);
+         Set_Curing (False);
+         Castle.Herds.Set_Scatter (True);
+         Set_Labour (False);
+         Set_Needs (False);
+         Set_Skills (False);
+         Set_Demand_Chain (False);
+         Set_Place_Level (True);
+         Set_Box_Place (True);
+         Set_Pile_Flat (True);
+         Meadow;
+         if Rise then
+            for K in 0 .. 7 loop
+               Fill (2.0, 26.0 + Float (K), 46.0, 46.0, Ground_Row + K, Ground_Row + K, Grass);
+            end loop;
+         end if;
+         Put_Bush (38.0, 20.0);
+         Changed_World;
+         Hours := 16.0 * 24.0 + 9.0;
+         Place_Stake (Stake_P, 6, 42);
+         Lay_Path ((20.5, 24.5, Ground_M), (40.0, 24.5, Ground_M), Laid);
+         G.Known_0 := Bush_Count;
+         Place_Box (Stockpile_Box, (28.0, 30.5, Ground_M), 0, G.Cells);
+         G.Known_1 := Bush_Count;
+         G.Note := Last_Flat;
+         return G;
+      end Try_Early;
+      Cells, Laid : Natural;
+      Cx : constant Integer := B (28.0);
+      Cy : constant Integer := B (30.0);
+      Dug, Low_After : Natural := 0;          --  the block columns of the hollow, and of them still low afterwards
+      Bush_K : Natural := 0;
+      Bush_Z_Was : Float := -1.0;
+      Note : Flat_Note;
+   begin
+      Reset;
+      Set_Beds (False);
+      Set_Curing (False);
+      Castle.Herds.Set_Scatter (True);
+      Set_Labour (False);
+      Set_Needs (False);
+      Set_Skills (False);
+      Set_Demand_Chain (False);
+      Set_Place_Level (True);
+      Set_Box_Place (True);
+      Set_Pile_Flat (True);
+      Meadow;
+      --  (a bush as Put_Bush makes one, a row lower, in a hollow a block deep under its lowest blocks alone)
+      for Dx in -2 .. 2 loop
+         for Dy in -2 .. 2 loop
+            for Dz in 0 .. 2 loop
+               if Float (Dx * Dx + Dy * Dy) / 6.25 + Float (Dz * Dz) / 4.0 < 1.0 then
+                  Set (Cx + Dx, Cy + Dy, Ground_Row - 1 + Dz, Berry_Bush);
+                  if Dz = 0 then
+                     Set (Cx + Dx, Cy + Dy, Ground_Row - 2, Grass);
+                     Dug := Dug + 1;
+                  end if;
+               end if;
+            end loop;
+         end loop;
+      end loop;
+      Changed_World;
+      Hours := 16.0 * 24.0 + 9.0;
+      Place_Stake (Stake_P, 6, 42);
+      Lay_Path ((20.5, 24.5, Ground_M), (40.0, 24.5, Ground_M), Laid);
+      Index_All;
+      for K in 1 .. Bush_Slots loop
+         if Bush_Alive (K) and then Flat (Bush_Centre (K), (28.0, 30.0, 0.0)) < 0.6 then
+            Bush_K := K;
+            Bush_Z_Was := Bush_Centre (K).Z;
+         end if;
+      end loop;
+      Place_Box (Stockpile_Box, (28.0, 30.5, Ground_M), 0, Cells);
+      Note := Last_Flat;
+      for Dx in -2 .. 2 loop
+         for Dy in -2 .. 2 loop
+            if Float (Dx * Dx + Dy * Dy) / 6.25 < 1.0 and then Get (Cx + Dx, Cy + Dy, Ground_Row - 1) not in Grass | Dirt then
+               Low_After := Low_After + 1;
+            end if;
+         end loop;
+      end loop;
+      Check (Cells > 0 and then Dug > 0 and then Note.Moved = Dug and then Note.Fill_Most = 1 and then Note.Cut_Most = 0
+             and then Note.Bushes = 1 and then Low_After = 0 and then Bush_K > 0 and then Bush_Alive (Bush_K)
+             and then Bush_Centre (Bush_K).Z = Bush_Z_Was + 0.25 and then Get (Cx, Cy, Ground_Row) = Berry_Bush
+             and then Get (Cx, Cy, Ground_Row - 1) = Grass,
+             "on level ground with a bush in a hollow a block deep under it alone (" & Img (Dug) & " block columns):"
+             & Note.Moved'Image & " blocks filled, the highest fill" & Note.Fill_Most'Image & "," & Note.Bushes'Image
+             & " bush lifted and put back a block up (its ground from " & Img (Bush_Z_Was, 2) & " m to "
+             & (if Bush_K > 0 then Img (Bush_Centre (Bush_K).Z, 2) else "?") & " m)," & Low_After'Image
+             & " block columns of the hollow left low");
+      declare
+         Level : constant Early_Got := Try_Early (Rise => False);
+         Risen : constant Early_Got := Try_Early (Rise => True);
+      begin
+         Check (Level.Cells > 0 and then Level.Note.Moved = 0 and then Level.Known_0 = 0 and then Level.Known_1 = 0
+                and then Risen.Cells > 0 and then Risen.Note.Moved > 0 and then Risen.Known_0 = 0 and then Risen.Known_1 > 0,
+                "put down before any stack is looked through for bushes, on level ground: nothing moved and no stack"
+                & " looked through (bushes known" & Level.Known_0'Image & " before," & Level.Known_1'Image & " after); on the"
+                & " rise," & Risen.Note.Moved'Image & " blocks moved and the stacks round it looked through first (bushes"
+                & " known" & Risen.Known_0'Image & " before," & Risen.Known_1'Image & " after)");
+      end;
+   end;
+   --  (2026-12-11: whatever waits for a cart waits for every cart.  The kit cart set down by the arrival,
+   --  its ground then dug a block under the meadow where it and a metre round it stand, and a stockpile put
+   --  down whole over it: those block columns wait for it.  Drawn off into a stable, its ground is made
+   --  level while it is in tow, by where it was lifted from, as the lord's cart's always was: looked at
+   --  the end of the second after the one it is lifted in (the making level is done once a second).  The
+   --  lord's cart must wait through that second. Its own pass looks for stockpiles within 2.5 m
+   --  of where it stood and would repair the same ground, masking a skipped kit cart.)
+   declare
+      Cells, Placed, Z2 : Natural := 0;
+      L0, K0 : Cart_View;
+      A      : Vec3 := (0.0, 1.0, 0.0);      --  from the lord's cart to the kit cart, along the grid
+      Way    : Way_Index := 4;
+      Ex, Ey : Float;                        --  the ground dug: its bed and a metre round it
+      X0, Y0 : Integer := 0;                 --  (the block columns dug begin at)
+      Bed    : array (0 .. 23, 0 .. 23) of Boolean := [others => [others => False]];
+      Bed_N, Waiting, Low_0, Low_W, Low_End : Natural := 0;
+      Lift_At : Natural := 0;
+      Lord_In_Window, Kit_Towed_W, Filled_Early : Boolean := False;
+      Note : Flat_Note;
+      --  (its bed's block columns still a block low: air where the meadow's top was)
+      function Low_Bed return Natural is
+         N : Natural := 0;
+      begin
+         for I in Bed'Range (1) loop
+            for J in Bed'Range (2) loop
+               if Bed (I, J) and then Get (X0 + I, Y0 + J, Ground_Row - 1) = Air then
+                  N := N + 1;
+               end if;
+            end loop;
+         end loop;
+         return N;
+      end Low_Bed;
+      function Cart_In (K : Positive) return Boolean is
+        (Cart_Of (K).Here and then not Cart_Of (K).Towed and then Stable > 0
+         and then Zone_On (Cart_Of (K).At_P.X, Cart_Of (K).At_P.Y) = Stable);
+   begin
+      Reset;
+      Hours := 16.0 * 24.0 + 9.0;
+      Set_Curing (True);
+      Set_Arrival (True);
+      Set_Arrival_M (40.0);
+      Set_Needs (False);
+      Set_Demand_Chain (False);
+      Set_Stable_Stalls (True);
+      Set_Stable_Carts (True);
+      Set_Stable_Horses (True);
+      Set_Box_Place (True);
+      Set_Place_Level (True);
+      Set_Pile_Flat (True);
+      Meadow;
+      Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+      Run (1);
+      for S in 1 .. 300 loop
+         exit when Arrival_Of.In_At >= 0.0;
+         Run (1);
+      end loop;
+      Set_Job (1, Forester);
+      for I in 2 .. 13 loop
+         Set_Job (I, Gatherer);
+      end loop;
+      L0 := Cart_Of (1);
+      K0 := Cart_Of (2);
+      if abs (K0.At_P.X - L0.At_P.X) > abs (K0.At_P.Y - L0.At_P.Y) then
+         A := (if K0.At_P.X > L0.At_P.X then (1.0, 0.0, 0.0) else (-1.0, 0.0, 0.0));
+         Way := (if K0.At_P.X > L0.At_P.X then 2 else 6);
+      else
+         A := (if K0.At_P.Y > L0.At_P.Y then (0.0, 1.0, 0.0) else (0.0, -1.0, 0.0));
+         Way := (if K0.At_P.Y > L0.At_P.Y then 4 else 0);
+      end if;
+      Ex := (if K0.Along_X then 2.0 else 1.5);
+      Ey := (if K0.Along_X then 1.5 else 2.0);
+      X0 := B (K0.At_P.X - Ex);
+      Y0 := B (K0.At_P.Y - Ey);
+      Fill (K0.At_P.X - Ex, K0.At_P.Y - Ey, K0.At_P.X + Ex, K0.At_P.Y + Ey, Ground_Row - 1, Ground_Row - 1, Air);
+      Fill (K0.At_P.X - Ex, K0.At_P.Y - Ey, K0.At_P.X + Ex, K0.At_P.Y + Ey, Ground_Row - 2, Ground_Row - 2, Grass);
+      Changed_World;
+      for I in Bed'Range (1) loop
+         for J in Bed'Range (2) loop
+            if X0 + I < B (K0.At_P.X + Ex) and then Y0 + J < B (K0.At_P.Y + Ey) and then Cart_Bed_On (X0 + I, Y0 + J) then
+               Bed (I, J) := True;
+               Bed_N := Bed_N + 1;
+            end if;
+         end loop;
+      end loop;
+      --  This test waits for a horse to lift the cart into the stable.
+      --  Leave the early hand move to the clearance checks above.
+      Set_Clear_Carts (False);
+      --  (the stockpile: its box from two metres before the kit cart's middle, on the lord's cart's side, to
+      --  eight past it; its path along its far side)
+      Place_Box (Stockpile_Box, (K0.At_P.X + A.X * 3.0, K0.At_P.Y + A.Y * 3.0, Ground_M), Way, Cells);
+      Z2 := Zone_Count;
+      Note := Last_Flat;
+      Low_0 := Low_Bed;
+      for X in X0 .. B (K0.At_P.X + Ex) - 1 loop
+         for Y in Y0 .. B (K0.At_P.Y + Ey) - 1 loop
+            declare
+               Zn : Natural;
+               Lv : Float;
+               Kd : Flat_Column;
+            begin
+               Flat_Column_At (X, Y, Zn, Lv, Kd);
+               if Zn = Z2 and then Kd = Cart_On then
+                  Waiting := Waiting + 1;
+               end if;
+            end;
+         end loop;
+      end loop;
+      --  The northerly yard lets the kit team leave first. There are no trees
+      --  in this meadow, so supply the bill for the actual boarded stalls.
+      Place_Box (Stable_Box, (40.0, 46.0, Ground_M), 0, Placed);
+      Supply (Wood, Pen_At.Logs, Placed);
+      Check (Placed > 0 and then Placed = Pen_At.Logs,
+             "all" & Placed'Image & " logs for the stable available before either cart moves");
+      Supply (Straw, 20, Placed);
+      for S in 1 .. 8 * 3_600 loop
+         Run (1);
+         if Lift_At = 0 then
+            if Cart_Of (2).Towed then
+               Lift_At := S;
+            elsif Low_Bed /= Bed_N then
+               Filled_Early := True;
+            end if;
+         end if;
+         if (Lift_At = 0 or else S <= Lift_At + 1) and then Cart_Of (1).Towed then
+            Lord_In_Window := True;
+         end if;
+         if Lift_At > 0 and then S = Lift_At + 1 then
+            Low_W := Low_Bed;
+            Kit_Towed_W := Cart_Of (2).Towed;
+         end if;
+         exit when Lift_At > 0 and then S > Lift_At + 1 and then Cart_In (1) and then Cart_In (2);
+      end loop;
+      Low_End := Low_Bed;
+      Check (Cells > 0 and then K0.Kit and then Bed_N = Cart_Long_B * Cart_Wide_B and then Low_0 = Bed_N
+             and then Waiting > 0 and then Note.Left > 0
+             and then Lift_At > 0 and then not Filled_Early and then not Lord_In_Window
+             and then Kit_Towed_W and then Low_W = 0
+             and then Cart_In (1) and then Cart_In (2) and then Low_End = 0,
+             "the kit cart (at " & Img (K0.At_P.X, 2) & ", " & Img (K0.At_P.Y, 2) & ", " & Img (Flat (K0.At_P, L0.At_P), 2)
+             & " m from the lord's) on ground a block low, a stockpile put down whole over it"
+             & (if Cells = 0 then " refused (" & Box_Refusal & ")" else "")
+             & ":" & Waiting'Image & " block columns of its ground waiting for it," & Low_0'Image & " of its bed's"
+             & Bed_N'Image & " low under it (" & Img (Note.Left) & " left as they lie)"
+             & (if Filled_Early then ", filled before the kit cart moved" else "") & "; drawn into a stable, lifted at"
+             & Lift_At'Image & " s, by the end of the next second" & Low_W'Image & " of them are low (the lord's cart in tow"
+             & " meanwhile: "
+             & Boolean'Image (Lord_In_Window) & "), and" & Low_End'Image & " once both carts stand in the stable");
+   end;
 
    --  A stockpile is refused on ground too steep (John, 2026-11-23: "let's block the players
    --  placement if it's too steep, let's say anything where a part is over 1/2 slope").  A rise
@@ -20847,7 +26201,8 @@ begin
    declare
       use Ada.Strings.Unbounded;
       type Ground_Kind is (Rise, Ledge, Rock);
-      procedure Try (Kind : Ground_Kind; Per : Natural; Rule, Box : Boolean; Cells : out Natural; Said : out Unbounded_String) is
+      procedure Try (Kind : Ground_Kind; Per : Natural; Rule, Box : Boolean; Cells : out Natural; Said : out Unbounded_String;
+                     Made_Flat, Fall_Too : Boolean := False) is
          Laid : Natural;
       begin
          Reset;
@@ -20860,6 +26215,8 @@ begin
          Set_Demand_Chain (False);
          Set_Box_Place (True);
          Set_Steep_Refuse (Rule);
+         Set_Pile_Flat (Made_Flat);         --  (to be made one level: 2026-12-11)
+         Set_Pile_Fall (Fall_Too);
          Meadow;
          case Kind is
             when Rise | Rock =>
@@ -20887,8 +26244,10 @@ begin
          end if;
       end Try;
       function Steep (S : Unbounded_String) return Boolean is (Ada.Strings.Fixed.Index (To_String (S), "too steep") > 0);
-      C1, C2, C3, C4, C5, C6, C7, C8 : Natural;
-      S1, S2, S3, S4, S5, S6, S7, S8 : Unbounded_String;
+      function Falls (S : Unbounded_String) return Boolean is
+        (Ada.Strings.Fixed.Index (To_String (S), "its ground rises and falls more than three metres across it") > 0);
+      C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16 : Natural;
+      S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16 : Unbounded_String;
    begin
       Try (Rise, 2, True, False, C1, S1);
       Check (C1 = 64 and then S1 = "", "a rise of half a metre a metre, dragged: taken," & C1'Image & " places");
@@ -20909,7 +26268,2292 @@ begin
       Try (Rock, 1, True, False, C8, S8);
       Check (C8 > 0 and then S8 = "",
              "a boulder a metre high on a gentle rise is no slope: taken," & C8'Image & " places");
+      --  (2026-12-11: asked of a stockpile to be made one level too, which until then it was not: the steep
+      --  rise refused put down whole and dragged, and a ledge across its box; with the rule off, taken and made
+      --  one level as before.  With Steep_B nought under Set_Pile_Flat again, this line fails)
+      Try (Rise, 3, True, True, C9, S9, Made_Flat => True);
+      Try (Rise, 3, True, False, C10, S10, Made_Flat => True);
+      Try (Ledge, 3, True, True, C11, S11, Made_Flat => True);
+      Try (Rise, 3, False, True, C12, S12, Made_Flat => True);
+      Check (C9 = 0 and then Steep (S9) and then C10 = 0 and then Steep (S10) and then C11 = 0 and then Steep (S11)
+             and then C12 > 0 and then S12 = "",
+             "to be made one level (--pile-flat): on the steep rise refused put down whole (""" & To_String (S9)
+             & """) and dragged, and with a ledge three blocks high across its box; with the rule off (--no-steep-refuse)"
+             & C12'Image & " places");
+      --  (and with Set_Pile_Fall, mine: put down whole to be made one level where its ground rises and falls more
+      --  than three metres across its box: a rise of half a metre a metre, four metres in all, that his rule
+      --  takes, refused with its own reason; the same taken without it, and a rise of two metres taken with it)
+      Try (Rise, 2, True, True, C13, S13, Made_Flat => True, Fall_Too => True);
+      Try (Rise, 2, True, True, C14, S14, Made_Flat => True);
+      Try (Rise, 1, True, True, C15, S15, Made_Flat => True, Fall_Too => True);
+      Try (Rise, 2, True, True, C16, S16, Fall_Too => True);
+      Check (C13 = 0 and then Falls (S13) and then C14 > 0 and then S14 = "" and then C15 > 0 and then S15 = ""
+             and then C16 > 0 and then S16 = "",
+             "with --pile-fall, put down whole on a rise of four metres across it: refused (""" & To_String (S13)
+             & """); without it" & C14'Image & " places; on a rise of two metres" & C15'Image & " places; stepped,"
+             & " not to be made one level," & C16'Image & " places");
    end;
+
+   --  "pathways not attached to zones can be marked for removal" (2026-11-28): the order, through
+   --  the action table; one a zone lies along refused; a line of two stretches taken whole, a path
+   --  that crosses it left; saved; and taken from under the band as it lays
+   Put_Line ("a path no zone lies along is taken away:");
+   declare
+      use Castle.Actions;
+      R : Result;
+      Laid, Paths_0 : Natural;
+      function Foot (X, Y : Float) return Boolean is
+        (for some Z in Ground_Row - 4 .. Ground_Row + 4 => Get (B (X), B (Y), Z) = Footpath);
+      --  block columns of footpath within half a metre of the line (X0, Y) .. (X1, Y)
+      function Feet (X0, X1, Y : Float) return Natural is
+         N : Natural := 0;
+      begin
+         for Bx in B (X0) .. B (X1) - 1 loop
+            for By in B (Y - 0.5) .. B (Y + 0.5) - 1 loop
+               if (for some Z in Ground_Row - 4 .. Ground_Row + 4 => Get (Bx, By, Z) = Footpath) then
+                  N := N + 1;
+               end if;
+            end loop;
+         end loop;
+         return N;
+      end Feet;
+      function Order_At (X, Y : Float) return Order is
+        ((What => Remove_Path, By => The_Player, Path_At => (X, Y, Ground_M)));
+      function Says (O : Order; Part : String) return Boolean is (Ada.Strings.Fixed.Index (Why_Not (O, R), Part) > 0);
+   begin
+      Set_Up (With_Bushes => False);            --  (the band's labour off: a path ordered is laid at once)
+      Paths_0 := Path_Count;
+      Perform (Order_At (30.0, 17.5), R);
+      Check (Paths_0 = 1 and then not R.Done and then Says (Order_At (30.0, 17.5), "a zone lies along")
+             and then Path_Count = 1 and then Foot (30.0, 17.5) and then On_Path (30.0, 17.5),
+             "the path the stockpile lies along is refused, and stays as it lay");
+      Perform (Order_At (10.0, 50.0), R);
+      Check (not R.Done and then Says (Order_At (10.0, 50.0), "no path there"), "there is none to take where there is no path");
+      Lay_Path ((44.0, 20.0, Ground_M), (44.0, 40.0, Ground_M), Laid);      --  (a line of two stretches, end to end)
+      Lay_Path ((44.0, 40.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+      Lay_Path ((38.0, 44.0, Ground_M), (50.0, 44.0, Ground_M), Laid);
+      Check (Path_Count = 4 and then Foot (44.0, 30.0) and then Foot (44.0, 50.0) and then Foot (40.0, 44.0)
+             and then Foot (44.0, 44.0) and then Feet (38.0, 50.0, 44.0) = 12 * 16,
+             "38 m of path away from every zone, two stretches, and 12 m across it: laid");
+      Perform (Order_At (44.0, 50.0), R);
+      Check (R.Done and then R.Count = 38 and then Path_Count = 2 and then Paths_Removed = 2
+             and then not Foot (44.0, 30.0) and then not Foot (44.0, 50.0) and then not On_Path (44.0, 30.0)
+             and then Get (B (44.0), B (30.0), Ground_Row - 1) = Dirt
+             and then Foot (44.0, 44.0) and then Foot (40.0, 44.0) and then On_Path (44.0, 44.0)
+             and then Feet (38.0, 50.0, 44.0) = 12 * 16 and then Foot (30.0, 17.5),
+             "ordered removed at its far stretch: both stretches are gone, their ground bare earth; the path across it"
+             & " keeps every block column of its own, and the stockpile's path lies as it lay");
+      declare
+         Data : constant Bytes := Save;
+         Ok   : Boolean;
+      begin
+         Load (Data, Ok);
+         Check (Ok and then Save = Data and then Path_Count = 2, "saved and loaded: the same bytes, two stretches");
+      end;
+      Perform (Order_At (44.0, 44.0), R);
+      Check (R.Done and then R.Count = 12 and then Path_Count = 1 and then Feet (38.0, 50.0, 44.0) = 0,
+             "and the path across, by itself: gone, no footpath left of it");
+      --  taken from under the band: two of them lay it, a third lays another path
+      Set_Up (With_Stockpile => False, With_Bushes => False, With_Labour => True);
+      Build_Paths_Now;                                    --  (the meadow's own path out of the way)
+      Lay_Path ((3.0, 50.0, Ground_M), (41.0, 50.0, Ground_M), Laid);       --  (stretches 2 and 3)
+      Lay_Path ((3.0, 56.0, Ground_M), (22.0, 56.0, Ground_M), Laid);       --  (stretch 4)
+      declare
+         On_Line, On_Other : Natural := 0;
+         Was : array (1 .. 16) of Natural := [others => 0];
+         Told, Kept, Done_At : Natural := 0;
+         Wrong : Boolean := False;
+      begin
+         for S in 1 .. 300 loop
+            Run (1);
+            On_Line := 0;
+            On_Other := 0;
+            for I in 1 .. Members loop
+               Was (I) := Stretch_Of (I);
+               On_Line := On_Line + (if Was (I) in 2 | 3 then 1 else 0);
+               On_Other := On_Other + (if Was (I) = 4 then 1 else 0);
+            end loop;
+            exit when On_Line > 0 and then On_Other > 0 and then Feet (3.0, 41.0, 50.0) > 0;
+         end loop;
+         Perform (Order_At (30.0, 50.0), R);
+         for I in 1 .. Members loop
+            if Was (I) in 2 | 3 then
+               Told := Told + (if Stretch_Of (I) = 0 then 1 else 0);
+            elsif Was (I) = 4 then
+               Kept := Kept + (if Stretch_Of (I) = 2 then 1 else 0);
+            end if;
+         end loop;
+         Check (On_Line > 0 and then On_Other = 1 and then R.Done and then R.Count = 38 and then Path_Count = 2
+                and then Told = On_Line and then Kept = 1 and then Feet (3.0, 41.0, 50.0) = 0,
+                "a line of 38 m taken away as " & Img (On_Line) & " of the band lay it: they have no stretch, what they"
+                & " had laid is bare earth, and whoever lays the other path has it still, by its new number");
+         for S in 1 .. 600 loop
+            Run (1);
+            Wrong := Wrong or else (for some I in 1 .. Members => Stretch_Of (I) > Path_Count);
+            if Paths_To_Lay = 0 then
+               Done_At := S;
+               exit;
+            end if;
+         end loop;
+         Check (Done_At > 0 and then not Wrong and then Feet (3.0, 22.0, 56.0) = 19 * 16
+                and then Feet (3.0, 41.0, 50.0) = 0,
+                "the other path is laid whole, every block column of it (after" & Done_At'Image
+                & " game minutes), and nothing of the one taken away is laid again");
+      end;
+   end;
+
+   --  "The area outside the gate and doors at the storehouse is the staging area, the serfs don't
+   --  enter into the stockyard/storehouse to get resources, the stockman does that" and "right now
+   --  the serfs don't use it, I see them bringing their resources into the fenced in area"
+   --  (2026-11-28): with the rule and as it was
+   Put_Line ("the staging area is where the band brings things to the stockyard:");
+   for Rule in reverse Boolean loop
+      Set_Up (With_Stockpile => False, With_Porter_Ground => True, With_Curing => True);
+      declare
+         Cells, Placed, Berries_In, Earth_In : Natural;
+         Morning : constant Long_Float := 17.0 * 24.0 + 7.0;
+         Yard    : Natural;
+         function Places (F : Fitting) return Natural is
+            N : Natural := 0;
+         begin
+            for K in 1 .. Cell_Count loop
+               if Cell_At (K).Fit = F and then not Cell_At (K).Closed then
+                  N := N + 1;
+               end if;
+            end loop;
+            return N;
+         end Places;
+         function Held (F : Fitting; K : Item_Kind) return Natural is
+            N : Natural := 0;
+         begin
+            for C in 1 .. Cell_Count loop
+               if Cell_At (C).Fit = F and then Cell_At (C).Kind = K then
+                  N := N + Cell_At (C).Count;
+               end if;
+            end loop;
+            return N;
+         end Held;
+         --  (of the stockyard's own ordinary places: its yard behind the fence)
+         function In_Yard (K : Item_Kind) return Natural is
+            N : Natural := 0;
+         begin
+            for C in 1 .. Cell_Count loop
+               if Cell_At (C).Fit = Ground and then Cell_At (C).Kind = K and then Zone_Of_Cell (C) = Yard then
+                  N := N + Cell_At (C).Count;
+               end if;
+            end loop;
+            return N;
+         end In_Yard;
+         function In_Hands (K : Item_Kind) return Natural is
+            N : Natural := 0;
+         begin
+            for I in 1 .. Members loop
+               if Carrying (I) = K then
+                  N := N + Carried (I);
+               end if;
+            end loop;
+            return N;
+         end In_Hands;
+      begin
+         Set_Staging (Rule);
+         Set_Storehouse (True);
+         Set_Stockman (True);
+         Set_Carpenter (True);
+         Set_Water (True);
+         Set_Demand_Chain (True);
+         Zone_Stockpile (22.0, 18.0, 32.0, 22.0, Cells);       --  (the stockpile, north of the path: closed when the
+         Zone_Stockyard (21.0, 17.0, 36.0, 2.0, Cells);        --  storehouse stands; the stockyard, south of it)
+         Supply (Wood, 60, Placed);
+         Supply (Straw, 80, Placed);
+         Set_Job (3, Forester);
+         Set_Job (4, Porter);
+         Set_Job (5, Porter);
+         Set_Skill (5, Portering, 0.9);      --  (the stockman-to-be)
+         while Hours < Morning + 0.5 loop
+            Run (60);
+         end loop;
+         for S in 1 .. 12_000 loop
+            Run (1);
+            exit when Storehouse > 0 and then House_At (Storehouse).Phase = Standing;
+         end loop;
+         Run (2);
+         Yard := Stockyard;
+         if Rule then
+            Check (Storehouse > 0 and then House_At (Storehouse).Phase = Standing and then Stockman = 5
+                   and then Places (Staging) >= 8
+                   and then (for all K in 1 .. Cell_Count =>
+                               Cell_At (K).Fit /= Staging
+                               or else (Zone_Of_Cell (K) = Yard and then Cell_At (K).Made and then not Cell_At (K).Closed)),
+                   "the storehouse stands, " & Img (Places (Staging)) & " places on its staging, every one its stockyard's"
+                   & " and open");
+         else
+            Check (Storehouse > 0 and then House_At (Storehouse).Phase = Standing and then Places (Staging) = 0,
+                   "with the rule off: the storehouse stands with no place on its staging");
+         end if;
+         --  berries and earth brought to the stockyard (put there as the band puts them: Supply asks the
+         --  places the band's own test), with nobody of the band at any other work
+         for I in 1 .. Members loop
+            if I /= 5 then
+               Set_Job (I, Unassigned);
+            end if;
+         end loop;
+         Supply (Berries, 2 * Cell_Limit (Berries), Berries_In);
+         Set_Earth_Loads (True);  --  historical unfitted freight on the staging and the stockpile
+         Supply (Earth, Cell_Limit (Earth), Earth_In);
+         if Rule then
+            Check (Berries_In > 0 and then Earth_In > 0 and then Held (Staging, Berries) = Berries_In
+                   and then Held (Staging, Earth) = Earth_In and then Held (Floor, Berries) = 0 and then In_Yard (Earth) = 0,
+                   Img (Berries_In) & " berries and " & Img (Earth_In) & " earth brought to it lie on its staging");
+            declare
+               Data : constant Bytes := Save;
+               Ok   : Boolean;
+               More : Natural;
+            begin
+               Load (Data, Ok);
+               Supply (Hide, 1, More);
+               Check (Ok and then Save /= Data and then More = 1 and then Held (Staging, Hide) = 1,
+                      "saved and loaded: what is brought next is put on the staging still");
+               Load (Data, Ok);
+               Check (Ok and then Save = Data, "(and loaded again: the same bytes)");
+            end;
+            for S in 1 .. 3_000 loop
+               Run (1);
+               exit when Held (Staging, Berries) + Held (Staging, Earth) + In_Hands (Berries) + In_Hands (Earth) = 0;
+            end loop;
+            Check (Held (Staging, Berries) = 0 and then Held (Staging, Earth) = 0
+                   and then Held (Floor, Berries) = Berries_In and then In_Yard (Earth) = Earth_In
+                   and then Staging_Loads > 0 and then Yard_Brought = 0,
+                   "the stockman carries them on in " & Img (Staging_Loads) & " loads: the berries to the storehouse's"
+                   & " floor, the earth, which no place is fitted out for, to its yard; none is left on the staging");
+         else
+            Check (Berries_In > 0 and then Earth_In > 0 and then In_Yard (Berries) = Berries_In
+                   and then In_Yard (Earth) = Earth_In and then Staging_Loads = 0,
+                   "with the rule off they are put in its yard, as before");
+         end if;
+         --  and by the band's own hands: a gatherer at the bushes (asked for or not)
+         Set_Demand_Chain (False);
+         Set_Job (1, Gatherer);
+         for S in 1 .. 2_400 loop
+            Run (1);
+            exit when Staging_Brought + Yard_Brought > 0 and then In_Hands (Berries) = 0;
+         end loop;
+         if Rule then
+            Check (Staging_Brought > 0 and then Yard_Brought = 0,
+                   "a gatherer's berries: set out for the staging with " & Img (Staging_Brought)
+                   & (if Staging_Brought = 1 then " load" else " loads") & ", for no other place of the stockyard's");
+         else
+            Check (Staging_Brought = 0 and then Yard_Brought > 0,
+                   "with the rule off a gatherer's berries are carried into the yard (" & Img (Yard_Brought)
+                   & (if Yard_Brought = 1 then " load" else " loads") & "): what the rule is for");
+         end if;
+         --  "a stockyard isn't going to move it's resources to a stockpile outside": earth on the
+         --  staging, and the stockpile across the path, nearer than the yard, open again
+         if Rule then
+            declare
+               More, Staged_Was, Pile : Natural := 0;
+               function On_Pile (K : Item_Kind) return Natural is
+                  N : Natural := 0;
+               begin
+                  for C in 1 .. Cell_Count loop
+                     if Zone_Of_Cell (C) = Pile and then Cell_At (C).Kind = K then
+                        N := N + Cell_At (C).Count;
+                     end if;
+                  end loop;
+                  return N;
+               end On_Pile;
+               function Open_On_Pile return Natural is
+                  N : Natural := 0;
+               begin
+                  for C in 1 .. Cell_Count loop
+                     if Zone_Of_Cell (C) = Pile and then not Cell_At (C).Closed and then Cell_At (C).Count = 0 then
+                        N := N + 1;
+                     end if;
+                  end loop;
+                  return N;
+               end Open_On_Pile;
+            begin
+               for Z in 1 .. Zone_Count loop
+                  if Pile = 0 and then Zone_At (Z).Kind = Stockpile_Zone and then not Zone_At (Z).Yard then
+                     Pile := Z;
+                  end if;
+               end loop;
+               Set_Job (1, Unassigned);
+               Supply (Earth, 8, More);                     --  (onto the staging: the stockpile is closed still)
+               Staged_Was := Held (Staging, Earth);
+               Set_Stores_Move (False);
+               Remove_Stockpile (Pile, On => False);        --  (its places open again)
+               for S in 1 .. 3_000 loop
+                  Run (1);
+                  exit when Held (Staging, Earth) + In_Hands (Earth) = 0;
+               end loop;
+               Check (Pile > 0 and then More = 8 and then Staged_Was = 8 and then Open_On_Pile > 0
+                      and then Held (Staging, Earth) = 0 and then In_Yard (Earth) = Earth_In + 8 and then On_Pile (Earth) = 0,
+                      "with a stockpile open across the path, nearer the staging than the yard is (" & Img (Open_On_Pile)
+                      & " empty places), the stockman still carries earth off the staging into the yard, none out to"
+                      & " the stockpile");
+            end;
+         end if;
+      end;
+   end loop;
+
+   --  "there are two stockhands that help the stockman at the storehouse ... and use the carts to
+   --  transfer resources from the stockpiles to the storehouse" (2026-11-28): on foot, until their
+   --  carts; with the rule and as it was
+   Put_Line ("the stockhands bring the stockpiles' goods to the stockyard:");
+   for Rule in reverse Boolean loop
+      Set_Up (With_Stockpile => False, With_Porter_Ground => True, With_Curing => True);
+      declare
+         use Castle.Actions;
+         Cells, Placed, Earth_In, Stone_In, Pile, Yard : Natural := 0;
+         Morning : constant Long_Float := 17.0 * 24.0 + 7.0;
+         R : Result;
+         function On_Zone (Z : Natural; K : Item_Kind; F : Fitting) return Natural is
+            N : Natural := 0;
+         begin
+            for C in 1 .. Cell_Count loop
+               if Zone_Of_Cell (C) = Z and then Cell_At (C).Kind = K and then Cell_At (C).Fit = F then
+                  N := N + Cell_At (C).Count;
+               end if;
+            end loop;
+            return N;
+         end On_Zone;
+         function In_Hands (K : Item_Kind) return Natural is
+            N : Natural := 0;
+         begin
+            for I in 1 .. Members loop
+               if Carrying (I) = K then
+                  N := N + Carried (I);
+               end if;
+            end loop;
+            return N;
+         end In_Hands;
+         function Row (I : Positive; Label : String) return Boolean is
+            M : constant Menu := Menu_For (The_Player, (Kind => A_Person, Index => I, Point => (0.0, 0.0, 0.0)));
+         begin
+            return (for some K in 1 .. M.N =>
+                      Str (M.Items (K).Label)'Length >= Label'Length
+                      and then Str (M.Items (K).Label) (1 .. Label'Length) = Label);
+         end Row;
+      begin
+         Set_Staging (True);
+         Set_Stockhands (Rule);
+         Set_Stores_Move (False);            --  (the stockpile stays open beside the stockyard, as the game has it)
+         Set_Storehouse (True);
+         Set_Stockman (True);
+         Set_Carpenter (True);
+         Set_Water (True);
+         Set_Demand_Chain (True);
+         Zone_Stockpile (22.0, 18.0, 32.0, 22.0, Cells);       --  (the stockpile, north of the path)
+         Zone_Stockyard (21.0, 17.0, 36.0, 2.0, Cells);        --  (the stockyard, south of it)
+         Supply (Wood, 60, Placed);
+         Supply (Straw, 80, Placed);
+         Set_Job (3, Forester);
+         Set_Job (4, Porter);
+         Set_Job (5, Porter);
+         Set_Job (6, Porter);
+         Set_Skill (5, Portering, 0.9);      --  (the stockman-to-be)
+         Set_Skill (4, Portering, 0.6);      --  (and its stockhands, the better first)
+         Set_Skill (6, Portering, 0.3);
+         while Hours < Morning + 0.5 loop
+            Run (60);
+         end loop;
+         for S in 1 .. 12_000 loop
+            Run (1);
+            exit when Storehouse > 0 and then House_At (Storehouse).Phase = Standing;
+         end loop;
+         Run (3);
+         Yard := Stockyard;
+         for Z in 1 .. Zone_Count loop
+            if Pile = 0 and then Zone_At (Z).Kind = Stockpile_Zone and then not Zone_At (Z).Yard then
+               Pile := Z;
+            end if;
+         end loop;
+         if Rule then
+            Check (Storehouse > 0 and then House_At (Storehouse).Phase = Standing and then Stockman = 5
+                   and then Stockhand (1) = 4 and then Stockhand (2) = 6 and then Trade_Of (4) = As_Stockhand
+                   and then Trade_Of (6) = As_Stockhand and then Trade_Of (5) = As_Stockman,
+                   "the storehouse stands: of its three porters the best at portering is its stockman, the other two"
+                   & " its stockhands, the better first");
+            declare
+               Data : constant Bytes := Save;
+               Ok   : Boolean;
+            begin
+               Load (Data, Ok);
+               Check (Ok and then Save = Data and then Natural (Data (Data'First)) = 76 and then Stockhand (1) = 4
+                      and then Stockhand (2) = 6,
+                      "saved and loaded: the same bytes, as version 76, the same two");
+            end;
+         else
+            Check (Storehouse > 0 and then House_At (Storehouse).Phase = Standing and then Stockman = 5
+                   and then Stockhand (1) = 0 and then Stockhand (2) = 0 and then Trade_Of (4) = No_Trade,
+                   "with the rule off: a stockman, and no stockhand");
+         end if;
+         --  earth on the stockpile (Supply fills the places in their order: the stockpile's come first), and
+         --  nobody at any work but the storehouse's three
+         for I in 1 .. 3 loop
+            Set_Job (I, Unassigned);
+         end loop;
+         Supply (Earth, 32, Earth_In);
+         Check (Pile > 0 and then Earth_In = 32 and then On_Zone (Pile, Earth, Ground) = 32,
+                "32 earth put on the stockpile across the path");
+         for S in 1 .. 4_000 loop
+            Run (1);
+            exit when On_Zone (Pile, Earth, Ground) + In_Hands (Earth) + On_Zone (Yard, Earth, Staging) = 0;
+         end loop;
+         if Rule then
+            Check (Hauled > 0 and then On_Zone (Pile, Earth, Ground) = 0 and then On_Zone (Yard, Earth, Staging) = 0
+                   and then On_Zone (Yard, Earth, Ground) = 32 and then In_Hands (Earth) = 0,
+                   "the stockhands carry it to the staging (" & Img (Hauled) & " loads set out for), and from there it is"
+                   & " carried into the yard: none left on the stockpile, none on the staging");
+            --  the stockpile ordered removed, stone on it
+            Supply (Stone, 8, Stone_In);
+            Perform ((What => Remove_Stockpile, By => The_Player, Pile => Pile, Remove => True), R);
+            for S in 1 .. 4_000 loop
+               Run (1);
+               exit when Stockpiles_Removed = 1;
+            end loop;
+            Check (Stone_In = 8 and then R.Done and then Stockpiles_Removed = 1 and then Zone_At (Pile).Blocks = 0
+                   and then On_Zone (Yard, Stone, Cover) + On_Zone (Yard, Stone, Ground) + On_Zone (Yard, Stone, Staging)
+                            + In_Hands (Stone) >= 8,
+                   "ordered removed with 8 stone on it: carried to the stockyard, and the stockpile is gone");
+            --  named by hand, for development
+            Castle.Actions.Dev_Jobs := True;
+            Perform ((What => Make_Stockhand, By => The_Player, Whom => 2, Job => Porter), R);
+            Check (R.Done and then Job_Of (2) = Porter and then Stockhand_Named (2) and then Stockhand (2) = 2
+                   and then Stockhand (1) = 4 and then Row (2, "Stockhand") and then Row (2, "Stockman"),
+                   "one named a stockhand by hand is a porter and takes the second's place; a person's menu has the"
+                   & " entry, for development");
+            Castle.Actions.Dev_Jobs := False;
+         else
+            Check (Hauled = 0 and then On_Zone (Pile, Earth, Ground) = 32 and then On_Zone (Yard, Earth, Ground) = 0,
+                   "with the rule off it lies on the stockpile still: nothing carries it on");
+         end if;
+      end;
+   end loop;
+
+   ------------------------------------------------------------------ a stockpile designated a lumber yard, 2026-12-10
+   Set_Earth_Loads (False);
+   Farm_Checks;
+   Crew_Checks;
+   Orchard_Checks;
+   Granary_Checks;
+   Hearth_Checks;
+   --  (John, 2026-12-09: "So the stockpiles will be built next to a forest.  The player can designate as a lumber
+   --  yard"; Castle.Colony.Designate_Stockpile, the order Designate_Stockpile, Set_Pile_Purpose)
+   Put_Line ("a stockpile designated a lumber yard:");
+   Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+   declare
+      use Castle.Actions;
+      R : Result;
+      function Row (Label : String) return Boolean is
+         M : constant Menu := Menu_For (The_Player, (Kind => A_Stockpile, Index => 1, Point => (22.0, 16.0, Ground_M)));
+      begin
+         return (for some K in 1 .. M.N => Str (M.Items (K).Label) = Label);
+      end Row;
+      Yard_Order : constant Order := (What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => Lumber_Yard);
+      Back_Order : constant Order := (What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => No_Purpose);
+      Cells_2, Added : Natural;
+   begin
+      --  the rule off, as every other section has it: no order, no menu row
+      Set_Up (With_Trees => True, With_Bushes => False);
+      Perform (Yard_Order, R);
+      Check (not Pile_Purposes and then not R.Done and then Why_Not (Yard_Order, R) = "stockpiles are not designated"
+             and then Zone_At (1).Purpose = No_Purpose and then not Row ("Make this a lumber yard"),
+             "with the rule off the order is refused (" & Why_Not (Yard_Order, R) & ") and no menu offers it");
+      --  the rule on, four trees about, three of them no apple tree: no forest
+      Set_Pile_Purpose (True);
+      Perform (Yard_Order, R);
+      Check (Trees_Beside (1) = 3 and then not R.Done and then Zone_At (1).Purpose = No_Purpose
+             and then Row ("Make this a lumber yard") and then not Row ("A lumber yard no more")
+             and then Why_Not (Yard_Order, R) = "it is not next to a forest: 3 trees stand within 30 m of it, and 12 or more are one",
+             "three trees and an apple tree within thirty metres: its menu offers it, and it is refused ("
+             & Why_Not (Yard_Order, R) & ")");
+      Perform ((What => Designate_Stockpile, By => The_Player, Yard => 9, As_What => Lumber_Yard), R);
+      Check (not R.Done and then R.Why = No_Such_Target, "and where there is no zone there is nothing to designate");
+      --  a wood of twelve beside it
+      Use_Grove := True;
+      Set_Up (With_Trees => True, With_Bushes => False);
+      Set_Pile_Purpose (True);
+      Supply (Meat, 2, Added);
+      Check (Added = 2, "a mixed pile takes meat before designation");
+      Perform (Yard_Order, R);
+      Check (Trees_Beside (1) = 12 and then R.Done and then Zone_At (1).Purpose = Lumber_Yard
+             and then Str (Castle.Views.Zone (1).Title) = "Lumber Yard" and then Row ("A lumber yard no more")
+             and then not Row ("Make this a lumber yard") and then Row ("Remove this stockpile"),
+             "twelve trees within thirty metres: designated; its sheet is a lumber yard's and its menu offers to undo it");
+      declare
+         S : constant Castle.Views.Sheet := Castle.Views.Zone (1);
+      begin
+         Check (Node_Stores and then (for some I in 1 .. S.N =>
+                  Str (S.Rows (I).Name) = "New loads" and then Str (S.Rows (I).Value) = Thing_Shown (Wood)),
+                "the sheet lists only wood for new deposits");
+      end;
+      Supply (Meat, 1, Added);
+      Check (Added = 0 and then Zone_At (1).Holds (Meat) = 2, "the old meat stays, no new meat joins it");
+      Supply (Wood, 3, Added);
+      Check (Added = 3 and then Zone_At (1).Holds (Wood) = 3, "the lumber yard accepts logs");
+      declare
+         Data : constant Bytes := Save;
+         Ok   : Boolean;
+      begin
+         Load (Data, Ok);
+         Check (Ok and then Save = Data and then Natural (Data (Data'First)) = 76 and then Zone_At (1).Purpose = Lumber_Yard
+                and then Pile_Purposes and then Zone_At (1).Holds (Meat) = 2 and then Zone_At (1).Holds (Wood) = 3,
+                "saved and loaded as version 76 with both kinds and the same bytes");
+         Supply (Stone, 1, Added);
+         Check (Added = 0, "the loaded yard still refuses other goods");
+         Set_Node_Stores (False);
+         Supply (Stone, 1, Added);
+         Check (Added = 1, "with node storage off the same yard accepts mixed goods");
+         Set_Node_Stores (True);
+         --  (the rule's own switch is in the save)
+         Set_Pile_Purpose (False);
+         Load (Data, Ok);
+         Check (Ok and then Pile_Purposes, "and the rule is as the save has it");
+      end;
+      --  a second stockpile, ordered removed: not designated; the first made one like any other again
+      Zone_Stockpile (27.0, 15.0, 31.0, 17.0, Cells_2);
+      Perform ((What => Remove_Stockpile, By => The_Player, Pile => 2, Remove => True), R);
+      Perform ((What => Designate_Stockpile, By => The_Player, Yard => 2, As_What => Lumber_Yard), R);
+      Check (Cells_2 = 8 and then not R.Done and then Zone_At (2).Purpose = No_Purpose
+             and then Designation_Refusal = "this stockpile is to go: it is not designated",
+             "one ordered removed is not designated (" & Designation_Refusal & ")");
+      Perform (Back_Order, R);
+      Check (R.Done and then Zone_At (1).Purpose = No_Purpose and then Str (Castle.Views.Zone (1).Title) = "Stockpile"
+             and then Row ("Make this a lumber yard"),
+             "made a stockpile like any other again: its sheet and its menu say so");
+      Supply (Meat, 1, Added);
+      Check (Added = 1 and then Zone_At (1).Holds (Meat) = 3, "mixed deposits resume when the purpose is cleared");
+      --  with the rule off, one designated before can still be made a stockpile again
+      Perform (Yard_Order, R);
+      Set_Pile_Purpose (False);
+      Check (R.Done and then Zone_At (1).Purpose = Lumber_Yard and then Row ("A lumber yard no more"),
+             "designated again, then the rule turned off: its menu still offers to undo it");
+      Perform (Back_Order, R);
+      Check (R.Done and then Zone_At (1).Purpose = No_Purpose and then not Row ("Make this a lumber yard"),
+             "and undone it is, with nothing offered after");
+      --  Change the purpose while a gatherer is already on the way home.
+      Set_Up (With_Trees => True);
+      Set_Pile_Purpose (True);
+      Set_Last_Places (Last_Places);   --  normal capacity checks before leaving for the next basket
+      Set_Job (1, Gatherer);
+      for T in 1 .. 600 loop
+         Run (1);
+         exit when Zone_At (1).Coming (Berries) > 0;
+      end loop;
+      declare
+         Basket : constant Natural := Zone_At (1).Coming (Berries);
+         Ok : Boolean;
+      begin
+         Perform (Yard_Order, R);
+         Check (Basket > 0 and then R.Done and then Zone_At (1).Coming (Berries) = Basket,
+                "the gatherer keeps the place reserved before designation");
+         declare
+            Data : constant Bytes := Save;
+         begin
+            Load (Data, Ok);
+         end;
+         Check (Ok and then Zone_At (1).Coming (Berries) = Basket, "the reservation survives reload");
+         Run (300);
+         Check (Zone_At (1).Holds (Berries) = Basket and then Zone_At (1).Coming (Berries) = 0
+                and then Carried (1) = 0, "the reserved basket arrives once, then the gatherer waits for room");
+         Zone_Stockpile (27.0, 15.0, 31.0, 17.0, Cells_2);
+         Run (300);
+         Check (Zone_At (1).Holds (Berries) = Basket and then Zone_At (2).Holds (Berries) > 0,
+                "later baskets go to the new mixed pile, leaving the lumber yard to the woodcutters");
+      end;
+      Use_Grove := False;
+      --  The nearest tree is by the stake. An open yard makes the more distant grove
+      --  the first choice. With no space there, the woodcutter can still work at home.
+      Grove_And_Oak := True;
+      for Full in Boolean loop
+         declare
+            Laid, Oak : Natural := 0;
+         begin
+            Set_Up (With_Stockpile => False, With_Trees => True, With_Bushes => False);
+            Set_Pile_Purpose (True);
+            Set_Wood_Reach (True);
+            Lay_Path ((40.0, 17.5, Ground_M), (55.0, 17.5, Ground_M), Laid);
+            Zone_Stockpile (49.0, 15.0, 53.0, 17.0, Cells_2);
+            Perform (Yard_Order, R);
+            if Full then
+               Supply (Wood, Cells_2 * Cell_Limit (Wood), Added);
+            end if;
+            Check (R.Done and then Trees_Beside (1) = 12 and then Cells_2 = 8
+                   and then Zone_At (1).In_Use = (if Full then 8 else 0),
+                   "twelve trees by the second path, one at home and the yard " & (if Full then "full" else "open"));
+            Zone_Stockpile (21.0, 15.0, 25.0, 17.0, Cells_2);
+            for K in 1 .. Tree_Count loop
+               if Tree_At (K).Bx = 64 then
+                  Oak := K;
+               end if;
+            end loop;
+            Set_Job (1, Forester);
+            for T in 1 .. 300 loop
+               Run (1);
+               exit when Trees_Felled > 0;
+            end loop;
+            Check (Oak > 0 and then Trees_Felled = 1 and then Tree_Down (Oak) = Full,
+                   (if Full then "with the yard full, the first tree felled is the one by the stake"
+                    else "with space in the yard the first tree felled is in its forest"));
+            for T in 1 .. 300 loop
+               Run (1);
+               exit when Zone_At (1).Coming (Wood) + Zone_At (2).Coming (Wood) > 0;
+            end loop;
+            Check (Zone_At (if Full then 2 else 1).Coming (Wood) > 0,
+                   (if Full then "a full yard leaves the mixed pile available for the next log"
+                    else "the first log goes to the designated yard even with a mixed pile closer to the tree"));
+         end;
+      end loop;
+      Grove_And_Oak := False;
+   end;
+
+   ------------------------------------------------------------------ a lumber yard's campfire, 2026-12-10
+   --  (John, 2026-12-09: "where the serfs will build a little campfire there"; Castle.Colony.Yard_Fire,
+   --  Set_Yard_Fire; what it takes is its row's of his document, Castle.Recipes.Campfire)
+   Put_Line ("a lumber yard's campfire:");
+   Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+   Use_Grove := True;
+   declare
+      use Castle.Actions;
+      type Bytes_Access is access Bytes;
+      R : Result;
+      Cells_1, Stone_In, Wood_In : Natural := 0;
+      Yard_Order : constant Order := (What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => Lumber_Yard);
+      Back_Order : constant Order := (What => Designate_Stockpile, By => The_Player, Yard => 1, As_What => No_Purpose);
+      --  the places of zone 1 within the fire's reach of P, and those of them that are places no more
+      procedure Round (P : Vec3; Near, Shut : out Natural) is
+      begin
+         Near := 0;
+         Shut := 0;
+         for K in 1 .. Cell_Count loop
+            if Zone_Of_Cell (K) = 1 and then Flat (Cell_At (K).Centre, P) <= Yard_Fire_Clear_M then
+               Near := Near + 1;
+               if Cell_At (K).Closed then
+                  Shut := Shut + 1;
+               end if;
+            end if;
+         end loop;
+      end Round;
+      function Says (Part : String) return Boolean is
+        (for some I in 1 .. Members => Ada.Strings.Fixed.Index (Status (I), Part) > 0);
+      --  someone who carries no logs (not a forester, not the cook) at a log for it
+      function Log_By_Other return Boolean is
+        (for some I in 1 .. Members =>
+           Job_Of (I) not in Forester | Cook
+           and then (Ada.Strings.Fixed.Index (Status (I), "a log for the lumber yard's campfire") > 0
+                     or else Ada.Strings.Fixed.Index (Status (I), "a log to the lumber yard's campfire") > 0
+                     or else Ada.Strings.Fixed.Index (Status (I), "a log on the lumber yard's campfire") > 0));
+      --  the meadow with a wood of twelve, the band's labour on, its path laid; a stockpile of ten metres south
+      --  of the path, four stone and six logs on its first places; a forester, a porter, four with no job
+      procedure Start (Fire_Rule : Boolean) is
+      begin
+         Set_Up (With_Stockpile => False, With_Trees => True, With_Bushes => False, With_Labour => True);
+         Build_Paths_Now;
+         Set_Pile_Purpose (True);
+         Set_Yard_Fire (Fire_Rule);
+         Zone_Stockpile (26.0, 7.0, 36.0, 17.0, Cells_1);
+         Supply (Stone, 4, Stone_In);
+         Supply (Wood, 6, Wood_In);
+         Set_Job (1, Forester);
+         Set_Job (2, Porter);
+      end Start;
+      Near, Shut : Natural;
+      Spot_1 : Vec3;
+   begin
+      Check (Castle.Recipes.Campfire (Stone) = 2 and then Castle.Recipes.Campfire (Wood) = 2
+             and then (for all K in Item_Kind => K in Stone | Wood or else Castle.Recipes.Campfire (K) = 0),
+             "what a campfire takes is its row's of his document: 2 of rock, 2 of wood, nothing else");
+      --  the campfire's rule off: a lumber yard, and no fire
+      Start (Fire_Rule => False);
+      Perform (Yard_Order, R);
+      Run (300);
+      Check (Cells_1 = 100 and then Stone_In = 4 and then Wood_In = 6 and then R.Done and then Zone_At (1).Purpose = Lumber_Yard
+             and then not Yard_Fire (1).Set and then Zone_At (1).Cells = 100 and then Stored (Stone) = 4
+             and then Yard_Fires_Built = 0,
+             "with the rule off a lumber yard has no campfire: no place kept for one, and after five hours nothing brought"
+             & (if Cells_1 = 0 then " (no stockpile: " & Stockpile_Refusal & ")" else ""));
+      --  the rule on: its place, in the yard's own ground, and the places round it kept clear
+      Start (Fire_Rule => True);
+      Perform (Yard_Order, R);
+      Spot_1 := Yard_Fire (1).Spot;
+      Round (Spot_1, Near, Shut);
+      Check (R.Done and then Yard_Fire (1).Set and then not Yard_Fire (1).Built and then Zone_On (Spot_1.X, Spot_1.Y) = 1
+             and then Near = 9 and then Shut = 9 and then Zone_At (1).Cells = 91
+             and then Yard_Fire (1).Stones_Of = 2 and then Yard_Fire (1).Logs_Of = 2,
+             "designated with the rule on: its campfire has a place in the yard's own ground (" & Img (Spot_1.X, 2) & " "
+             & Img (Spot_1.Y, 2) & "), and the nine places round it are places no more (" & Img (Zone_At (1).Cells) & " left)");
+      --  made a stockpile again before anything is brought: the places given back; designated again: the same place
+      Perform (Back_Order, R);
+      Round (Spot_1, Near, Shut);
+      Check (R.Done and then not Yard_Fire (1).Set and then Shut = 0 and then Zone_At (1).Cells = 100,
+             "made a stockpile like any other again before anything is brought: its places are given back");
+      Perform (Yard_Order, R);
+      Check (R.Done and then Yard_Fire (1).Set and then Flat (Yard_Fire (1).Spot, Spot_1) < 0.01 and then Zone_At (1).Cells = 91,
+             "designated again: the same place");
+      --  the band builds it: stone and logs from the yard's own places; saved with some of it brought
+      declare
+         Data : Bytes_Access;
+         Snap : Snapshot;
+         Saved_H : Long_Float := 0.0;
+         At_S, Built_S : Natural := 0;
+         Saw_Fetch, Saw_Carry, Saw_Set, Other_Log : Boolean := False;
+         Part : Yard_Fire_View;
+      begin
+         for S in 1 .. 1_500 loop
+            Run (1);
+            Saw_Fetch := Saw_Fetch or else Says ("for the lumber yard's campfire");
+            Saw_Carry := Saw_Carry or else Says ("to the lumber yard's campfire");
+            Saw_Set := Saw_Set or else Says ("setting stones for the lumber yard's campfire")
+              or else Says ("laying a log on the lumber yard's campfire");
+            Other_Log := Other_Log or else Log_By_Other;
+            if Data = null and then not Yard_Fire (1).Built and then Yard_Fire (1).Stones + Yard_Fire (1).Logs in 1 .. 3 then
+               Data := new Bytes'(Save);
+               Saved_H := Hours;
+               Take (Snap);
+               At_S := S;
+               Part := Yard_Fire (1);
+            end if;
+            if Yard_Fire (1).Built then
+               Built_S := S;
+               exit;
+            end if;
+         end loop;
+         Check (Built_S > 0 and then Yard_Fire (1).Burning and then Yard_Fire (1).Stones = 2 and then Yard_Fire (1).Logs = 2
+                and then Yard_Fire (1).Burnt = 2 and then Yard_Fires_Built = 1 and then Stored (Stone) = 2
+                and then abs (Yard_Fire (1).Fuel_H - 2.0 * Log_Hours) < 0.05 and then Yard_Fire (1).Heat > 0.99
+                and then Saw_Fetch and then Saw_Carry and then Saw_Set and then not Other_Log,
+                "the band builds it of two stone and two logs off the yard's own places (" & Img (Built_S)
+                & " game minutes): it stands and burns on its own wood, " & Img (Yard_Fire (1).Fuel_H, 1) & " h of it; "
+                & Img (Stored (Stone)) & " stone left stored; nobody but the forester at a log for it (a porter"
+                & " and four with no job about)");
+         Run (60);
+         if Data /= null then
+            declare
+               Straight : constant Bytes := Save;
+               Ok, Same : Boolean;
+            begin
+               Give_Back (Snap);
+               Hours := Saved_H;
+               Load (Data.all, Ok);
+               Same := Ok and then Save = Data.all and then Natural (Data (Data'First)) = 76
+                 and then Yard_Fire (1).Stones = Part.Stones and then Yard_Fire (1).Logs = Part.Logs
+                 and then not Yard_Fire (1).Built and then Yard_Fires;
+               Run (Built_S + 60 - At_S);
+               Check (Same and then Save = Straight,
+                      "saved with " & Img (Part.Stones) & " stone and " & Img (Part.Logs) & " of its logs brought ("
+                      & Img (At_S) & " minutes in): it loads to the same bytes, as version 76, and run on it is built"
+                      & " and stands as in the straight run");
+            end;
+         else
+            Check (False, "no moment found with some of its building brought and not all");
+         end if;
+      end;
+      --  it burns down and dies down, and out of the morning nobody feeds it
+      declare
+         Down_S, Out_S : Natural := 0;
+      begin
+         for S in 1 .. 1_100 loop
+            Run (1);
+            if Down_S = 0 and then not Yard_Fire (1).Burning then
+               Down_S := S;
+            end if;
+            if Down_S > 0 and then not Yard_Fire (1).Dying then
+               Out_S := S;
+               exit;
+            end if;
+         end loop;
+         Check (Down_S > 0 and then Out_S in Down_S + Natural (Float'(Die_Down_Hours) * 60.0) - 1
+                                              .. Down_S + Natural (Float'(Die_Down_Hours) * 60.0) + 2
+                and then Yard_Fire (1).Burnt = 2 and then Yard_Fire (1).Heat = 0.0 and then not Yard_Fire (1).Burning,
+                "it burns its sixteen hours, dies down three more and is out (at " & Img (Hour_Now (Hours), 1)
+                & " h): nobody has put a log on it out of the morning (" & Img (Yard_Fire (1).Burnt) & " burnt)");
+      end;
+      --  the next morning the forester, by it with empty hands, puts a log from the yard on it
+      declare
+         Fed_S : Natural := 0;
+         Logs_0 : Natural;
+      begin
+         Hours := Long_Float'Floor (Hours / 24.0) * 24.0 + 24.0 + 6.0;
+         Logs_0 := Yard_Fire (1).Burnt;
+         for S in 1 .. 400 loop
+            Run (1);
+            if Yard_Fire (1).Burnt > Logs_0 then
+               Fed_S := S;
+               exit;
+            end if;
+         end loop;
+         Check (Fed_S > 0 and then Yard_Fire (1).Burning and then Yard_Fire (1).Burnt = 3
+                and then abs (Yard_Fire (1).Fuel_H - Log_Hours) < 0.05 and then Job_Of (1) = Forester,
+                "the next morning at six its forester, by it, puts a log from the yard on it (" & Img (Fed_S)
+                & " minutes on): it burns again, " & Img (Yard_Fire (1).Fuel_H, 1) & " h");
+         declare
+            Data : constant Bytes := Save;
+            Was  : constant Yard_Fire_View := Yard_Fire (1);
+            Ok   : Boolean;
+         begin
+            Load (Data, Ok);
+            Check (Ok and then Save = Data and then Yard_Fire (1) = Was,
+                   "saved and loaded as it burns: the same bytes, the same fire");
+         end;
+         --  made a stockpile again: a campfire that stands stays, and its places stay clear
+         Perform (Back_Order, R);
+         Round (Spot_1, Near, Shut);
+         Check (R.Done and then Zone_At (1).Purpose = No_Purpose and then Yard_Fire (1).Set and then Yard_Fire (1).Built
+                and then Shut = 9,
+                "made a stockpile like any other again: its campfire stands where it stood, its places clear still");
+      end;
+      Use_Grove := False;
+   end;
+
+   ------------------------------------------------------------------ a door's drop on its landing, 2026-12-11
+   --  (a fault: a log of a hovel's frame in the next block column gave the walking map a floor three metres up
+   --  where the hovel's loads are put down, and no way was found to it; Castle.Colony.Set_Drop_Floor)
+   Put_Line ("a hovel's drop on its landing:");
+   declare
+      Laid, Lots : Natural;
+      D0, D_Off, D_On : Vec3;
+      Bx, By, Py : Integer;
+   begin
+      Set_Up (With_Bushes => False);
+      Lay_Path ((44.0, 20.0, Ground_M), (44.0, 58.0, Ground_M), Laid);
+      Zone_Housing (44.6, 22.0, 55.0, 43.0, Lots);
+      Set_Job (3, Forester);
+      Run (3);
+      if House_Count = 0 then
+         Check (False, "a hovel is begun to look at its drop");
+      else
+         Set_Drop_Floor (False);
+         D0 := Drop_At (1);
+         --  a log of its frame, as one stood, over the other row of block columns of the drop's half metre:
+         --  four blocks of it, two metres up, so that the ground under it is a floor still
+         Bx := Integer (Float'Floor (D0.X * 4.0));
+         By := Integer (Float'Floor (D0.Y * 4.0));
+         Py := (if By mod 2 = 0 then By + 1 else By - 1);
+         for X in Bx - Bx mod 2 .. Bx - Bx mod 2 + 1 loop
+            for Z in Test_World.Ground_Row + 8 .. Test_World.Ground_Row + 11 loop
+               Test_World.Set (X, Py, Z, Log);
+            end loop;
+         end loop;
+         Test_World.Changed_World;
+         D_Off := Drop_At (1);
+         Set_Drop_Floor (True);
+         D_On := Drop_At (1);
+         Check (abs (D0.Z - Ground_M) < 0.01 and then D_Off.Z > D0.Z + 2.5 and then abs (D_On.Z - D0.Z) < 0.01
+                and then D_On.X = D0.X and then D_On.Y = D0.Y,
+                "a log of its frame over the next block column: its loads put down on its landing (" & Img (D_On.Z, 2)
+                & " m), where with the rule off they were on the log (" & Img (D_Off.Z, 2) & " m; " & Img (D0.Z, 2)
+                & " m before it stood)");
+         Set_Drop_Floor (False);
+      end if;
+   end;
+
+   ------------------------------------------------------------------ a stockpile's banks walled, 2026-12-11
+   --  (his word of 2026-12-11, "The stockpiles are to be flattened now", and his settled rule for uneven ground, a
+   --  bank of more than a block is a wall of stone (2026-11-12); Castle.Colony.Set_Pile_Walls: the stable's rule of
+   --  2026-12-06 made one routine for every zone made level, For_Zone_Wall)
+   Put_Line ("a stockpile's banks walled:");
+   declare
+      type Bytes_Access is access Bytes;
+      --  The rise north of the path (eight blocks up over eight metres, as the one-level sections have it) and a
+      --  trench along the east side of the box, cut to three blocks under the meadow's top: put down whole and made
+      --  one level at its front path's row (the meadow's top, row Ground_Row - 1), the stockpile is cut into the rise
+      --  at its back and its west side (the land beside over its floor: the cut side) and stands over the trench at
+      --  its east (its own edge over the land beside: the fill side).  Tree: a broadleaf on its east edge, in its
+      --  first metre from its front, rooted two blocks in the ground (so its block column is no level ground of it
+      --  until the tree is felled and its stump taken out); or, Tree_Beside, one rooted in the land beside its west
+      --  edge in that first metre, where the rise has not begun (level with its floor: no bank).
+      Lvl    : constant Integer := Ground_Row - 1;
+      East_X : constant Integer := B (33.0) - 1;          --  (the block columns of its east edge)
+      West_X : constant Integer := B (23.0);              --  (and of its west edge)
+      Back_Y : constant Integer := B (35.0);              --  (the row of land beside its back)
+      Tree_Y : constant Integer := B (25.6);
+      Z_Pile : Natural := 0;
+      Cells  : Natural := 0;
+      procedure Ground (Walls, Labour, Tree : Boolean; Tree_Beside : Boolean := False; By_Band : Boolean := False;
+                        Rim : Boolean := False; Ring : Boolean := False; Bush : Boolean := False;
+                        Steps : Boolean := False; Tree_In_Strip : Boolean := False; Trench_Path : Boolean := False) is
+         Laid : Natural;
+      begin
+         Reset;
+         Set_Beds (False);
+         Set_Curing (False);
+         Castle.Herds.Set_Scatter (True);
+         Set_Labour (Labour);
+         Set_Needs (False);
+         Set_Skills (False);
+         Set_Demand_Chain (False);
+         Set_Place_Level (True);
+         Set_Box_Place (True);
+         Set_Pile_Flat (True);
+         Set_Pile_Walls (Walls);
+         Set_Pile_Labour (By_Band);        --  (its ground the band's to make level: a section of its own below)
+         Set_Pile_Rim (Rim);               --  (a strip kept round it for its walls, its paths beyond: the last section)
+         Set_Wall_Steps (Steps);           --  (and its walls stepped in it, a ring a lift: the section after that)
+         Set_Pile_Ring (Ring);             --  (with its pathway round it, and the ground between a path and a zone the
+         Set_Path_Verge (Ring);            --  path's to lay: as the game has them)
+         Use_Stable_Tree := Tree;
+         if Tree and then Tree_In_Strip then
+            --  (rooted in the trench's bottom, in the first block column east of its box: the column of its strip
+            --  where the lift that holds its floor up over the trench is to stand)
+            The_Stable_Tree (1) :=
+              ((East_X + 1) / Tree_Cell_B, B (30.0) / Tree_Cell_B, (True, Broadleaf, East_X + 1, B (30.0), Ground_Row - 3, 1, 16));
+            Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+         elsif Tree then
+            The_Stable_Tree (1) := In_Cell (Broadleaf, (if Tree_Beside then West_X - 1 else East_X), Tree_Y, 1, 16);
+            Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+         end if;
+         Meadow;
+         for K in 0 .. 7 loop
+            Fill (2.0, 26.0 + Float (K), 46.0, 46.0, Ground_Row + K, Ground_Row + K, Grass);
+         end loop;
+         Fill (33.0, 25.0, 35.0, 35.0, Ground_Row - 3, Ground_Row + 8, Air);
+         if Tree then
+            Shape (The_Stable_Tree (1).I, The_Stable_Tree (1).J, Grow'Access);
+         end if;
+         if Bush then
+            --  (a bush on the rise, well inside its box: its ground four blocks over the meadow, five over its floor)
+            for Dx in -2 .. 2 loop
+               for Dy in -2 .. 2 loop
+                  for Dz in 0 .. 2 loop
+                     if Float (Dx * Dx + Dy * Dy) / 6.25 + Float (Dz * Dz) / 4.0 < 1.0 then
+                        Set (B (28.1) + Dx, B (29.6) + Dy, Ground_Row + 4 + Dz, Berry_Bush);
+                     end if;
+                  end loop;
+               end loop;
+            end loop;
+         end if;
+         Changed_World;
+         Hours := 16.0 * 24.0 + 9.0;
+         Place_Stake (Stake_P, 6, 42);
+         Lay_Path ((20.5, 24.5, Ground_M), (40.0, 24.5, Ground_M), Laid);
+         if Trench_Path then
+            --  (a path along the trench's bottom against its box's east edge, there before it is put down: its
+            --  strip is the three block columns the stockpile's own strip would be, and one more)
+            Lay_Path ((33.5, 26.0, Ground_M - 0.75), (33.5, 34.0, Ground_M - 0.75), Laid);
+         end if;
+         Index_All;
+         Place_Box (Stockpile_Box, (28.0, 30.5, Ground_M), 0, Cells);
+         Z_Pile := 0;
+         for Z in 1 .. Zone_Count loop
+            if Zone_At (Z).Kind = Stockpile_Zone and then not Zone_At (Z).Yard then
+               Z_Pile := Z;
+            end if;
+         end loop;
+      end Ground;
+      --  (its walls, the blocks of them and those laid: nothing when no stockpile was put down)
+      function PW return Pile_Wall_View is (if Z_Pile = 0 then (others => <>) else Pile_Walls_Of (Z_Pile));
+      function Closed_Places return Natural is
+         N : Natural := 0;
+      begin
+         for K in 1 .. Cell_Count loop
+            if Zone_Of_Cell (K) = Z_Pile and then Cell_At (K).Closed then
+               N := N + 1;
+            end if;
+         end loop;
+         return N;
+      end Closed_Places;
+      --  (rows From .. To of block column (X, Y) all laid stone)
+      function Stone (X, Y, From, To : Integer) return Boolean is
+        (for all R in From .. To => Get (X, Y, R) = Fieldstone);
+      function Stones_Held return Natural is
+         N : Natural := Stored (Stone);
+      begin
+         for I in 1 .. Members loop
+            if Carrying (I) = Stone then
+               N := N + Carried (I);
+            end if;
+         end loop;
+         return N;
+      end Stones_Held;
+      --  (block columns of its ground that the rule's own reading of them, Flat_Kind, would leave for good at its next
+      --  pass over them: read now, not at a pass, which only a felling or the cart in tow makes.  A stone top off its
+      --  level reads Not_Earth, and the place over it is closed)
+      function Never_Cols return Natural is
+         N  : Natural := 0;
+         Zn : Natural;
+         Lm : Float;
+         K  : Flat_Column;
+      begin
+         if Z_Pile = 0 then
+            return 0;
+         end if;
+         for X in B (Zone_At (Z_Pile).Lo.X) .. B (Zone_At (Z_Pile).Hi.X) loop
+            for Y in B (Zone_At (Z_Pile).Lo.Y) .. B (Zone_At (Z_Pile).Hi.Y) loop
+               Flat_Column_At (X, Y, Zn, Lm, K);
+               if Zn = Z_Pile and then K in Flat_Never then
+                  N := N + 1;
+               end if;
+            end loop;
+         end loop;
+         return N;
+      end Never_Cols;
+      --  (block column (X, Y), rows Lvl - 3 .. Lvl + 2, for a line that fails)
+      function Column_Said (X, Y : Integer) return String is
+         use Ada.Strings.Unbounded;
+         T : Unbounded_String;
+      begin
+         for R in Lvl - 3 .. Lvl + 2 loop
+            Append (T, " " & Material'Image (Get (X, Y, R)));
+         end loop;
+         return To_String (T);
+      end Column_Said;
+      function Mid_M (K : Integer) return Float is ((Float (K) + 0.5) * 0.25);   --  (block K's middle, metres)
+      E_Off, E_On : Zone_Edge_Row;
+      V_Off, V_Before, V_On : Pile_Wall_View;
+      Left_Off : Natural;
+      Shut_Off : Natural;
+      Never_Off, Never_On : Natural;
+      Fill_Ok, Cut_Ok, Floor_Kept : Boolean;
+   begin
+      --  the rule off: its banks are counted and are bare earth; nothing is wanted of them
+      Ground (Walls => False, Labour => False, Tree => False);
+      E_Off := Zone_Edge_Count (Stockpile_Zone, False);
+      V_Off := PW;
+      Left_Off := Pile_Walls_Left;
+      Shut_Off := Closed_Places;
+      Never_Off := Never_Cols;
+      --  the rule on: every block of its walls laid at once (the stone from nowhere)
+      Ground (Walls => True, Labour => False, Tree => False);
+      V_Before := PW;
+      Build_Pile_Walls_Now;
+      V_On := PW;
+      E_On := Zone_Edge_Count (Stockpile_Zone, False);
+      Never_On := Never_Cols;
+      --  where they are: its own east edge, stone from the trench's bottom up to its floor's top; the land beside its
+      --  back, stone from over its floor to that land's top; its own ground along its back left as it is (turf)
+      Fill_Ok := (for all Y in B (26.0) .. B (34.75) => Stone (East_X, Y, Ground_Row - 3, Lvl));
+      Cut_Ok := (for all X in B (23.25) .. B (32.75) => Stone (X, Back_Y, Lvl + 1, Ground_Row + 7));
+      Floor_Kept := (for all X in B (23.25) .. East_X - 1 => Get (X, Back_Y - 1, Lvl) = Grass);
+      Check (Cells > 0 and then Z_Pile > 0 and then V_Off.Floor = -1 and then V_Off.Blocks = 0 and then Left_Off = 0
+             and then E_Off.Over > 0 and then E_Off.Under > 0 and then E_Off.Bare = E_Off.Over + E_Off.Under
+             and then E_Off.Stone = 0,
+             "made one level on the rise by the trench, the rule off: its banks are no work of anyone's, and of its"
+             & E_Off.Sides'Image & " sides" & E_Off.Over'Image & " with the land beside more than a block over and"
+             & E_Off.Under'Image & " under are bare earth, all of them");
+      Check (V_Before.Floor = Lvl and then V_Before.Blocks > 0 and then V_Before.Laid = 0
+             and then V_On.Blocks = V_Before.Blocks and then V_On.Laid = V_On.Blocks
+             and then E_On.Over = E_Off.Over and then E_On.Under = E_Off.Under and then E_On.Bare = 0
+             and then E_On.Stone = E_On.Over + E_On.Under,
+             "the rule on:" & V_Before.Blocks'Image & " blocks of stone wanted at its floor's row; laid, the same"
+             & E_On.Over'Image & " sides over and" & E_On.Under'Image & " under are laid stone, the top with it, and"
+             & " none bare");
+      --  (and its own edge's stone top lies at its level, so that the rule's own reading of its ground, Flat_Kind, takes
+      --  it for level ground: read now through Flat_Column_At, as a pass made again over it, at a felling, would read
+      --  it.  Its closed places are not counted here: nothing makes it pass over its ground again between the walls
+      --  and that count, so they could not differ; the tree's line below counts them after a felling)
+      Check (Fill_Ok and then Cut_Ok and then Floor_Kept and then Never_On = Never_Off,
+             "the fill side is its own east edge, stone from the trench's bottom to its floor's top; the cut side the land"
+             & " beside its back, stone from over its floor to that land's top; its floor along its back left turf; none"
+             & " of its ground read by the rule as left for good, its stone tops with it (" & Img (Never_On)
+             & " block columns, " & Img (Never_Off) & " with the rule off)"
+             & (if Fill_Ok and then Cut_Ok and then Floor_Kept then ""
+                else " (the fill side " & Fill_Ok'Image & ", the cut side " & Cut_Ok'Image & ", the floor "
+                     & Floor_Kept'Image & ")"));
+      --  a log standing on its own edge's level ground (a trunk whose lowest block is on it: Zone_Timber_Own): the top
+      --  under it is left as it is and the rows under that walled; the column beside it walled to its top.  (With
+      --  timber over its own ground taken for its own, as a stable's fence post is, the top under the log is stone and
+      --  this line fails; the tree's line below does not, its trunk being rooted two blocks into the ground)
+      Ground (Walls => True, Labour => False, Tree => False);
+      for Z in Lvl + 1 .. Lvl + 4 loop
+         Set (East_X, B (30.0), Z, Log);
+      end loop;
+      Changed_World;
+      Build_Pile_Walls_Now;
+      Check (Get (East_X, B (30.0), Lvl) = Grass and then Stone (East_X, B (30.0), Ground_Row - 3, Lvl - 1)
+             and then Stone (East_X, B (31.0), Ground_Row - 3, Lvl),
+             "a log standing on its fill side's edge, on its level ground: the top under it left turf, the rows under that"
+             & " walled; the column beside it walled to its top");
+      --  the band lays them: stone on its places, whoever is at an extra task; a bout lays a stone's worth at the most;
+      --  saved with them part laid, the same bytes
+      declare
+         Placed : Natural;
+         Held_0 : Natural;
+         Data   : Bytes_Access;
+         Done_S : Natural := 0;
+         Laid   : Pile_Wall_Measure;
+         Laid_Then : Natural := 0;          --  (the measure is of a run since it was loaded: what it was before)
+         Same   : Boolean := False;
+      begin
+         Ground (Walls => True, Labour => True, Tree => False);
+         Supply (Stone, 60, Placed);
+         Held_0 := Stones_Held;
+         for S in 1 .. 2_400 loop
+            Run (1);
+            if Data = null and then PW.Laid in 1 .. PW.Blocks - 1 then
+               Data := new Bytes'(Save);
+               Laid_Then := Pile_Wall_Measures.Laid;
+               declare
+                  Ok : Boolean;
+               begin
+                  Load (Data.all, Ok);
+                  Same := Ok and then Save = Data.all;
+               end;
+            end if;
+            if Pile_Walls_Left = 0 then
+               Done_S := S;
+               exit;
+            end if;
+         end loop;
+         Laid := Pile_Wall_Measures;
+         Laid.Laid := Laid.Laid + Laid_Then;
+         Check (Placed = 60 and then Done_S > 0 and then PW.Laid = PW.Blocks
+                and then Laid.Laid >= PW.Blocks
+                and then Laid.Laid <= Wall_Per_Stone * (Held_0 - Stones_Held)
+                and then Held_0 - Stones_Held <= Laid.Laid and then Closed_Places = Shut_Off,
+                "the band lays them, stone off its own places: all" & PW.Blocks'Image & " laid in "
+                & Img (Done_S) & " minutes, " & Img (Laid.Laid) & " blocks from " & Img (Held_0 - Stones_Held)
+                & " stones (a bout lays a stone's worth at the most), no place closed");
+         Check (Data /= null and then Same,
+                "saved with them part laid, loaded: the same bytes");
+      end;
+      --  a tree on its fill side's edge when the walls are laid: its block column is no level ground of it, and is not
+      --  walled while it stands; felled and its stump taken out, the stockpile made level there again, no place closed by
+      --  it, and walled then
+      declare
+         use Ada.Strings.Unbounded;
+         Placed : Natural;
+         Done_S, Felled_S : Natural := 0;
+         Shut_Tree : Natural;
+         Tree_Walled : Boolean;
+         Standing_Said : Unbounded_String;
+      begin
+         Ground (Walls => True, Labour => True, Tree => True);
+         Build_Pile_Walls_Now;
+         Shut_Tree := Closed_Places;
+         --  (its trunk fills the column's top two rows, its roots, and no wall's stone is laid over timber: a wall made
+         --  there while it stands would turn the earth under its roots to stone, so that row is read with them)
+         Tree_Walled := (for some R in Ground_Row - 3 .. Lvl => Get (East_X, Tree_Y, R) = Fieldstone);
+         Standing_Said := To_Unbounded_String (Column_Said (East_X, Tree_Y));
+         Supply (Stone, 20, Placed);
+         Set_Job (1, Forester);
+         for S in 1 .. 2_400 loop
+            Run (1);
+            if Felled_S = 0 and then Box_Trees_Left = 0 then
+               Felled_S := S;
+            end if;
+            if Felled_S > 0 and then S > Felled_S + 1 and then Pile_Walls_Left = 0 then
+               Done_S := S;
+               exit;
+            end if;
+         end loop;
+         Use_Stable_Tree := False;
+         Check (Shut_Tree = Shut_Off + 1 and then not Tree_Walled and then Done_S > 0 and then Closed_Places = Shut_Off
+                and then Stone (East_X, Tree_Y, Ground_Row - 3, Lvl) and then PW.Laid = PW.Blocks,
+                "a tree on its fill side's edge when its walls are laid: its block column not walled while it stands, the"
+                & " earth under its roots with it (its place closed: " & Img (Shut_Tree) & "); felled and its stump taken out ("
+                & Img (Felled_S) & " minutes on), made level there again with no place closed (" & Img (Closed_Places)
+                & "), and walled from the trench's bottom to its floor's top (" & Img (Done_S) & " minutes on)"
+                & (if Tree_Walled then " (walled while it stood: its column, rows " & Img (Lvl - 3) & " up, then:"
+                                       & To_String (Standing_Said) & ")"
+                   else "")
+                & (if Done_S = 0 or else not Stone (East_X, Tree_Y, Ground_Row - 3, Lvl)
+                   then " (its column, rows " & Img (Lvl - 3) & " up: " & Column_Said (East_X, Tree_Y) & ", walls"
+                        & PW.Laid'Image & " of" & PW.Blocks'Image & ")"
+                   else ""));
+      end;
+      --  a tree rooted in the land beside its level edge (nobody's ground beside its west edge in its first metre, where
+      --  the rise has not begun: level with its floor, so no bank): the edge column beside it is not walled, no block of
+      --  its walls is wanted there and no bank is counted there; nor once its trunk is cut off over its first block, as a
+      --  felling leaves it (its stump, and its roots in the ground).  (A trunk is rooted two blocks into the ground and its
+      --  blocks are not the land's: read through them, the land under it lay two blocks low, and the column beside it was
+      --  walled two rows deep, its top made stone, with no bank to wall: 2026-12-11, a tree on the back pathway strip of
+      --  the far stockpile of the game as it is played with --pile-flat.  The walls' rule and the edge count read the
+      --  land under a tree of the colony's where its roots will be earth once it is felled: Land_Under_Roots)
+      declare
+         use Ada.Strings.Unbounded;
+         V_Tree, V_Stump : Pile_Wall_View;
+         E_Tree : Zone_Edge_Row;
+         Site_Ok, Turf_Tree, Turf_Stump : Boolean;
+         Tree_Said : Unbounded_String;
+      begin
+         Ground (Walls => True, Labour => False, Tree => True, Tree_Beside => True);
+         Site_Ok := Z_Pile > 0 and then Zone_On (Mid_M (West_X), Mid_M (Tree_Y)) = Z_Pile
+                    and then Zone_On (Mid_M (West_X - 1), Mid_M (Tree_Y)) = 0
+                    and then Get (West_X - 1, Tree_Y, Lvl - 1) = Log and then Get (West_X - 1, Tree_Y, Lvl - 2) = Dirt
+                    and then Get (West_X, Tree_Y, Lvl) = Grass and then Get (West_X, Tree_Y, Lvl + 1) = Air;
+         Build_Pile_Walls_Now;
+         V_Tree := PW;
+         E_Tree := Zone_Edge_Count (Stockpile_Zone, False);
+         Turf_Tree := Get (West_X, Tree_Y, Lvl) = Grass and then Get (West_X, Tree_Y, Lvl - 1) = Dirt;
+         Tree_Said := To_Unbounded_String (Column_Said (West_X, Tree_Y));
+         for R in Ground_Row + 1 .. Ground_Row + 16 loop      --  (felled: the trunk over its first block, Fell)
+            Set (West_X - 1, Tree_Y, R, Air);
+         end loop;
+         Changed_World;
+         V_Stump := PW;
+         Build_Pile_Walls_Now;
+         Turf_Stump := Get (West_X, Tree_Y, Lvl) = Grass and then Get (West_X, Tree_Y, Lvl - 1) = Dirt;
+         Use_Stable_Tree := False;
+         Check (Site_Ok and then Turf_Tree and then V_Tree.Blocks = V_On.Blocks and then V_Tree.Laid = V_Tree.Blocks
+                and then E_Tree.Over = E_On.Over and then E_Tree.Under = E_On.Under and then E_Tree.Bare = 0
+                and then E_Tree.Stone = E_On.Stone and then V_Stump.Blocks = V_On.Blocks and then Turf_Stump,
+                "a tree rooted in the land beside its level edge: the edge column beside it not walled, its top turf;"
+                & V_Tree.Blocks'Image & " blocks of its walls wanted, as with no tree, and of its sides" & E_Tree.Over'Image
+                & " over and" & E_Tree.Under'Image & " under the land beside, as with none (" & E_Tree.Bare'Image
+                & " bare); its trunk cut off over its first block as a felling leaves it, still" & V_Stump.Blocks'Image
+                & " wanted and the column turf"
+                & (if Site_Ok then ""
+                   else " (not the site meant: the column beside, rows " & Img (Lvl - 3) & " up:"
+                        & Column_Said (West_X - 1, Tree_Y) & ")")
+                & (if Turf_Tree and then Turf_Stump then ""
+                   else " (the edge column, rows " & Img (Lvl - 3) & " up, the tree standing:" & To_String (Tree_Said)
+                        & "; felled:" & Column_Said (West_X, Tree_Y) & ")"));
+      end;
+      --  a boulder in the trench against its fill side, its top at the floor's level: it is the land's, as the walls' rule
+      --  reads it, so no wall is wanted at the edge column it stands against and no bank is counted there.  (Read without
+      --  it, the land beside lay at the trench's bottom, and the face the boulder covers was counted a bank of bare earth:
+      --  2026-12-11, the awkward sites with --pile-flat)
+      declare
+         Rock_Y : constant Integer := B (28.0);
+         V_Rock : Pile_Wall_View;
+         E_Rock : Zone_Edge_Row;
+         Turf_Rock : Boolean;
+      begin
+         Ground (Walls => True, Labour => False, Tree => False);
+         for R in Ground_Row - 3 .. Lvl loop
+            Set (East_X + 1, Rock_Y, R, Boulder);
+         end loop;
+         Changed_World;
+         Build_Pile_Walls_Now;
+         V_Rock := PW;
+         E_Rock := Zone_Edge_Count (Stockpile_Zone, False);
+         Turf_Rock := Get (East_X, Rock_Y, Lvl) = Grass and then Get (East_X, Rock_Y, Lvl - 1) = Dirt;
+         Check (Turf_Rock and then V_Rock.Blocks = V_On.Blocks - 3 and then V_Rock.Laid = V_Rock.Blocks
+                and then E_Rock.Over = E_On.Over and then E_Rock.Under = E_On.Under - 1 and then E_Rock.Bare = 0,
+                "a boulder in the trench against its fill side, its top at its floor's row: the edge column it covers not"
+                & " walled (" & Img (V_Rock.Blocks) & " blocks wanted, three fewer than with none), and no bank counted"
+                & " there (" & Img (E_Rock.Under) & " sides under the land beside for" & E_On.Under'Image & ","
+                & E_Rock.Bare'Image & " bare)"
+                & (if Turf_Rock then "" else " (the edge column, rows " & Img (Lvl - 3) & " up:"
+                                             & Column_Said (East_X, Rock_Y) & ")"));
+      end;
+      --  **its ground made level by the band** (his answer of the night of 2026-12-11 to the first call on the
+      --  flattened stockpiles: "Nothing ever gets built on a click, serfs always build everything. It gets built
+      --  the same way roads do, or the square."; Castle.Colony.Set_Pile_Labour).  The same stockpile on the rise by
+      --  the trench: put down, nothing of its ground moves; its places are closed where their ground is still to
+      --  make; the band makes it level a bout at a time, to the floor the rule made in an instant; saved part made,
+      --  the same bytes; with the camp's labour off (everything stands the moment it is marked) in an instant, as
+      --  before
+      Put_Line ("a stockpile's ground made level by the band:");
+      declare
+         --  (its floor's top and the block over it, block column by block column of its ground)
+         function Floor_Hash return Natural is
+            H  : Natural := 0;
+            Zn : Natural;
+            Lm : Float;
+            K  : Flat_Column;
+         begin
+            if Z_Pile = 0 then
+               return 0;
+            end if;
+            for X in B (Zone_At (Z_Pile).Lo.X) .. B (Zone_At (Z_Pile).Hi.X) loop
+               for Y in B (Zone_At (Z_Pile).Lo.Y) .. B (Zone_At (Z_Pile).Hi.Y) loop
+                  Flat_Column_At (X, Y, Zn, Lm, K);
+                  if Zn = Z_Pile then
+                     H := (H * 31 + Material'Pos (Get (X, Y, Lvl)) * 7 + Material'Pos (Get (X, Y, Lvl + 1)) * 3
+                           + Flat_Column'Pos (K)) mod 1_000_003;
+                  end if;
+               end loop;
+            end loop;
+            return H;
+         end Floor_Hash;
+         function To_Move_Cols return Natural is
+            N  : Natural := 0;
+            Zn : Natural;
+            Lm : Float;
+            K  : Flat_Column;
+         begin
+            for X in B (Zone_At (Z_Pile).Lo.X) .. B (Zone_At (Z_Pile).Hi.X) loop
+               for Y in B (Zone_At (Z_Pile).Lo.Y) .. B (Zone_At (Z_Pile).Hi.Y) loop
+                  Flat_Column_At (X, Y, Zn, Lm, K);
+                  if Zn = Z_Pile and then K = To_Move then
+                     N := N + 1;
+                  end if;
+               end loop;
+            end loop;
+            return N;
+         end To_Move_Cols;
+         Mid_X  : constant Integer := B (28.0);
+         Note_Once, Note_Band, Note_Off : Flat_Note;
+         Hash_Once, Shut_Once, Once_Blocks : Natural;
+         Shut_Put, Left_Put, Cols_Put : Natural;
+         Built_Put, Land_Put : Boolean;
+         Once_Put : Natural;
+         Data   : Bytes_Access;
+         Same   : Boolean := False;
+         Done_S : Natural := 0;
+         G, G_Then : Pile_Ground_Measure;
+      begin
+         --  in an instant, by nobody: the rule as it was built on 2026-12-11, the band standing by
+         Ground (Walls => False, Labour => True, Tree => False);
+         Note_Once := Last_Flat;
+         Hash_Once := Floor_Hash;
+         Shut_Once := Closed_Places;
+         Once_Blocks := Pile_Ground_Measures.At_Once;
+         --  the band's to make: put down, nothing of it moves
+         Ground (Walls => False, Labour => True, Tree => False, By_Band => True);
+         Note_Band := Last_Flat;
+         Shut_Put := Closed_Places;
+         Left_Put := Pile_Ground_Left;
+         Cols_Put := To_Move_Cols;
+         Built_Put := Zone_At (Z_Pile).Built;
+         Land_Put := Get (Mid_X, Back_Y - 1, Ground_Row + 7) = Grass and then Get (Mid_X, Back_Y - 1, Lvl + 1) /= Air;
+         Once_Put := Pile_Ground_Measures.At_Once;
+         Check (Note_Once.Moved > 0 and then not Note_Once.By_Band and then Once_Blocks = Note_Once.Moved
+                and then Note_Band.By_Band and then Note_Band.Moved = 0 and then Note_Band.To_Move = Note_Once.Moved
+                and then Note_Band.To_Make > 0 and then Note_Band.Cut_Most = Note_Once.Cut_Most
+                and then Note_Band.Fill_Most = Note_Once.Fill_Most and then Note_Band.Level_M = Note_Once.Level_M
+                and then Once_Put = 0 and then Land_Put,
+                "put down with the rule: nothing of its ground moved (in an instant without it:" & Note_Once.Moved'Image
+                & " blocks, by nobody; with it" & Note_Band.To_Move'Image & " blocks to move in" & Note_Band.To_Make'Image
+                & " block columns, the same deepest cut and highest fill," & Once_Put'Image
+                & " moved by nobody), the land at its back as it lay");
+         Check (not Built_Put and then Left_Put = Note_Band.To_Make and then Cols_Put > 0 and then Shut_Put > Shut_Once
+                and then Shut_Put <= Cells,
+                "it is not made yet:" & Left_Put'Image & " block columns of it the band's to make level, and" & Shut_Put'Image
+                & " of its" & Cells'Image & " places closed (" & Img (Shut_Once) & " made in an instant)");
+         --  the band makes it level; saved part made, the same bytes
+         G_Then := (others => 0);
+         for S in 1 .. 3_000 loop
+            Run (1);
+            if Data = null and then Pile_Ground_Left * 10 in Note_Band.To_Make .. Note_Band.To_Make * 9 then
+               Data := new Bytes'(Save);
+               G_Then := Pile_Ground_Measures;
+               declare
+                  Ok : Boolean;
+               begin
+                  Load (Data.all, Ok);
+                  Same := Ok and then Save = Data.all;
+               end;
+            end if;
+            if Pile_Ground_Left = 0 then
+               Done_S := S;
+               exit;
+            end if;
+         end loop;
+         G := Pile_Ground_Measures;
+         Check (Done_S > 0 and then Zone_At (Z_Pile).Built and then To_Move_Cols = 0 and then Floor_Hash = Hash_Once
+                and then Closed_Places = Shut_Once and then G.At_Once = 0 and then G_Then.At_Once = 0
+                and then G.Blocks + G_Then.Blocks = Note_Band.To_Move
+                and then G.Columns + G_Then.Columns = Note_Band.To_Make
+                and then G.Columns + G_Then.Columns <= Pile_Bout_B * (G.Bouts + G_Then.Bouts)
+                and then Get (Mid_X, Back_Y - 1, Lvl) = Grass and then Get (Mid_X, Back_Y - 1, Lvl + 1) = Air,
+                "the band makes it level: made in " & Img (Done_S) & " minutes," & Natural'Image (G.Blocks + G_Then.Blocks)
+                & " blocks in" & Natural'Image (G.Bouts + G_Then.Bouts) & " bouts (a bout" & Natural'Image (Pile_Bout_B)
+                & " block columns at the most), none by nobody; its floor as the rule made it in an instant, block column"
+                & " by block column (" & Boolean'Image (Floor_Hash = Hash_Once) & "), the same places closed ("
+                & Img (Closed_Places) & ")");
+         Check (Data /= null and then Same, "saved with its ground part made, loaded: the same bytes");
+         --  with the camp's labour off everything stands the moment it is marked: in an instant, as before
+         Ground (Walls => False, Labour => False, Tree => False, By_Band => True);
+         Note_Off := Last_Flat;
+         Check (not Note_Off.By_Band and then Note_Off.Moved = Note_Once.Moved and then Zone_At (Z_Pile).Built
+                and then Pile_Ground_Left = 0 and then Floor_Hash = Hash_Once,
+                "with the camp's labour off: made one level in an instant (" & Img (Note_Off.Moved) & " blocks), as before");
+      end;
+      --  a tree on its edge: its place is closed while it stands; felled and its stump taken out, where it stood is the
+      --  band's to make level too, and its place is opened then: nothing by nobody
+      declare
+         Done_S, Felled_S : Natural := 0;
+         Shut_Tree : Natural;
+         Shut_Level : Natural;
+      begin
+         Ground (Walls => False, Labour => False, Tree => False);
+         Shut_Level := Closed_Places;
+         Ground (Walls => False, Labour => True, Tree => True, By_Band => True);
+         Shut_Tree := Closed_Places;
+         Set_Job (1, Forester);
+         for S in 1 .. 4_800 loop
+            Run (1);
+            if Felled_S = 0 and then Box_Trees_Left = 0 then
+               Felled_S := S;
+            end if;
+            if Felled_S > 0 and then S > Felled_S + 1 and then Pile_Ground_Left = 0 then
+               Done_S := S;
+               exit;
+            end if;
+         end loop;
+         Use_Stable_Tree := False;
+         Check (Shut_Tree > Shut_Level and then Felled_S > 0 and then Done_S > 0 and then Zone_At (Z_Pile).Built
+                and then Closed_Places = Shut_Level and then Pile_Ground_Measures.At_Once = 0
+                and then Get (East_X, Tree_Y, Lvl) in Grass | Dirt and then Get (East_X, Tree_Y, Lvl + 1) = Air,
+                "a tree on its edge: felled and its stump taken out (" & Img (Felled_S) & " minutes on), where it stood made"
+                & " level by the band with the rest (" & Img (Done_S) & " minutes on), no place closed by it ("
+                & Img (Closed_Places) & " for" & Shut_Level'Image & "), nothing moved by nobody ("
+                & Img (Pile_Ground_Measures.At_Once) & " blocks)"
+                & (if Done_S = 0 then " (left:" & Pile_Ground_Left'Image & " block columns; its column, rows "
+                                      & Img (Lvl - 3) & " up:" & Column_Said (East_X, Tree_Y) & ")" else ""));
+      end;
+      --  **its walls in a strip of their own, its paths beyond** (his answer of the night of 2026-12-11 to the third
+      --  call on the flattened stockpiles: "Don't run the pathway over the stone."; his ruling of 2026-11-21 for the
+      --  square: "a retaining wall stands outside it, on its edge, and the path lies beyond the wall, the overall
+      --  size changing"; Castle.Colony.Set_Pile_Rim).  The same stockpile on the rise by the trench, with its pathway
+      --  round it: without the rule the land beside its back is its pathway's strip, walled under the footpath; with
+      --  it a block column is kept between its ground and each of its paths, stone to its top where the land stands
+      --  over its floor, and the pathway lies beyond
+      Put_Line ("a stockpile's walls in a strip of their own:");
+      declare
+         Mid_X  : constant Integer := B (28.0);
+         E_Old, E_New : Zone_Edge_Row;
+         R_New : Rim_Count;
+         Top    : constant Integer := Ground_Row + 7;         --  (the land's top behind it)
+         Old_Over, New_Stone, New_Path, Gap_Front, Gap_Back, Gap_West, Kept_Whole : Boolean;
+         Cells_Old, Cells_New : Natural;
+         Data   : Bytes_Access;
+         Same_Bytes, Rim_Kept_After : Boolean := False;
+      begin
+         --  as it was: the land beside its back is its back pathway's own strip
+         Ground (Walls => True, Labour => False, Tree => False, Ring => True);
+         Build_Pile_Walls_Now;
+         Cells_Old := Cells;
+         E_Old := Zone_Edge_Count (Stockpile_Zone, False);
+         Old_Over := Get (Mid_X, Back_Y, Top) = Footpath and then Stone (Mid_X, Back_Y, Lvl + 1, Top - 1)
+                     and then Zone_At (Z_Pile).Rim = 0;
+         --  with the rule
+         Ground (Walls => True, Labour => False, Tree => False, Rim => True, Ring => True);
+         Build_Pile_Walls_Now;
+         Cells_New := Cells;
+         E_New := Zone_Edge_Count (Stockpile_Zone, False);
+         R_New := Pile_Rim_Count (Z_Pile);
+         --  (its box a block column further from its front path: the row beside the path nobody's, its own ground
+         --  begun a row further in and ended a row further back; the row behind that is the strip, and the row
+         --  behind the strip the pathway's)
+         Gap_Front := Zone_On (Mid_M (Mid_X), Mid_M (B (25.0))) = 0 and then Zone_On (Mid_M (Mid_X), Mid_M (B (25.25))) = Z_Pile;
+         Gap_Back := Zone_On (Mid_M (Mid_X), Mid_M (B (35.0))) = Z_Pile and then Zone_On (Mid_M (Mid_X), Mid_M (B (35.25))) = 0
+                     and then not On_Path (Mid_M (Mid_X), Mid_M (B (35.25))) and then On_Path (Mid_M (Mid_X), Mid_M (B (35.5)));
+         Gap_West := Zone_On (Mid_M (West_X), Mid_M (B (30.0))) = Z_Pile and then Zone_On (Mid_M (West_X - 1), Mid_M (B (30.0))) = 0
+                     and then not On_Path (Mid_M (West_X - 1), Mid_M (B (30.0))) and then On_Path (Mid_M (West_X - 2), Mid_M (B (30.0)));
+         New_Stone := Stone (Mid_X, B (35.25), Lvl + 1, Top);
+         New_Path := Get (Mid_X, B (35.5), Top) = Footpath and then Get (Mid_X, B (35.5), Top - 1) /= Fieldstone;
+         Kept_Whole := Cells_New = Cells_Old and then Zone_At (Z_Pile).Rim > 0
+                       and then abs (Zone_At (Z_Pile).From.Y - 24.5) < 0.001;
+         Check (Old_Over and then E_Old.Rock > 0 and then E_Old.Bare = 0,
+                "without the rule: the land beside its back is its pathway's, a footpath over stone (of its"
+                & Natural'Image (E_Old.Over + E_Old.Under) & " sides off the land beside" & E_Old.Rock'Image
+                & " are stone under something else's top)");
+         Check (Kept_Whole and then Gap_Front and then Gap_Back and then Gap_West,
+                "with it: its hundred places kept (" & Img (Cells_New) & "), its front's point on its path's middle line"
+                & " still, its box a block column further from that path, a column of nobody's ground between it and its"
+                & " pathway at its back and at its west side (front " & Gap_Front'Image & ", back " & Gap_Back'Image
+                & ", west " & Gap_West'Image & ")");
+         Check (New_Stone and then New_Path and then R_New.Banked > 0 and then R_New.Stone = R_New.Banked
+                and then R_New.Path_Over = 0 and then R_New.Earth = 0
+                and then E_New.Rock = 0 and then E_New.Bare = 0 and then E_New.Stone = E_New.Over + E_New.Under,
+                "the strip behind it stone to its top, the pathway beyond it on the land: of the strip's"
+                & R_New.Columns'Image & " block columns" & R_New.Banked'Image & " stand over its floor, all stone to the top ("
+                & Img (R_New.Path_Over) & " a footpath over stone, " & Img (R_New.Earth) & " earth); of the rest"
+                & R_New.Trodden'Image & " trodden as path and" & R_New.Left'Image & " as the land lies; none of its"
+                & Natural'Image (E_New.Over + E_New.Under) & " sides off the land beside anything but laid stone");
+         --  saved and loaded: the zone keeps its strip
+         Data := new Bytes'(Save);
+         declare
+            Ok : Boolean;
+         begin
+            Load (Data.all, Ok);
+            Same_Bytes := Ok and then Save = Data.all;
+            Rim_Kept_After := Ok and then Zone_At (Z_Pile).Rim > 0
+                              and then Zone_On (Mid_M (Mid_X), Mid_M (B (25.0))) = 0
+                              and then Pile_Rim_Count (Z_Pile).Stone = R_New.Stone;
+         end;
+         Check (Same_Bytes and then Rim_Kept_After and then Natural (Data (Data'First)) = 76,
+                "saved and loaded: the same bytes, as version 76, its strip kept and walled still");
+         --  a path's ground laid on a column of the strip before its wall is wanted is made stone to its top when it is
+         Ground (Walls => True, Labour => False, Tree => False, Rim => True, Ring => True);
+         Set (Mid_X, B (35.25), Top, Footpath);
+         Changed_World;
+         Build_Pile_Walls_Now;
+         Check (Stone (Mid_X, B (35.25), Lvl + 1, Top) and then Pile_Rim_Count (Z_Pile).Path_Over = 0,
+                "a column of the strip trodden as path before its wall was laid: stone to its top once it is");
+      end;
+      --  **an island in it is no part of its strip** (2026-12-12, found in a picture of a stockpile clicked in the
+      --  game: nine block columns of its box the zoning had left out stood three blocks over its floor two days
+      --  on, clad in stone.  The strip's test, Rim_Kept, was true of them, so the levelling took them for the
+      --  strip's and left them, and the walls' rule walled them).  A bush on the rise well inside its box, its
+      --  ground the band's to make level as the game has it (the strip's test knows the stockpile's floor only
+      --  once it is put down: made in the instant of the put-down, the island was never taken for the strip's):
+      --  it is brought to the floor with the rest and the bush goes with it, as before the strip
+      declare
+         Cx : constant Integer := B (28.1);
+         Cy : constant Integer := B (29.6);
+         R  : Rim_Count;
+         High_Left, Low_Now, Stone_There, Done_S : Natural := 0;
+      begin
+         Ground (Walls => True, Labour => True, Tree => False, By_Band => True, Rim => True, Ring => True, Bush => True);
+         for S in 1 .. 6_000 loop
+            Run (1);
+            if Pile_Ground_Left = 0 then
+               Done_S := S;
+               exit;
+            end if;
+         end loop;
+         Build_Pile_Walls_Now;
+         R := Pile_Rim_Count (Z_Pile);
+         for Dx in -2 .. 2 loop
+            for Dy in -2 .. 2 loop
+               for Row in Ground_Row + 3 .. Ground_Row + 8 loop
+                  if Get (Cx + Dx, Cy + Dy, Row) in Berry_Bush | Bare_Bush then
+                     High_Left := High_Left + 1;
+                  end if;
+               end loop;
+               for Row in Ground_Row .. Ground_Row + 2 loop
+                  if Get (Cx + Dx, Cy + Dy, Row) in Berry_Bush | Bare_Bush then
+                     Low_Now := Low_Now + 1;
+                  end if;
+               end loop;
+               for Row in Ground_Row - 1 .. Ground_Row + 8 loop
+                  if Get (Cx + Dx, Cy + Dy, Row) = Fieldstone then
+                     Stone_There := Stone_There + 1;
+                  end if;
+               end loop;
+            end loop;
+         end loop;
+         Check (Done_S > 0 and then R.Islands > 0 and then R.Islands_Over = 0 and then High_Left = 0 and then Low_Now >= 20
+                and then Stone_There = 0 and then Get (Cx, Cy, Ground_Row) = Berry_Bush,
+                "an island in it, a bush's ground on the rise well inside its box (" & Img (R.Islands)
+                & " block columns the zoning left out): brought to its floor by the band with the rest (made after "
+                & Img (Done_S) & " s), " & Img (R.Islands_Over) & " of them standing over it, the bush on the floor ("
+                & Img (Low_Now) & " blocks of it there, " & Img (High_Left) & " where it stood), no stone laid in its"
+                & " columns (" & Img (Stone_There) & ")");
+      end;
+      --  **its walls stepped like the square's** (his answer of 2026-12-12: "don't forget the retaining wall is stepped
+      --  like the sqaure, it is the rule for ALL retaining walls"; "You can extend the pathway to fill the gap, and it
+      --  can be more than 1.25m"; Castle.Colony.Set_Wall_Steps).  The same stockpile on the rise by the trench: the
+      --  land behind it stands eight blocks over its floor, two lifts; the trench beside it lies three blocks under.
+      Put_Line ("a stockpile's walls stepped like the square's:");
+      declare
+         Mid_X  : constant Integer := B (28.0);
+         R_Off, R_Wait, R_On : Rim_Count;
+         V      : Zone_View;
+         Yb     : Integer := 0;            --  (the first row of the strip behind it)
+         Xe     : Integer := 0;            --  (and the first column of the strip east of it, in the trench)
+         Yf     : Integer := 0;            --  (and the last row of the strip before it)
+         Back_Ok, East_Ok, Front_Ok : Boolean := False;
+         Left_Wait : Natural := 0;
+         Placed : Natural;
+         Done_S : Natural := 0;
+         Data   : Bytes_Access;
+         Same, Kept : Boolean := False;
+         Dug_Then, Laid_Then : Natural := 0;
+         Ms     : Pile_Wall_Measure;
+      begin
+         --  as on the morning of 2026-12-12: a strip of one ring, the land of it clad from its top down
+         Ground (Walls => True, Labour => False, Tree => False, Rim => True, Ring => True);
+         Build_Paths_Now;
+         Build_Pile_Walls_Now;
+         R_Off := Pile_Rim_Count (Z_Pile);
+         Check (Zone_At (Z_Pile).Rim = 1 and then not Zone_At (Z_Pile).Stepped and then R_Off.Sheer > 0
+                and then R_Off.Sheer_Most >= 6,
+                "as on the morning of 2026-12-12 (--no-wall-steps): a strip of one ring, its wall sheer:" & R_Off.Sheer'Image
+                & " block columns of stone stand more than a lift over the one beside them (the most"
+                & R_Off.Sheer_Most'Image & " blocks)");
+         --  stepped (the band's labour on, so that its pathway is the band's to lay and is not there yet)
+         Ground (Walls => True, Labour => True, Tree => False, Rim => True, Ring => True, Steps => True);
+         V := Zone_At (Z_Pile);
+         R_Wait := Pile_Rim_Count (Z_Pile);
+         Left_Wait := PW.Blocks;
+         Build_Pile_Walls_Now;             --  (before its pathway is laid: nothing of it is planned, nothing laid)
+         Left_Wait := Left_Wait + PW.Blocks;
+         Check (V.Rim in 2 .. Rim_Most_B and then V.Stepped and then Cells = 100 and then R_Wait.Waits > 0
+                and then R_Wait.Walls = 0 and then Left_Wait = 0,
+                "with the rule: put down with a strip of" & V.Rim'Image & " rings (its bank eight blocks, two lifts, and a"
+                & " block allowed), its hundred places kept; while its pathway is still to lay nothing of its wall is"
+                & " planned (" & Img (R_Wait.Waits) & " block columns of the strip wait," & R_Wait.Walls'Image & " walled)");
+         Build_Paths_Now;
+         Build_Pile_Walls_Now;
+         R_On := Pile_Rim_Count (Z_Pile);
+         Yb := B (V.From.Y + 0.5 + 0.25 * Float (V.Rim) + 10.0);
+         Yf := B (V.From.Y + 0.5 + 0.25 * Float (V.Rim)) - 1;
+         Xe := B (33.0);
+         --  behind it: the first lift beside its floor, a metre; the second a block column behind it, to the
+         --  pathway's row; and the ring beyond the wall trodden at that row
+         Back_Ok := Stone (Mid_X, Yb, Lvl + 1, Lvl + 4) and then Get (Mid_X, Yb, Lvl + 5) = Air
+           and then Stone (Mid_X, Yb + 1, Lvl + 5, Lvl + 8) and then Get (Mid_X, Yb + 1, Lvl + 9) = Air
+           and then (V.Rim < 3 or else (Get (Mid_X, Yb + 2, Lvl + 8) = Footpath and then Get (Mid_X, Yb + 2, Lvl + 9) = Air))
+           and then Get (Mid_X, Yb + V.Rim, Lvl + 8) = Footpath;
+         --  beside the trench: the lift that holds its floor up beside it, flush with it, from the trench's bottom
+         East_Ok := Stone (Xe, B (30.0), Lvl - 2, Lvl) and then Get (Xe, B (30.0), Lvl + 1) = Air
+           and then Get (Xe + 1, B (30.0), Lvl - 3) = Footpath and then Get (Xe + 1, B (30.0), Lvl - 2) = Air;
+         --  before it, where its path lies level with its floor: no wall, the strip trodden at the path's row
+         Front_Ok := (for all K in 0 .. V.Rim - 1 => Get (Mid_X, Yf - K, Lvl) = Footpath and then Get (Mid_X, Yf - K, Lvl + 1) = Air);
+         --  (one column of stone stands sheer still: where the made-up trench ends in the rise, a cliff of eleven
+         --  blocks of the land's own, the strip beside the trench's bottom lies beside the strip of the rise)
+         Check (R_On.Sheer <= 1 and then R_On.Walls > 0 and then R_On.Walls_Done = R_On.Walls and then R_On.Lifts = 2
+                and then R_On.Short = 0 and then R_On.Waits = 0 and then PW.Laid = PW.Blocks and then Back_Ok,
+                "its pathway laid and its walls: behind it two lifts of a metre, the second a block column behind the"
+                & " first and level with the pathway (" & Boolean'Image (Back_Ok) & "); stone sheer for more than a lift in "
+                & Img (R_On.Sheer) & " block columns for" & R_Off.Sheer'Image & " (the one where the trench's own end"
+                & " is a cliff);" & R_On.Walls'Image & " block columns of wall," & PW.Blocks'Image
+                & " blocks, none steeper than a ring a lift");
+         Check (East_Ok,
+                "beside the trench, three blocks under its floor: the lift that holds the floor up stands in the strip"
+                & " beside it, flush with it, from the trench's bottom; its own edge is not clad");
+         Check (Front_Ok and then R_On.Beyond > 0 and then R_On.Beyond_Laid = R_On.Beyond and then R_On.Beyond_Off = 0,
+                "where no wall is wanted, and beyond its wall, the path fills the strip:" & R_On.Beyond'Image
+                & " block columns trodden at the row of the ground beyond them, its front's" & V.Rim'Image
+                & " rings at its path's own row");
+         --  by the band: the earth over its ledges dug off, then stone, a ring only once the one nearer the floor is
+         --  done; saved part built, to the same bytes
+         Ground (Walls => True, Labour => True, Tree => False, Rim => True, Ring => True, Steps => True);
+         Build_Paths_Now;
+         Supply (Stone, 120, Placed);
+         for S in 1 .. 9_600 loop
+            Run (1);
+            if Data = null and then PW.Laid in 40 .. PW.Blocks - 40 then
+               Data := new Bytes'(Save);
+               Dug_Then := Pile_Wall_Measures.Dug;
+               Laid_Then := Pile_Wall_Measures.Laid;
+               declare
+                  Ok : Boolean;
+               begin
+                  Load (Data.all, Ok);
+                  Same := Ok and then Save = Data.all;
+                  Kept := Ok and then Natural (Data (Data'First)) = 76 and then Zone_At (Z_Pile).Rim = V.Rim
+                    and then Zone_At (Z_Pile).Stepped;
+               end;
+            end if;
+            if Pile_Walls_Left = 0 and then PW.Laid = PW.Blocks and then PW.Blocks > 0 then
+               Done_S := S;
+               exit;
+            end if;
+         end loop;
+         Ms := Pile_Wall_Measures;
+         R_On := Pile_Rim_Count (Z_Pile);
+         Check (Placed = 120 and then Done_S > 0 and then R_On.Walls_Done = R_On.Walls and then R_On.Sheer <= 1
+                and then Ms.Dug + Dug_Then > 0 and then Ms.Laid + Laid_Then >= PW.Blocks
+                and then Stone (Mid_X, Yb, Lvl + 1, Lvl + 4) and then Get (Mid_X, Yb, Lvl + 5) = Air
+                and then Stone (Mid_X, Yb + 1, Lvl + 5, Lvl + 8),
+                "built by the band: done after " & Img (Done_S) & " minutes," & Natural'Image (Ms.Dug + Dug_Then)
+                & " blocks of earth dug off its ledges and" & Natural'Image (Ms.Laid + Laid_Then) & " of stone laid ("
+                & Img (PW.Blocks) & " in its walls), its two lifts behind it as they were laid on the spot");
+         Check (Data /= null and then Same and then Kept,
+                "saved with its walls part built, loaded: the same bytes, as version 76, its strip of" & V.Rim'Image
+                & " rings and its walls stepped still");
+         --  **a tree in its strip where a lift is to stand** (found 2026-12-12 at the wood's first stockpile: round a
+         --  tree left standing in the strip the fill of its floor showed as bare earth, three sides of it): felled by
+         --  the band as one in its box is, its stump taken out, and the lift built there
+         declare
+            Tree_Then, Stone_Then : Boolean;
+            Felled_S, Built_S : Natural := 0;
+            Stood : Natural;
+         begin
+            Ground (Walls => True, Labour => True, Tree => True, Rim => True, Ring => True, Steps => True,
+                    Tree_In_Strip => True);
+            Build_Paths_Now;
+            Build_Pile_Walls_Now;
+            Stood := Box_Trees_Left;
+            Tree_Then := Get (Xe, B (30.0), Lvl + 1) = Log;
+            Stone_Then := (for some R in Lvl - 2 .. Lvl => Get (Xe, B (30.0), R) = Fieldstone);
+            Supply (Stone, 20, Placed);
+            Set_Job (1, Forester);
+            for S in 1 .. 2_400 loop
+               Run (1);
+               if Felled_S = 0 and then Box_Trees_Left = 0 then
+                  Felled_S := S;
+               end if;
+               if Felled_S > 0 and then S > Felled_S + 1 and then Pile_Walls_Left = 0 and then PW.Laid = PW.Blocks then
+                  Built_S := S;
+                  exit;
+               end if;
+            end loop;
+            Use_Stable_Tree := False;
+            R_On := Pile_Rim_Count (Z_Pile);
+            Check (Stood = 1 and then Tree_Then and then not Stone_Then and then Felled_S > 1 and then Built_S > 0
+                   and then Stone (Xe, B (30.0), Lvl - 2, Lvl) and then Get (Xe, B (30.0), Lvl + 1) = Air
+                   and then R_On.Walls_Done = R_On.Walls,
+                   "a tree rooted in its strip where the lift that holds its floor up is to stand: one for the band to"
+                   & " fell (" & Img (Stood) & "), no stone laid in its column while it stands; felled and its stump"
+                   & " taken out (" & Img (Felled_S) & " minutes on), the lift built there from the trench's bottom to"
+                   & " its floor's top (" & Img (Built_S) & " minutes on)");
+         end;
+         --  **where its strip is not its own** (found the same day with two stockpiles on adjacent sides of a square:
+         --  the end of one's pathway, laid first, lay over the other's strip beside a corner of its floor, and
+         --  the floor stood two blocks over that path with its fill bare): a path along the trench's bottom
+         --  against its box, there before it is put down.  The lift has nowhere to stand; the floor's own edge
+         --  is clad from its top down to the path, as a wall that is not stepped clads it
+         declare
+            Edge_Ok, Path_Ok : Boolean;
+         begin
+            Ground (Walls => True, Labour => False, Tree => False, Rim => True, Ring => True, Steps => True,
+                    Trench_Path => True);
+            Build_Paths_Now;
+            Build_Pile_Walls_Now;
+            Edge_Ok := (for all Y in B (27.0) .. B (33.0) => Stone (East_X, Y, Lvl - 2, Lvl));
+            Path_Ok := (for all Y in B (27.0) .. B (33.0) =>
+                          Get (Xe, Y, Lvl - 3) = Footpath and then Get (Xe, Y, Lvl - 2) = Air);
+            Check (Cells = 100 and then Zone_At (Z_Pile).Stepped and then Edge_Ok and then Path_Ok
+                   and then PW.Blocks > 0 and then PW.Laid = PW.Blocks,
+                   "a path along the trench's bottom against its box, laid before it was put down: the block columns"
+                   & " of its strip there are the path's still, at the trench's bottom (" & Boolean'Image (Path_Ok)
+                   & "), and its floor's own edge is clad in stone from its top down to them (" & Boolean'Image (Edge_Ok)
+                   & ");" & PW.Blocks'Image & " blocks in its walls, all laid");
+         end;
+      end;
+      --  held on open ground every way it can be turned: a hundred places, its front's point on its path's line, its
+      --  box the strip further from that line, and held by its own middle it lies as it lay
+      declare
+         function Same (A, C : Placement) return Boolean is
+           (A.Ok = C.Ok and then A.Way = C.Way and then A.Rim = C.Rim and then Flat (A.From, C.From) < 0.001
+            and then Flat (A.To, C.To) < 0.001 and then Flat (A.Front, C.Front) < 0.001
+            and then (for all K in A.Corner'Range => Flat (A.Corner (K), C.Corner (K)) < 0.001));
+         All_Ok : Boolean := True;
+         Said   : Ada.Strings.Unbounded.Unbounded_String;
+         Front_Was : Vec3;
+      begin
+         for W in Way_Index loop
+            Set_Up (With_Stockpile => False, With_Bushes => False);
+            Set_Box_Place (True);
+            Set_Pile_Flat (True);
+            Set_Pile_Walls (True);
+            Front_Was := Box_At (Stockpile_Box, (40.1, 42.3, Ground_M), W).Front;       --  (without the rule)
+            Set_Pile_Rim (True);
+            declare
+               Mid  : constant Vec3 := (40.1, 42.3, Ground_M);
+               P    : constant Placement := Box_At (Stockpile_Box, Mid, W);
+               Out_M : constant Float := 0.5 + (if W mod 2 = 0 then 0.25 else 0.25 * Sqrt (2.0));
+               Cells : Natural;
+               C     : Box_Count;
+               Ok_W  : Boolean;
+            begin
+               Place_Box (Stockpile_Box, Mid, W, Cells);
+               if Zone_Count = 1 then
+                  C := Box_Counts (1);
+               end if;
+               Ok_W := P.Ok and then P.Rim > 0 and then Cells = 100 and then Zone_Count = 1 and then Zone_At (1).Rim > 0
+                 and then Flat (Zone_At (1).From, P.Front) < 0.001
+                 and then abs (Flat (P.Corner (1), P.Front) - Out_M) < 0.01
+                 and then C.Box > 1_590 and then C.Its_Own = C.Box
+                 and then Same (Box_At (Stockpile_Box, Box_Middle (P), W), P) and then Flat (Box_Middle (P), Mid) < 0.2
+                 and then Flat (Front_Was, P.Front) < 0.001;
+               All_Ok := All_Ok and then Ok_W;
+               if not Ok_W then
+                  Ada.Strings.Unbounded.Append
+                    (Said, " [way" & W'Image & ":" & Cells'Image & " places, its corner "
+                           & Img (Flat (P.Corner (1), P.Front), 3) & " m from its front's point (" & Img (Out_M, 3) & "),"
+                           & C.Its_Own'Image & " of" & C.Box'Image & " block columns of its box its own]");
+               end if;
+            end;
+         end loop;
+         Check (All_Ok,
+                "held on open ground, each of the eight ways: a hundred places, its front's point on its path's middle"
+                & " line and where it is without the rule, its box half a path and the strip from it (a block column"
+                & " squarely, 35 cm aslant), every block column of its box its ground; held where it is held it lies as"
+                & " it lay"
+                & Ada.Strings.Unbounded.To_String (Said));
+      end;
+      --  **nobody stands in the air** (his "Serfs in the air is a fault", of those counted standing at a stockpile's
+      --  cut with nothing under them; Castle.Colony.Set_Feet_Down).  The same stockpile, walled: the cell of the
+      --  walking map that holds the last row of its ground and the row of its strip behind it has a floor on the
+      --  wall's top, eight blocks over the stockpile's (two of its four block columns stand on the wall, the other
+      --  two are the cut); one who stops in it over a column of the cut has nothing under its feet
+      Put_Line ("nobody stands in the air:");
+      declare
+         Mid_X : constant Integer := B (28.0);
+         Top   : constant Integer := Ground_Row + 7;        --  (the land's top behind it, its wall's top)
+         Low_Y : constant Integer := B (35.0);              --  (the last row of its ground, its floor eight blocks down)
+         Up    : constant Vec3 := (Mid_M (Mid_X), Mid_M (Low_Y), Float (Top + 1) * 0.25);
+         Level : constant Vec3 := (Mid_M (Mid_X), Mid_M (B (30.0)), Float (Lvl + 1) * 0.25);
+         N0    : Natural;
+         W_Off, W_On : Vec3;
+         Off_Stays, On_Moved, Level_Stays : Boolean;
+      begin
+         Ground (Walls => True, Labour => False, Tree => False, Rim => True, Ring => True);
+         Build_Pile_Walls_Now;
+         --  without the rule: left where it stopped
+         Set_Feet_Down (False);
+         Hold_Still (1, Up, 600.0);
+         Run (2);
+         W_Off := Where (1);
+         Off_Stays := Flat (W_Off, Up) < 0.001 and then abs (W_Off.Z - Up.Z) < 0.001
+                      and then (for all R in Lvl + 1 .. Top => Get (Mid_X, Low_Y, R) = Air);
+         --  with it: stood on the wall's top beside it, at the same height; one on level ground is let be
+         Set_Feet_Down (True);
+         N0 := Feet_Stood_Down;
+         Hold_Still (1, Up, 600.0);
+         Hold_Still (2, Level, 600.0);
+         Run (2);
+         W_On := Where (1);
+         On_Moved := abs (W_On.X - Up.X) < 0.001 and then abs (W_On.Y - Mid_M (Low_Y + 1)) < 0.001
+                     and then abs (W_On.Z - Up.Z) < 0.001 and then Get (Mid_X, Low_Y + 1, Top) = Fieldstone
+                     and then Feet_Stood_Down = N0 + 1;
+         Level_Stays := Flat (Where (2), Level) < 0.001;
+         Check (Off_Stays,
+                "without the rule: one stopped at its back wall's edge, over a column of the cut, stays there with"
+                & Integer'Image (Top - Lvl) & " blocks of air under its feet (at " & Img (W_Off.X, 3) & ", " & Img (W_Off.Y, 3)
+                & ")");
+         Check (On_Moved and then Level_Stays,
+                "with it: stood on the wall's top beside it, a block column aside (at " & Img (W_On.X, 3) & ", "
+                & Img (W_On.Y, 3) & "), at the same height, stone under its feet, once (" & Img (Feet_Stood_Down - N0)
+                & " times); one standing on the stockpile's level ground is let be");
+         Set_Feet_Down (False);
+      end;
+      Set_Pile_Rim (False);
+      Set_Pile_Ring (False);
+      Set_Path_Verge (False);
+      Set_Pile_Labour (False);
+      Set_Pile_Walls (False);
+      Set_Pile_Flat (False);
+   end;
+
+   ------------------------------------------------------------------ a tree rooted beside a stable, 2026-12-12
+   --  (John, 2026-12-11, of the reading mended for stockpiles that day and left for the stable: "why is gound
+   --  considered lower around a tree? ... That makes no sense"; Castle.Colony.Set_Stable_Roots.)  A stable on the
+   --  level meadow, a broadleaf rooted in the land squarely beside a block column of its pen's rim: its roots are
+   --  two blocks of timber in the ground, and the walls' rule, looking down for the land's top, read past them: the
+   --  stable's edge column beside the tree stood "two blocks over the land beside it" and was walled, on level
+   --  ground.  With the rule the land under the tree is read at its foot: no bank, no wall
+   Put_Line ("a tree rooted beside a stable:");
+   declare
+      Fr    : constant Vec3 := (40.0, 42.0, Ground_M);
+      Cells : Natural := 0;
+      Ex, Ey, Dy : Integer := 0;        --  (a block column of its pen's rim, and which way the land beside it lies)
+      function Part (X, Y : Integer) return Stable_Part is
+        (Stable_Part_At ((Float (X) + 0.5) * 0.25, (Float (Y) + 0.5) * 0.25));
+      procedure Found (Tree, Roots : Boolean) is
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Set_Stable_Walls (True);
+         Set_Stable_Roots (Roots);
+         Use_Stable_Tree := Tree;
+         if Tree then
+            The_Stable_Tree (1) := In_Cell (Broadleaf, Ex, Ey + Dy, 1, 16);
+            Set_Trees (Find'Unrestricted_Access, Shape'Unrestricted_Access);
+         end if;
+         Meadow;
+         if Tree then
+            Shape (The_Stable_Tree (1).I, The_Stable_Tree (1).J, Grow'Access);
+         end if;
+         Changed_World;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Index_All;
+         Run (1);
+         Place_Box (Stable_Box, Fr, 0, Cells);
+         Run (2);
+      end Found;
+      function Off_Level return Natural is
+        (Zone_Edge_Count (Stable_Zone, False).Over + Zone_Edge_Count (Stable_Zone, False).Under);
+      N_Rim : Natural := 0;
+      W_None, W_Off, W_On, E_None, E_Off, E_On : Natural := 0;
+      Site_Off, Site_On : Boolean := False;
+   begin
+      --  where its pen's rim lies, from a stable placed on the bare meadow: a block column of it away from its
+      --  corners, the land beside it nobody's
+      Found (Tree => False, Roots => True);
+      for Bx in B (Fr.X - 8.0) .. B (Fr.X + 8.0) loop
+         for By in B (Fr.Y - 16.0) .. B (Fr.Y + 16.0) loop
+            if Part (Bx, By) = Pen and then Part (Bx - 1, By) = Pen and then Part (Bx + 1, By) = Pen
+              and then (Part (Bx, By + 1) = Not_In_It or else Part (Bx, By - 1) = Not_In_It)
+            then
+               N_Rim := N_Rim + 1;
+               if N_Rim = 15 then
+                  Ex := Bx;
+                  Ey := By;
+                  Dy := (if Part (Bx, By + 1) = Not_In_It then 1 else -1);
+               end if;
+            end if;
+         end loop;
+      end loop;
+      W_None := Pen_At.Wall_Blocks;
+      E_None := Off_Level;
+      --  the tree, read as before
+      Found (Tree => True, Roots => False);
+      Site_Off := Stable > 0 and then Part (Ex, Ey) = Pen and then Part (Ex, Ey + Dy) = Not_In_It
+                  and then Get (Ex, Ey + Dy, Ground_Row - 1) = Log and then Get (Ex, Ey + Dy, Ground_Row - 2) = Log
+                  and then Get (Ex, Ey + Dy, Ground_Row - 3) = Dirt and then Get (Ex, Ey + Dy, Ground_Row) = Log;
+      W_Off := Pen_At.Wall_Blocks;
+      E_Off := Off_Level;
+      --  and at its foot
+      Found (Tree => True, Roots => True);
+      Site_On := Stable > 0 and then Part (Ex, Ey) = Pen and then Part (Ex, Ey + Dy) = Not_In_It
+                 and then Get (Ex, Ey + Dy, Ground_Row - 1) = Log;
+      W_On := Pen_At.Wall_Blocks;
+      E_On := Off_Level;
+      Use_Stable_Tree := False;
+      --  (the edge count has read the land under a tree at its foot for every zone since 2026-12-11: it finds no
+      --  bank there either way, which is what the two blocks of stone were laid against)
+      Check (Ex > 0 and then Site_Off and then W_None = 0 and then E_None = 0 and then W_Off = 2 and then E_Off = 0,
+             "without the rule: on the level meadow, a tree rooted in the land beside its pen's rim (at " & Img (Ex) & ","
+             & Img (Ey + Dy) & "), the stable's edge beside it is walled:" & W_Off'Image
+             & " blocks of stone wanted where no side of its ground is off the land beside (" & Img (E_Off)
+             & "; with no tree" & W_None'Image & " blocks)");
+      Check (Site_On and then W_On = 0 and then E_On = 0,
+             "with it: the land under the tree read at its foot, no side of the stable's ground off the land beside ("
+             & Img (E_On) & ") and no stone wanted (" & Img (W_On) & ")");
+      Set_Stable_Roots (False);
+      Set_Stable_Walls (False);
+   end;
+
+   Pen_Bank_Checks;
+
+   ------------------------------------------------------------------ a stable's walls in a strip of their own, 2026-12-13
+   --  (his answer of 2026-12-12: "Yes same with stable, the zone would move away from the path, but like the
+   --  stockyard"; Castle.Colony.Set_Stable_Rim.)  A stable built flat keeps the strip a stockpile keeps, one to
+   --  three rings as its banks will have lifts, and its walls are planned in it by the strip's own plan
+   Put_Line ("a stable's walls in a strip of their own:");
+   declare
+      type Bytes_Access is access Bytes;
+      Fr    : constant Vec3 := (40.0, 42.0, Ground_M);
+      Cells : Natural := 0;
+      procedure Found (Rim, Drop : Boolean; Back_Y : Float := 0.0) is
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Curing (True);
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Set_Stable_Walls (True);
+         Set_Stable_Roots (True);
+         Set_Wall_Steps (Rim);
+         Set_Stable_Rim (Rim);
+         Meadow;
+         if Drop then
+            --  (the land behind it four blocks lower, from half a metre inside its back edge on)
+            Fill (20.0, Back_Y - 0.5, 60.0, Back_Y + 12.0, Ground_Row - 4, Ground_Row - 1, Air);
+         end if;
+         Changed_World;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Index_All;
+         Run (1);
+         Place_Box (Stable_Box, Fr, 0, Cells);
+         Run (2);
+      end Found;
+      P_Off, P_On : Placement;
+      V_Off, V_On, V_Drop, V_Back : Zone_View;
+      W_Level, W_Drop, Stones_Drop : Natural := 0;
+      R_Drop : Rim_Count;
+      Data   : Bytes_Access;
+      Same, Kept : Boolean := False;
+   begin
+      Found (Rim => False, Drop => False);
+      P_Off := Box_At (Stable_Box, Fr, 0);
+      V_Off := Zone_At (Stable);
+      Found (Rim => True, Drop => False);
+      P_On := Box_At (Stable_Box, Fr, 0);
+      V_On := Zone_At (Stable);
+      W_Level := Pen_At.Wall_Blocks;
+      Data := new Bytes'(Save);
+      declare
+         Ok : Boolean;
+      begin
+         Load (Data.all, Ok);
+         Same := Ok and then Save = Data.all;
+         Kept := Ok and then Stable > 0 and then Zone_At (Stable).Rim = V_On.Rim and then Zone_At (Stable).Stepped;
+      end;
+      Check (V_Off.Rim = 0 and then not V_Off.Stepped and then V_On.Rim = 1 and then V_On.Stepped
+             and then abs (Flat (P_On.Corner (1), P_Off.Corner (1)) - 0.25) < 0.001
+             and then Flat (P_On.Front, P_Off.Front) < 0.001 and then W_Level = 0,
+             "on the level meadow: a strip of one ring, its walls to be stepped in it; its box a block column further"
+             & " from its path (" & Img (Flat (P_On.Corner (1), P_Off.Corner (1)), 2) & " m), its front's point on its"
+             & " path's line still; no stone wanted (" & Img (W_Level) & "); with Set_Stable_Rim off none ("
+             & Img (V_Off.Rim) & " rings)");
+      Check (Same and then Kept,
+             "saved and loaded: the same bytes, its strip of" & V_On.Rim'Image & " ring and its walls stepped still");
+      --  the land behind it four blocks lower: two lifts wanted of the strip behind it
+      Found (Rim => True, Drop => True, Back_Y => P_On.Corner (4).Y);
+      V_Drop := Zone_At (Stable);
+      W_Drop := Pen_At.Wall_Blocks;
+      Stones_Drop := Pen_At.Stones;
+      R_Drop := Pile_Rim_Count (Stable);
+      Found (Rim => False, Drop => True, Back_Y => P_On.Corner (4).Y);
+      V_Back := Zone_At (Stable);
+      Check (Stable > 0 and then V_Drop.Rim >= 2 and then V_Drop.Stepped and then R_Drop.Walls > 0 and then R_Drop.Lifts >= 1
+             and then W_Drop > 0 and then Stones_Drop = 0 and then V_Back.Rim = 0,
+             "the land behind it four blocks lower: a strip of" & V_Drop.Rim'Image & " rings," & R_Drop.Walls'Image
+             & " block columns of wall planned in it (the most lifts" & R_Drop.Lifts'Image & ")," & W_Drop'Image
+             & " blocks counted as its walls, none of their stone asked by the stable's own tally (" & Img (Stones_Drop)
+             & "): the strip's workers build them once it stands; with Set_Stable_Rim off no strip");
+      Set_Stable_Rim (False);
+      Set_Wall_Steps (False);
+      Set_Stable_Roots (False);
+      Set_Stable_Walls (False);
+   end;
+
+   ------------------------------------------------------------------ a box drawn to a front it can be put down at, 2026-12-13
+   --  (Castle.Colony.Set_Front_Search; John, 2026-12-12: "things need to be intuitive".)  Two paths run east
+   --  side by side six metres apart.  A stockpile is held between them, its front two metres from the southern
+   --  one's line and four from the northern one's: the nearest front is the southern path's, where its box
+   --  of ten metres would lie over the northern path.  With the rule it is drawn to the northern path's and
+   --  put down; without, to the southern and refused.  Held where the nearest front does, it is drawn there
+   --  both ways; and one whose every front is refused is refused at the nearest, as it was.
+   Put_Line ("a box drawn to a front it can be put down at:");
+   declare
+      use Ada.Strings.Unbounded;
+      function Has (S, Part : String) return Boolean is (Ada.Strings.Fixed.Index (S, Part) > 0);
+      Held   : constant Vec3 := (30.0, 47.5, Ground_M);     --  (its front held free at Y = 42)
+      Clear  : constant Vec3 := (30.0, 37.0, Ground_M);     --  (south of both: its box off both whichever it fronts)
+      Laid   : Natural := 0;
+      Cells  : Natural := 0;
+      procedure Found (Search : Boolean; Shut : Boolean := False) is
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Set_Front_Search (Search);
+         Meadow;
+         Changed_World;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Index_All;
+         Run (1);
+         Lay_Path ((20.0, 40.0, Ground_M), (40.0, 40.0, Ground_M), Laid);
+         Lay_Path ((20.0, 46.0, Ground_M), (40.0, 46.0, Ground_M), Laid);
+         if Shut then
+            --  (a third six metres further north: fronted on the northern one its box lies over this)
+            Lay_Path ((20.0, 52.0, Ground_M), (40.0, 52.0, Ground_M), Laid);
+         end if;
+         Run (1);
+      end Found;
+      Off_Plan, On_Plan, Shut_Plan, Clear_Off, Clear_On : Box_Plan;
+      Off_Said, Shut_Said : Unbounded_String;
+      On_Cells : Natural := 0;
+   begin
+      Found (Search => False);
+      Off_Plan := Plan_Box (Stockpile_Box, Held, 0);
+      Off_Said := To_Unbounded_String (Box_Refusal);
+      Clear_Off := Plan_Box (Stockpile_Box, Clear, 4);
+      Found (Search => True);
+      On_Plan := Plan_Box (Stockpile_Box, Held, 0);
+      Clear_On := Plan_Box (Stockpile_Box, Clear, 4);
+      Place_Box (Stockpile_Box, Held, 0, Cells);
+      On_Cells := Cells;
+      Check (not Off_Plan.Lot.Ok and then Has (To_String (Off_Said), "path")
+             and then abs (Off_Plan.Where.Front.Y - 40.0) < 0.01
+             and then On_Plan.Lot.Ok and then abs (On_Plan.Where.Front.Y - 46.0) < 0.01 and then On_Cells > 0,
+             "held between two paths, nearer the one at which its box would lie over the other: drawn to the other and"
+             & " put down (" & Img (On_Cells) & " places, its front at Y" & Img (On_Plan.Where.Front.Y, 2)
+             & "); with Set_Front_Search off drawn to the nearer (Y" & Img (Off_Plan.Where.Front.Y, 2)
+             & ") and refused: '" & To_String (Off_Said) & "'");
+      Check (Clear_Off.Lot.Ok and then Clear_On.Lot.Ok
+             and then Flat (Clear_Off.Where.Front, Clear_On.Where.Front) < 0.001
+             and then Flat (Clear_Off.Where.Corner (3), Clear_On.Where.Corner (3)) < 0.001,
+             "held where the nearest front can be put down at: drawn to it with the rule and without ("
+             & Img (Flat (Clear_Off.Where.Front, Clear_On.Where.Front), 3) & " m apart)");
+      Found (Search => True, Shut => True);
+      Shut_Plan := Plan_Box (Stockpile_Box, Held, 0);
+      Shut_Said := To_Unbounded_String (Box_Refusal);
+      Check (not Shut_Plan.Lot.Ok and then abs (Shut_Plan.Where.Front.Y - 40.0) < 0.01
+             and then To_String (Shut_Said) = To_String (Off_Said),
+             "with a third path where the other front's box would lie: no front it can be put down at, drawn to the"
+             & " nearest as ever and refused in the same words: '" & To_String (Shut_Said) & "'");
+      Set_Front_Search (False);
+   end;
+
+   ------------------------------------------------------------------ of two paths side by side one leads, 2026-12-13
+   --  (the rule set of 2026-12-12, rule 6; Castle.Colony.Set_Join_Level; the count is Path_Join_Count,
+   --  colony_run --join-stats.)  The land north of a line stands a block higher than the land south of it,
+   --  and east of the thirtieth metre all of it a block higher again.  One path runs east just south of the
+   --  line and one just north of it, side by side.  Each brought to its own line they lie a block apart along
+   --  the whole join.  With the rule the one ordered first leads and the other is laid at its row: whichever
+   --  of the two is laid first, a stretch whole or a metre of each in turn, the ground ends the same.  Where
+   --  the land stands two blocks higher there is a bank between the two, and the join is left as it was.
+   Put_Line ("of two paths side by side one leads:");
+   declare
+      Top0 : constant Integer := Ground_Row - 1;
+      Laid : Natural := 0;
+      type Order is (Leader_First, Follower_First, A_Metre_Each);
+      Sig  : Natural := 0;       --  (the tops of the two strips, folded: the same ground gives the same number)
+      procedure Found (Rule, South_Ordered_First : Boolean; Rise : Positive; How : Order) is
+      begin
+         Reset;
+         Hours := 16.0 * 24.0 + 9.0;
+         Set_Needs (False);
+         Set_Demand_Chain (False);
+         Set_Labour (True);           --  (a path ordered is planned, and laid afterwards)
+         Set_Path_Level (True);       --  (a path brought to its own line, as since 2026-11-19: the rule is of that line)
+         Set_Join_Level (Rule);
+         Meadow;
+         for R in 1 .. Rise loop
+            Fill (10.0, 40.5, 50.0, 50.0, Top0 + R - 1, Top0 + R - 1, Dirt);
+            Fill (10.0, 40.5, 50.0, 50.0, Top0 + R, Top0 + R, Grass);
+         end loop;
+         Fill (30.0, 30.0, 50.0, 40.5, Top0, Top0, Dirt);
+         Fill (30.0, 30.0, 50.0, 40.5, Top0 + 1, Top0 + 1, Grass);
+         Fill (30.0, 40.5, 50.0, 50.0, Top0 + Rise, Top0 + Rise, Dirt);
+         Fill (30.0, 40.5, 50.0, 50.0, Top0 + Rise + 1, Top0 + Rise + 1, Grass);
+         Changed_World;
+         Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+         Index_All;
+         Run (1);
+         if South_Ordered_First then
+            Lay_Path ((20.0, 40.0, Ground_M), (40.0, 40.0, Ground_M), Laid);
+            Lay_Path ((20.0, 41.0, Ground_M), (40.0, 41.0, Ground_M), Laid);
+         else
+            Lay_Path ((20.0, 41.0, Ground_M), (40.0, 41.0, Ground_M), Laid);
+            Lay_Path ((20.0, 40.0, Ground_M), (40.0, 40.0, Ground_M), Laid);
+         end if;
+         case How is
+            when Leader_First =>
+               Build_Paths_Now;
+            when Follower_First =>
+               Build_Paths_Now (Backward => True);
+            when A_Metre_Each =>
+               for I in 1 .. 80 loop
+                  Build_Paths_Now (Backward => I mod 2 = 0, Most => 1);
+               end loop;
+         end case;
+         Sig := 0;
+         for Bx in 80 .. 159 loop
+            for By in 158 .. 165 loop
+               Sig := (Sig * 31 + Ground_Top (Bx, By)) mod 1_000_003;
+            end loop;
+         end loop;
+      end Found;
+      Off_J, On_J, On_Along : Path_Join_Row;
+      Sig_Lead, Sig_Follow, Sig_Each : Natural := 0;
+      Level_F, Level_E, Pairs_F, Pairs_E, Jump_E : Natural := 0;
+   begin
+      Found (Rule => False, South_Ordered_First => True, Rise => 1, How => Leader_First);
+      Off_J := Path_Join_Count (Join_Beside);
+      Found (Rule => True, South_Ordered_First => True, Rise => 1, How => Leader_First);
+      On_J := Path_Join_Count (Join_Beside);
+      Sig_Lead := Sig;
+      Check (Off_J.Pairs >= 70 and then Off_J.Step = Off_J.Pairs and then On_J.Pairs = Off_J.Pairs
+             and then On_J.Level = On_J.Pairs and then Path_Count = 2 and then Paths_To_Lay = 0,
+             "the land a block higher under the northern one, the southern ordered first and laid first: every pair of"
+             & " block columns across the join at one row (" & Img (On_J.Level) & " of " & Img (On_J.Pairs)
+             & "); with Set_Join_Level off every pair a block apart (" & Img (Off_J.Step) & " of " & Img (Off_J.Pairs) & ")");
+      Found (Rule => True, South_Ordered_First => True, Rise => 1, How => Follower_First);
+      Sig_Follow := Sig;
+      Level_F := Path_Join_Count (Join_Beside).Level;
+      Pairs_F := Path_Join_Count (Join_Beside).Pairs;
+      Found (Rule => True, South_Ordered_First => True, Rise => 1, How => A_Metre_Each);
+      Sig_Each := Sig;
+      Level_E := Path_Join_Count (Join_Beside).Level;
+      Pairs_E := Path_Join_Count (Join_Beside).Pairs;
+      On_Along := Path_Join_Count (Join_Along);
+      Jump_E := On_Along.Jump;
+      Check (Paths_To_Lay = 0 and then Level_F = Pairs_F and then Pairs_F = On_J.Pairs and then Level_E = Pairs_E
+             and then Pairs_E = On_J.Pairs and then Sig_Follow = Sig_Lead and then Sig_Each = Sig_Lead and then Jump_E = 0,
+             "the one that follows laid whole before its leader, and a metre of each laid in turn: every pair at one"
+             & " row both ways (" & Img (Level_F) & " and " & Img (Level_E) & " of " & Img (On_J.Pairs)
+             & "), the two strips' ground the same as with the leader laid first, no pair along a path two blocks"
+             & " apart (" & Img (Jump_E) & ")");
+      Found (Rule => True, South_Ordered_First => False, Rise => 1, How => A_Metre_Each);
+      On_J := Path_Join_Count (Join_Beside);
+      Check (Paths_To_Lay = 0 and then On_J.Pairs = Off_J.Pairs and then On_J.Level = On_J.Pairs and then Sig /= Sig_Lead,
+             "the northern ordered first: it leads, and the southern is brought up to it, every pair at one row ("
+             & Img (On_J.Level) & " of " & Img (On_J.Pairs) & ")");
+      Found (Rule => True, South_Ordered_First => True, Rise => 2, How => A_Metre_Each);
+      On_J := Path_Join_Count (Join_Beside);
+      Check (On_J.Pairs = Off_J.Pairs and then On_J.Jump = On_J.Pairs and then On_J.Most = 2,
+             "the land two blocks higher, a bank between the two: each keeps its own line and the join is left as it"
+             & " was (" & Img (On_J.Jump) & " of " & Img (On_J.Pairs) & " pairs" & On_J.Most'Image & " blocks apart)");
+      Set_Join_Level (False);
+      Set_Path_Level (False);
+      Set_Labour (False);
+   end;
+
+   ------------------------------------------------------------------ a strip as wide as its wall has lifts, 2026-12-13
+   --  (Castle.Colony.Set_Deep_Strips; rule 3 of the rule set: a metre of wall a ring.)  A stockpile on a rise
+   --  of a block every seventy centimetres: the land behind it stands fourteen blocks over its floor, four
+   --  lifts.  With three rings at the most its wall is steeper than a ring a lift behind it and stone stands
+   --  sheer for more than a lift; with the rule it keeps a strip of four rings, each lift a ring further out,
+   --  and none does.  Saved and loaded with its four rings.
+   Put_Line ("a strip as wide as its wall has lifts:");
+   declare
+      type Bytes_Access is access Bytes;
+      Cells  : Natural := 0;
+      Z_Pile : Natural := 0;
+      Laid   : Natural := 0;
+      procedure Found (Deep : Boolean) is
+      begin
+         Reset;
+         Set_Beds (False);
+         Set_Curing (False);
+         Castle.Herds.Set_Scatter (True);
+         Set_Labour (False);
+         Set_Needs (False);
+         Set_Skills (False);
+         Set_Demand_Chain (False);
+         Set_Place_Level (True);
+         Set_Box_Place (True);
+         Set_Pile_Flat (True);
+         Set_Pile_Walls (True);
+         Set_Pile_Rim (True);
+         Set_Wall_Steps (True);
+         Set_Pile_Ring (True);
+         Set_Path_Verge (True);
+         Set_Deep_Strips (Deep);
+         Meadow;
+         for K in 0 .. 15 loop
+            Fill (2.0, 26.0 + 0.7 * Float (K), 46.0, 46.0, Ground_Row + K, Ground_Row + K, Grass);
+         end loop;
+         Changed_World;
+         Hours := 16.0 * 24.0 + 9.0;
+         Place_Stake (Stake_P, 6, 42);
+         Lay_Path ((20.5, 24.5, Ground_M), (40.0, 24.5, Ground_M), Laid);
+         Index_All;
+         Place_Box (Stockpile_Box, (28.0, 30.5, Ground_M), 0, Cells);
+         Z_Pile := 0;
+         for Z in 1 .. Zone_Count loop
+            if Zone_At (Z).Kind = Stockpile_Zone and then not Zone_At (Z).Yard then
+               Z_Pile := Z;
+            end if;
+         end loop;
+         if Z_Pile > 0 then
+            Build_Paths_Now;
+            Build_Pile_Walls_Now;
+         end if;
+      end Found;
+      V_Was, V_Now : Zone_View;
+      R_Was, R_Now : Rim_Count;
+      S_Was, S_Now : Zone_Sheer_View;
+      Data : Bytes_Access;
+      Same, Kept : Boolean := False;
+   begin
+      Found (Deep => False);
+      if Z_Pile > 0 then
+         V_Was := Zone_At (Z_Pile);
+         R_Was := Pile_Rim_Count (Z_Pile);
+         S_Was := Zone_Sheer_Count (Z_Pile);
+      end if;
+      Check (Z_Pile > 0 and then V_Was.Rim = Rim_Most_Was_B and then V_Was.Stepped and then R_Was.Lifts >= 4
+             and then R_Was.Short > 0 and then S_Was.Sheer > 0,
+             "the land behind it fourteen blocks over its floor, three rings at the most (Set_Deep_Strips off): a strip of"
+             & V_Was.Rim'Image & " rings for" & R_Was.Lifts'Image & " lifts," & R_Was.Short'Image
+             & " block columns of its wall steeper than a ring a lift," & S_Was.Sheer'Image
+             & " of stone sheer for more than a lift (the highest" & S_Was.Most'Image & " blocks)");
+      Found (Deep => True);
+      if Z_Pile > 0 then
+         V_Now := Zone_At (Z_Pile);
+         R_Now := Pile_Rim_Count (Z_Pile);
+         S_Now := Zone_Sheer_Count (Z_Pile);
+         Data := new Bytes'(Save);
+         declare
+            Ok : Boolean;
+         begin
+            Load (Data.all, Ok);
+            Same := Ok and then Save = Data.all;
+            Kept := Ok and then Zone_At (Z_Pile).Rim = V_Now.Rim and then Zone_At (Z_Pile).Stepped;
+         end;
+      end if;
+      Check (Z_Pile > 0 and then V_Now.Rim = 4 and then V_Now.Stepped and then R_Now.Lifts = 4 and then R_Now.Short = 0
+             and then R_Now.Walls > 0 and then R_Now.Walls_Done = R_Now.Walls and then S_Now.Sheer = 0
+             and then R_Now.Sheer = 0 and then Cells = 100,
+             "with the rule: a strip of" & V_Now.Rim'Image & " rings, its wall in" & R_Now.Lifts'Image & " lifts, none of its"
+             & R_Now.Walls'Image & " block columns steeper than a ring a lift (" & Img (R_Now.Short)
+             & "), no stone sheer for more than a lift (" & Img (S_Now.Sheer) & " of" & S_Now.Stone'Image
+             & " block columns topped with stone), its hundred places kept");
+      Check (Same and then Kept,
+             "saved and loaded: the same bytes, its strip of" & V_Now.Rim'Image & " rings and its walls stepped still");
+      Set_Deep_Strips (False);
+      Set_Pile_Ring (False);
+      Set_Path_Verge (False);
+      Set_Wall_Steps (False);
+      Set_Pile_Rim (False);
+      Set_Pile_Walls (False);
+      Set_Pile_Flat (False);
+   end;
+
+   Logs_Reach_Checks;
+   Site_Step_Checks;
+   Yard_Rim_Checks;
+   Kit_Checks;
+   Pasture_Checks;
 
    New_Line;
    if Fails = 0 then

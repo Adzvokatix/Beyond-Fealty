@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """John's design document against itself and against the build.
 
-    tools/mechanics_check.py [-v] [--doc PATH] [--map PATH]
+    tools/mechanics_check.py [-v] [--data-only] [--doc PATH] [--map PATH]
 
-Run it from the repository's root, whenever docs/design/detailed_mechanics.json comes with a new
+Run it from the repository's root, whenever docs/design/castle_game_data.json comes with a new
 version and whenever an enumeration it names in the code grows.  It changes nothing.
 
 1. The document against itself: every id unique in its section, every cross-reference an id that
@@ -11,16 +11,23 @@ version and whenever an enumeration it names in the code grows.  It changes noth
    jobs it rises from; a building's zone and jobs; and so on), the calendar's own arithmetic.
    What it finds is printed for John: the document is his and nothing here changes it.
 
-2. The document against the code, through tools/mechanics_map.json: for each enumeration of the
-   code that holds content (jobs, trades, skills, things carried, zones, buildings, materials,
-   deposits), which id of the document each literal is, or that it has none and why.  The map is
-   kept by hand.  A literal the map does not know, a literal the map names that is gone, or an id
-   the map points at that the document no longer has makes this script fail (exit 1): the map is
-   then brought up to date, and the crosswalk (docs/design/Mechanics_crosswalk.md) with it.
+2. The document against the code, through src/castle-rows.ads (read by tools/mechanics_ties.py):
+   for each enumeration of the code that holds content (jobs, trades, skills, things carried,
+   zones, buildings, materials, deposits), which row of the document each literal is, or that it
+   has none and why.  The ties are written by hand in Ada and held by the compiler (stage 7,
+   2026-12-08; until then tools/mechanics_map.json): a literal without its row, or a row the tables
+   made from the document no longer have, does not build.  What this script adds is the count,
+   and a failure (exit 1) when the document's version is not the one the ties were read against
+   (tools/mechanics_map.json, document_version) or an id is gone from a copy given with --doc.
 
 3. Numbers both sides state (the calendar, how many arrive): printed side by side.  A difference
    is a line for John, not a failure.
 
+4. The tables the game is built with (src/castle-design.ads, made from the document by
+   tools/mechanics_tables.py): that the file committed is what the document gives.  Fails (exit 1)
+   when it is not: make the tables again and commit them with the document.
+
+--data-only stops after the document checks and fails on inconsistent references or totals.
 -v lists every id of the document with no counterpart in the build, section by section.
 """
 import json
@@ -28,14 +35,20 @@ import re
 import sys
 from collections import Counter
 
-DOC = "docs/design/detailed_mechanics.json"
+sys.dont_write_bytecode = True
+import mechanics_zones  # noqa: E402
+
+DOC = "docs/design/castle_game_data.json"
 MAP = "tools/mechanics_map.json"
+data_only = False
 verbose = False
 args = sys.argv[1:]
 while args:
     a = args.pop(0)
     if a == "-v":
         verbose = True
+    elif a == "--data-only":
+        data_only = True
     elif a == "--doc":
         DOC = args.pop(0)
     elif a == "--map":
@@ -129,10 +142,17 @@ for t in d["construction_tiers"]:
     ref(w + ".materials", t.get("materials"), "resources")
     ref(w + ".built_by", t.get("built_by"), "jobs")
     ref(w + ".for", t.get("for"), "classes")
+if error := mechanics_zones.placement_error(d["mechanics"].get("placement_metres")):
+    problem("mechanics.placement_metres", error)
 for z in d["zones"]:
     w = f"zones.{z['id']}"
     ref(w + ".buildings", z.get("buildings"), "buildings")
     ref(w + ".upgrade_materials", z.get("upgrade_materials"), "resources")
+    if error := mechanics_zones.node_error(z):
+        problem(w, error)
+        continue
+    for field, section in (("stores", "resources"), ("work", "jobs"), ("grows", "buildings")):
+        ref(w + ".node." + field, z.get("node", {}).get(field), section)
     for st in z.get("depth_stages", []):
         ref(w + f".depth_stages.{st['stage']}.requires", st.get("requires"), "jobs")
         ref(w + f".depth_stages.{st['stage']}.consumes", st.get("consumes"), "resources")
@@ -191,7 +211,21 @@ for r in d["recipes"]:
     slots(w + ".requires", r.get("requires"), "resources")
     ref(w + ".grade", r.get("grade"), "grades")
     made |= set(r.get("outputs") or {})
+rotation = d["mechanics"].get("field_rotation")
+if rotation:
+    ref("mechanics.field_rotation.zone", rotation["zone"], "zones")
+    for phase in rotation["cycle"]:
+        ref("mechanics.field_rotation." + phase["phase"], phase["recipes"], "recipes")
 gs = d["game_start"]
+if "standard" in gs.get("party_size", {}):
+    party = gs["party_size"]
+    count = sum(c["count"] for c in gs["colonists"])
+    if count != party["standard"] or not party["range"][0] <= count <= party["range"][1]:
+        problem("game_start.party_size", f"the roster totals {count}, outside the specified standard or range")
+households = gs.get("households")
+if isinstance(households, dict):
+    if households["total"] != sum(n for k, n in households.items() if k != "total"):
+        problem("game_start.households", "the listed households do not add up to the total")
 for c in gs["colonists"]:
     ref("game_start.colonists.job", c.get("job"), "jobs")
 for person, kit in gs["personal_kit"].items():
@@ -275,9 +309,15 @@ for s in d["skills"]:
         research[s["master_needs"]] += 1
 print(f"   research named, with no section of its own: {len(research)} topics ({', '.join(sorted(research))})")
 
+if data_only or problems:
+    sys.exit(1 if problems else 0)
+
 # ---------------------------------------------------------------- 2. the document against the code
 
-m = json.load(open(MAP))
+m = json.load(open(MAP))                      # the version it was read against, and the numbers (part 3)
+sys.path.insert(0, "tools")
+import mechanics_ties                         # noqa: E402  (the ties: src/castle-rows.ads, which the compiler holds)
+ties = mechanics_ties.read(doc=DOC)
 stale = []
 
 
@@ -289,11 +329,11 @@ def enumeration(path, name):
     return [x.strip() for x in mm.group(1).replace("\n", " ").split(",")]
 
 
-print(f"\n2. The document against the code ({MAP}, written against version {m['document_version']})")
+print(f"\n2. The document against the code (src/castle-rows.ads, read against version {m['document_version']})")
 if m["document_version"] != d["meta"]["version"]:
-    print(f"  the map was written against version {m['document_version']} and the document is "
-          f"{d['meta']['version']}: read its changelog, bring the map and the crosswalk up to date, "
-          f"then set document_version")
+    print(f"  the ties were read against version {m['document_version']} and the document is "
+          f"{d['meta']['version']}: read its changelog, bring src/castle-rows.ads and the crosswalk up to date, "
+          f"then set document_version in {MAP}")
     stale.append("version")
 built = {s: set() for s in have}
 world = {s: set() for s in have}         # made by the generator, used by nothing in the colony yet ('~')
@@ -310,7 +350,7 @@ def count(sec, tid, where):
     return True
 
 
-for e in m["enumerations"]:
+for e in ties["enumerations"]:
     lits = enumeration(e["file"], e["type"])
     if lits is None:
         print(f"  {e['code']}: not found in {e['file']}")
@@ -334,7 +374,7 @@ for e in m["enumerations"]:
     code_only = [lit for lit in lits if e["map"].get(lit, 0) is None]
     print(f"  {e['code']}: {len(lits)} literals, {len(lits) - len(code_only)} with an id of the document"
           + (f"; the build's own: {', '.join(code_only)}" if code_only else ""))
-for sec, tid_list in m.get("built_otherwise", {}).items():
+for sec, tid_list in ties["built_otherwise"].items():
     if isinstance(tid_list, list):
         for tid in tid_list:
             count(sec, tid, f"built_otherwise.{sec}")
@@ -387,7 +427,18 @@ for c in m["numbers"]:
     print(f"  {c['what']}: the document {doc_value}, the code {code_value} ({c['code']}): {mark}")
 
 if stale:
-    print(f"\nThe map is out of date at {len(stale)} place(s): bring tools/mechanics_map.json and "
-          f"docs/design/Mechanics_crosswalk.md up to date.")
+    print(f"\nThe ties are out of date at {len(stale)} place(s): bring src/castle-rows.ads, tools/mechanics_map.json "
+          f"(its version and numbers) and docs/design/Mechanics_crosswalk.md up to date.")
     sys.exit(1)
-print("\nThe map is up to date with the code and the document.")
+print("\nThe ties are up to date with the code and the document.")
+
+# ---------------------------------------------------------------- 4. the tables made from the document
+#
+# src/castle-design.ads is the document as the game is built with it (tools/mechanics_tables.py,
+# stage 7).  A document that came with a new version and tables not made again fail here.
+if DOC == "docs/design/castle_game_data.json":
+    import subprocess
+    r = subprocess.run([sys.executable, "tools/mechanics_tables.py", "--check"], capture_output=True, text=True)
+    print((r.stdout + r.stderr).strip())
+    if r.returncode != 0:
+        sys.exit(1)

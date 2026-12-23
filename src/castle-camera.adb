@@ -191,7 +191,7 @@ package body Castle.Camera is
       E : constant Vec3 := Eye (C);
    begin
       return Perspective (Fov_Y, Aspect, Near_M, Far)
-        * Look_Dir ((C.X - E.X, C.Y - E.Y, C.Z - E.Z), (0.0, 0.0, 1.0));
+        * Look_Dir (Target (C) - E, (0.0, 0.0, 1.0));
    end View_Proj;
 
 end Castle.Camera;

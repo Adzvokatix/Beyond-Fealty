@@ -77,11 +77,14 @@ package Castle.Bodies is
       Coif       : Boolean    := False;   --  a linen kerchief over the hair (women)
    end record;
 
-   function Random_Genome (Seed : U64; Child : Boolean := False; Elder : Boolean := False) return Genome;
+   Working_Age : constant := 14.0;
+   --  A supplied age uses the same seed for appearance and handedness.
+   function Random_Genome (Seed : U64; Child : Boolean := False; Elder : Boolean := False;
+                           At_Age : Float := -1.0) return Genome;
    --  A plausible person: sex, age (16-60, or 6-14 for a child, 60-75 for an
    --  elder), height by sex and age, build, colouring, hair and beard.
 
-   type Job_Kind is (Idle, Forester, Hunter, Gatherer, Porter, Lord);
+   type Job_Kind is (Idle, Forester, Hunter, Gatherer, Porter, Lord, Cleric);
 
    type Outfit is record
       Job    : Job_Kind := Idle;
@@ -178,6 +181,44 @@ package Castle.Bodies is
    --  False (the game's --no-reference-body): the serfs as they were before
    --  it, to the box (More_Form and --no-form as they were).
    Reference_Body   : Boolean := True;
+   --  On the reference body, the elbow (John, 2026-11-24, of the arms bent at work: "the elbows, the
+   --  lower arm, needs to clip into the upper arm a bit and the pivot point needs to be on the outside
+   --  portion of the elbow, not the inside, so it doesn't seperate"): the forearm turns about the
+   --  outer edge of the elbow, a point of its own outer face and inside the upper arm (Rig.Elbow_Out;
+   --  Castle.Poses turns it there), so that the two stay joined round the outside of the bend and the
+   --  forearm goes into the upper arm on its inside. On detailed figures the sleeve covers the joint
+   --  by half a pixel and the forearm stops at the pivot. Without detail the forearm overlaps instead.
+   --  False (--no-elbow-out) restores the central pivot and the old Ref_Elbow_Lap.
+   Elbow_Out        : Boolean := True;
+   Ref_Elbow_Lap    : constant := 1.0;    --  body pixels
+   --  On the reference body, the forearm one size from the elbow to the wrist (John, 2026-11-24, of
+   --  the arms as he watched them bend: "change the size of the upper part of the lower arm so that it
+   --  is the same size as the rest of the lower arm, so it doesn't have that blockly mass at the top").
+   --  Narrowing by Ref_Fore_Taper from 2.3 pixels, the forearm's upper two fifths were five voxels
+   --  across and the rest three, with nothing between (both sides step in at once): now Ref_Fore_W
+   --  across all the way, three voxels, a child's too.  False (the game's --no-straight-forearm): the
+   --  forearm as it was.
+   Straight_Forearm : Boolean := True;
+   Ref_Fore_W       : constant := 1.6;    --  body pixels (three voxels, set a quarter of a pixel off the joint)
+   --  On the reference body, a bare forearm's elbow painted as the shirt (John, 2026-11-24, evening, of
+   --  the arms bent at work: "We need to do something about the elbow skin showing when the arm is bent,
+   --  just color it the same as the shirt, instead of a ring"): the forearm's end, which a bent elbow
+   --  turns out of the sleeve, and its top Elbow_Shirt_Rows rows in the upper arm's own colour.  As it
+   --  was, the end was its skin and the top row the sleeve's end a shade darker: a block of skin at the
+   --  elbow with a dark ring under it.  False (the game's --no-elbow-shirt): as it was.
+   Elbow_Shirt      : Boolean := True;
+   Elbow_Shirt_Rows : constant := 3;      --  body pixels from the forearm's top, half a pixel of it over the elbow:
+                                          --  bent square, the forearm comes out of the upper arm's front about two
+                                          --  pixels under the joint (with one row, flecks of skin showed there;
+                                          --  with two, one)
+   --  On the reference body, the forearm as long as the upper arm (John, 2026-11-24, evening: "The
+   --  forearm is more or less the same length from the elbow to wrist as the sholder to the elbow"): from
+   --  the elbow to the wrist as long as from the shoulder's top to the elbow, the arm's reach, and so the
+   --  hand hanging, where they were; where the two cannot be equal, the pixel more to the upper arm.  As
+   --  it was, the upper arm Ref_Upper_Of_Arm of the arm above the wrist (a grown man's 9 pixels from the
+   --  shoulder's top to the elbow, 5 from there to the wrist).  False (the game's --no-long-forearm): as it
+   --  was.
+   Long_Forearm     : Boolean := True;
    --  On the reference body, the head's shape after the eight voxel characters John sent
    --  (2026-11-24, "I have provided some refrences for the head shape"), and oval (the same morning,
    --  of the first try's tufted masses: "can we make the heads more oval shapped? so the hair doesn't
@@ -233,6 +274,11 @@ package Castle.Bodies is
    --  The radius box B is drawn with: its own, or by the rule; never more
    --  than 0.45 of its thinnest side.
 
+   --  Scale the whole head (including coif, hair and beard) about the neck
+   --  only when drawing. Pose targets and the face's texel grid stay fixed.
+   Serf_Detail : Boolean := True;
+   Head_Scale : constant := 0.90;
+   Neck_Rise  : constant := 0.025;
    Max_Boxes : constant := 28;
    type Box_List is array (1 .. Max_Boxes) of Box;
 
@@ -240,13 +286,15 @@ package Castle.Bodies is
 
    type Rig is record   --  a serf as built: skeleton and boxes
       Joint     : Offsets;        --  metres from the parent's joint, standing, body frame (the pelvis: from the ground)
-      Boxes     : Box_List;       --  (a serf's first two are its hips and its chest)
+      Boxes     : Box_List;       --  (a serf's first three are its hips, its chest and its head)
       Count     : Natural := 0;
       Height    : Float   := 0.0; --  metres, soles to crown
       Hip       : Float   := 0.0; --  pelvis joint above the soles
       Ankle     : Float   := 0.0; --  ankle joint above the soles
       Hip_Half  : Float   := 0.0; --  each hip joint out from the middle
       Thigh, Shin, Upper_Arm, Forearm : Float := 0.0;   --  joint to joint
+      Elbow_Out : Float   := 0.0; --  the elbow turns this far off the arm's line, on the outside of the bend
+                                  --  (metres; 0: about the line itself, as every rig did)
       Cloak     : RGB;            --  the colour of its cloak (worn or not)
    end record;
 
@@ -275,7 +323,8 @@ package Castle.Bodies is
    --  shelves, tallest nets first.  Fits: False if they don't all fit.
    --  Shared by every look made of boxes (serfs, deer).
 
-   procedure Build (G : Genome; O : Outfit; B : out Rig; Skin : out Skin_Pixels);
+   procedure Build (G : Genome; O : Outfit; B : out Rig; Skin : out Skin_Pixels; Sword : Boolean := True);
+   --  Only the armed lord in the model preview wears a rigid sword.
    --  Raises Program_Error if the boxes don't fit the skin (serf_check
    --  builds thousands to make sure they do).
 

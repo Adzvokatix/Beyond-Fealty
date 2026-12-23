@@ -29,16 +29,22 @@ package Castle.Figures is
 
    subtype Look_Id is Positive range 1 .. Max_Looks;
 
-   function New_Look (R : Rig; Skin : Skin_Pixels; Casts : Boolean := True; Thin : Boolean := False)
+   function New_Look (R : Rig; Skin : Skin_Pixels; Casts : Boolean := True; Thin : Boolean := False;
+                      Thatch : Boolean := False)
                       return Look_Id;
    --  Raises Program_Error when every slot is taken.  Casts => False: what
    --  is drawn with this look throws no shadow.  Thin: it is half seen
-   --  through (smoke: both).
+   --  through (smoke: both). Thatch subdivides mats and their edge rolls
+   --  so the picture and both shadow passes can dress them like land roofs.
    procedure Free_Look (L : Look_Id);
    function Looks_Used return Natural;
 
    procedure Begin_Frame;
    procedure Add (L : Look_Id; F : Frames);
+   type Placements is array (Positive range <>) of Frame;
+   --  A row of rigid copies shares the figure budget. Each copy needs
+   --  just one frame, even when its skin wraps several boxes.
+   procedure Add_Rigid (L : Look_Id; Items : Placements);
    procedure Add_Shadow (Ground : Vec3; Radius : Float);
 
    --  Voxel looks (the voxel people's brief, step 1: a serf's boxes filled with
@@ -58,7 +64,8 @@ package Castle.Figures is
    --  Raises Program_Error when every slot is taken.
    procedure Free_Voxel_Look (L : Vox_Look_Id);
    function Voxel_Looks_Used return Natural;
-   procedure Add_Voxel (L : Vox_Look_Id; F : Frames);
+   type Grips is array (Side) of Boolean;
+   procedure Add_Voxel (L : Vox_Look_Id; F : Frames; Closed : Grips := [others => False]);
    --  (left out, and said once, when this frame's list is full)
 
    ------------------------------------------------------- for the renderer
@@ -77,7 +84,7 @@ package Castle.Figures is
                                           --  its edges are rounded by (Castle.Bodies.Rounding)
       Sx, Sy, Sz, Taper : F32 := 0.0;     --  size, body pixels; how much narrower at its low end
       Bone_Index : U32 := 0;              --  into this frame's bones
-      Layer      : U32 := 0;              --  skin: texture array layer
+      Layer      : U32 := 0;              --  skin layer (8 bits), thatch X/Y/Z cuts (5 each), batch (9)
       Net        : U32 := 0;              --  U | V << 16: the net's corner in the skin
       Dims       : U32 := 0;              --  W | D << 8 | H << 16 (texels) | cutout << 24 | glow << 25
                                           --  | no shadow << 26 | thin << 27
@@ -96,6 +103,11 @@ package Castle.Figures is
    Blobs  : Blob_Array (0 .. Max_Figures - 1);
    Bone_Count, Box_Count, Blob_Count, Figure_Count : Natural := 0;
 
+   --  Extra batches for thatch share the box budget. Keep them at the
+   --  far end so a prop's original boxes stay in order for inspection.
+   Thatch_Extra : Natural := 0;
+   function Draw_Box_Count return Natural is (Box_Count + Thatch_Extra);
+
    type Skin_Access is access all Skin_Pixels;
    procedure Next_Upload (L : out Look_Id; Skin : out Skin_Access; Found : out Boolean);
    --  A skin made since the renderer last asked; it is now marked uploaded.
@@ -107,7 +119,8 @@ package Castle.Figures is
       A, B, Bone_First, Look : U32 := 0;
    end record with Convention => C;
    type Vox_Quad_Array is array (Natural range <>) of aliased GPU_Vox_Quad with Convention => C;
-   Max_Vox_List : constant := 131_072;
+   --  Leave room for fingers in large crowds.
+   Max_Vox_List : constant := 262_144;
    Vox_List : Vox_Quad_Array (0 .. Max_Vox_List - 1);
    Vox_List_Count : Natural := 0;
 

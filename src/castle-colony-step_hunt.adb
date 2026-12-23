@@ -2,10 +2,26 @@ separate (Castle.Colony)
 procedure Step_Hunt (I : Positive) is
    M  : Member renames Band (I);
    Ok : Boolean;
+   --  Keep the animal alive if no slot could hold the result of a hit.
+   function Kill_Slot return Natural is
+   begin
+      for K in 1 .. N_Carcasses loop
+         if not Carcasses (K).Used then
+            return K;
+         end if;
+      end loop;
+      return (if N_Carcasses < Max_Carcasses then N_Carcasses + 1 else 0);
+   end Kill_Slot;
+
+   function Still_There return Boolean is
+     (M.Prize > 0 and then Carcasses (M.Prize).Used and then Carcasses (M.Prize).Lying
+      and then Carcasses (M.Prize).Owner = I);
 begin
    case M.State is
       when Stalking =>
-         if M.Prey = 0 or else not Fair_Game (M.Prey) or else Deer_Safe then
+         if M.Prey = 0 or else not Fair_Game (M.Prey) or else Deer_Safe
+           or else (M.Hunt_Z /= 0 and then Tick_N >= M.Check_Tick and then not Lodges.Permitted (I))
+         then
             M.Prey := 0;
             M.State := Idle;
             M.Wait := 0.5;
@@ -60,7 +76,9 @@ begin
          end if;
 
       when Aiming =>
-         if M.Prey = 0 or else not Castle.Herds.Alive (M.Prey) or else Castle.Herds.In_Panic (M.Prey) then
+         if M.Prey = 0 or else not Castle.Herds.Alive (M.Prey) or else Castle.Herds.In_Panic (M.Prey)
+           or else Deer_Safe
+         then
             M.State := Recovering;
             M.Wait := 2.0;
          else
@@ -70,12 +88,17 @@ begin
                declare
                   Deer_P : constant Vec3 := Castle.Herds.Where (M.Prey);
                   Dist   : constant Float := Flat_Dist (M.Pos, Deer_P);
+                  Slot   : constant Natural := Kill_Slot;
                begin
-                  if Dist > Shoot_M + 2.0 or else not Clear_Shot (M.Pos, Deer_P) then
+                  if Slot = 0 or else (M.Hunt_Z /= 0 and then not Lodges.Permitted (I)) then
+                     M.State := Recovering;
+                     M.Wait := 2.0;
+                  elsif Dist > Shoot_M + 2.0 or else not Clear_Shot (M.Pos, Deer_P) then
                      M.State := Stalking;          --  it moved off: closer again
                      M.Check_Tick := Tick_N;
                   else
                      N_Shots := N_Shots + 1;
+                     Used_Tool (M, EQ.Bow);
                      declare
                         Roll : constant Float :=
                           Castle.Hash.Unit (Castle.Hash.Hash_2 (M.Seed, N_Shots, 4_242));
@@ -83,27 +106,12 @@ begin
                      begin
                         if Roll < Hit_Chance_Of (I, Dist) then
                            --  a hit: the deer falls where it stood, the rest bolt
-                           declare
-                              Slot : Natural := 0;
-                           begin
-                              for K in 1 .. N_Carcasses loop
-                                 if not Carcasses (K).Used then
-                                    Slot := K;
-                                    exit;
-                                 end if;
-                              end loop;
-                              if Slot = 0 and then N_Carcasses < Max_Carcasses then
-                                 N_Carcasses := N_Carcasses + 1;
-                                 Slot := N_Carcasses;
-                              end if;
-                              if Slot > 0 then
-                                 Carcasses (Slot) :=
-                                   (Used => True, Centre => Deer_P,
-                                    Turn => 2.0 * Ada.Numerics.Pi * Castle.Hash.Unit (Castle.Hash.Hash_2 (M.Seed, N_Shots, 77)),
-                                    Class => Castle.Herds.Class_Of (M.Prey), Lying => True, Holder => 0, Owner => I);
-                                 N_Kills := N_Kills + 1;
-                              end if;
-                           end;
+                           N_Carcasses := Natural'Max (N_Carcasses, Slot);
+                           Carcasses (Slot) :=
+                             (Used => True, Centre => Deer_P, To_Village => M.Hunt_Z /= 0,
+                              Turn => 2.0 * Ada.Numerics.Pi * Castle.Hash.Unit (Castle.Hash.Hash_2 (M.Seed, N_Shots, 77)),
+                              Class => Castle.Herds.Class_Of (M.Prey), Owner => I, others => <>);
+                           N_Kills := N_Kills + 1;
                            New_Arrow (Bow, Deer_P + (0.0, 0.0, 0.7), Stuck => False);
                            Castle.Herds.Kill (M.Prey);
                            Castle.Herds.Scare (Deer_P, M.Pos);
@@ -133,19 +141,27 @@ begin
       when Recovering =>
          M.Wait := M.Wait - Tick_S;
          if M.Wait <= 0.0 then
-            M.State := Idle;
             M.Wait := 0.0;
+            --  Take the kill on the same walk home. Going to an early
+            --  supper first left a whole deer in the woods for hours.
+            if M.Job = Hunter and then M.Carried = 0 and then Lodge_Kill_Due
+              and then (not Needs_On or else (M.Fed >= Hungry_At and then not Bedtime (M)))
+              and then Go_Carcass (I, Just_Shot => True)
+            then
+               return;
+            end if;
+            M.State := Idle;
          end if;
 
       when To_Carcass =>
          Keep_Route_Good (M, Ok);
-         if M.Prize = 0 or else not Carcasses (M.Prize).Used or else not Carcasses (M.Prize).Lying then
-            M.Prize := 0;
+         if not Still_There then
+            Leave_Kill (M, I);
             M.State := Idle;
             M.Wait := 0.5;
          elsif not Ok then
             Remember_Failure (M, Prey_Base_Id + 1_000 + M.Prize);
-            M.Prize := 0;
+            Leave_Kill (M, I);
             M.State := Idle;
             M.Wait := 1.0;
          elsif Walk (M, Carcasses (M.Prize).Centre, 0.8) then
@@ -156,16 +172,23 @@ begin
 
       when Lifting_Carcass =>
          M.Work := M.Work + Tick_S * Work_Rate (M, Handling);
-         if M.Prize = 0 or else not Carcasses (M.Prize).Used then
-            M.Prize := 0;
+         if not Still_There then
+            Leave_Kill (M, I);
             M.State := Idle;
          elsif M.Work >= Lift_Carcass_S then
             Carcasses (M.Prize).Lying := False;
             Carcasses (M.Prize).Holder := I;
             M.Carry := Carcass;
             M.Carried := 1;
-            M.State := Idle;
-            M.Wait := 0.2;
+            if M.Cell2 > 0 and then Route_To (M, Cells (M.Cell).Centre, 0.6) then
+               M.State := To_Butcher;
+            else
+               if M.Cell2 > 0 then
+                  Unreserve_Butcher (M);
+               end if;
+               M.State := Idle;
+               M.Wait := 0.2;
+            end if;
          end if;
 
       when To_Butcher =>
@@ -193,8 +216,12 @@ begin
                   declare
                      Need : constant Natural := Salt_For (Full);
                      Got  : constant Natural := Natural'Min (Need, Free_Stock (Salt));
+                     Extra : constant Natural :=
+                       (if Got = 0 then Natural'Min (Full - Kept_Of (Full, Got), Spare_Cut (Cells (M.Cell).Zone))
+                        else 0);
                   begin
-                     N := Kept_Of (Full, Got);
+                     N := Kept_Of (Full, Got) + Extra;
+                     Cuts.Add (Cells (M.Cell).Fresh, Fresh_Of (Full, Got) + Extra, Tick_N);
                      Use_Salt (Got);
                      if Got >= Need then
                         N_Salted := N_Salted + 1;
@@ -209,6 +236,8 @@ begin
                Cells (M.Cell2).Count := Cells (M.Cell2).Count + 1;
                Cells (M.Cell2).Incoming := Cells (M.Cell2).Incoming - 1;
             end;
+            Carcasses (M.Prize).Aside := False;
+            Carcasses (M.Prize).To_Village := False;
             Carcasses (M.Prize).Used := False;
             M.Prize := 0;
             M.Cell := 0;
@@ -221,7 +250,7 @@ begin
 
       when To_Cart =>
          Keep_Route_Good (M, Ok);
-         if not Ok or else not Cart_Set or else Cart_Salt_N = 0 then
+         if not Ok or else not Cart_Set or else On_Cart (Cart_Good (M)) = 0 then
             if not Ok then
                Remember_Failure (M, Cart_Id, Seconds => 120);
             end if;
@@ -237,11 +266,16 @@ begin
          M.Work := M.Work + Tick_S * Work_Rate (M, Handling);
          if M.Work >= Take_S then
             declare
-               N : constant Natural := Natural'Min (Carry_Limit (Salt), Cart_Salt_N);
+               K : constant Item_Kind := Cart_Good (M);
+               N : constant Natural := Natural'Min (Carry_Limit (K), On_Cart (K));
             begin
-               Cart_Salt_N := Cart_Salt_N - N;
                if N > 0 then
-                  M.Carry := Salt;
+                  if K in Cart_Provision then
+                     Cart_Stores (K) := Cart_Stores (K) - N;
+                  else
+                     Cart_Salt_N := Cart_Salt_N - N;
+                  end if;
+                  M.Carry := K;
                   M.Carried := N;
                   M.Use_For := For_Store;
                end if;

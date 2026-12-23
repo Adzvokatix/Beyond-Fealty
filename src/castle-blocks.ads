@@ -58,7 +58,7 @@ package Castle.Blocks with Pure is
 
    --  A block of thatch that has been dressed (a roof's steps trimmed to
    --  one slope by whoever thatched it) says so in its state, and how it
-   --  lies (and so does the top block of daub of a gable's step under it,
+   --  lies (and so does the top block of daub or plank of a gable's step under it,
    --  whose top is brought up to the same slope): the mesher marks its faces and the renderer draws them sloped
    --  (Castle.Mesher, "A dressed roof").  Nothing else reads a block's
    --  state but Seen_Mat (below).
@@ -66,19 +66,43 @@ package Castle.Blocks with Pure is
    Falls_Mask  : constant := 3;     --  the way its top falls: 0 toward +x, 1 -x, 2 +y, 3 -y
    At_Eave     : constant := 4;     --  it is the lowest of its slope: its edge is cut blunt, half a block thick
    At_Ridge    : constant := 8;     --  it is a ridge's one middle block: it falls both ways from its middle line
+   --  A course cannot be both the eave and the ridge. Together the bits
+   --  mark a verge that widens one block towards the ridge at a 45° bay.
+   Bay_Verge   : constant := At_Eave + At_Ridge;
    Verge_Lo    : constant := 16;    --  it ends its row at the roof's edge down the other axis (toward -y for a
    Verge_Hi    : constant := 32;    --  slope along x, -x for one along y), or up it: that edge is drawn in a little
    Under       : constant := 64;    --  it is the lower of the two blocks of thatch there, where the roof hangs
                                     --  out past a gable: its underside is trimmed to the slope as the top is
 
-   --  A block of a stockyard laid as one of the pieces its design is drawn
+   --  Wall infill (daub or board) sits between full-depth timbers.
+   --  The normal is in the same unturned grid as a roof's fall. These
+   --  are complete states, never combined with a roof or piece flag.
+   Panel_X     : constant := 16;
+   Panel_Y     : constant := 32;
+
+   --  On a wall plate (log), depth in blocks of the knee brace
+   --  housed underneath this section. Falls_Mask points to its post.
+   Knee_Step   : constant := 16;
+   Knee_Mask   : constant := 3 * Knee_Step;
+
+   --  On a log, plank or daub the ridge bit marks a cut against a rafter.
+   --  Under identifies the lower log and the panel beneath it. The top
+   --  panel gets Dressed separately when the builder fits the thatch.
+   Rafter_Cut  : constant := At_Ridge;
+
+   --  A block laid as one of the pieces its design is drawn
    --  as (2026-11-20; Castle.Colony.Yard_Pieces): a rail or a gateway's
    --  plank of a stockyard along a path at 45 degrees, the roof of a
-   --  covering once smoothed.  Its state is Piece (log, plank or thatch,
+   --  covering once smoothed, or an angled course of a lumber camp bay.
+   --  Its state is Piece (log, plank or thatch,
    --  never dressed), and what draws the land (Castle.Mesher, Castle.Lod)
    --  leaves it out: the piece is drawn instead.  To everything else it is
    --  the block it is: the feet, a ray, water, a save.
    Piece       : constant := 1;
+
+   --  Slim stem and plain leaves before the first fruiting season.
+   --  Keep Log and Apple_Leaves for tree queries and site clearance.
+   Young_Apple : constant := 2;
 
    type Brick is record
       Mat     : Material := Air;               --  the ore, or the rock itself

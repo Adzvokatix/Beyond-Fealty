@@ -279,6 +279,14 @@ package body Castle.UI is
    Fit_Slack : constant := 0.25;
    function Cursor_Y (P : Panel) return Float is (P.Cursor);
 
+   --  (a line of buttons is as high as a list row of 16, or a pixel more where the scale is not whole)
+   function Lines_Left (P : Panel; Below : Float := 0.0) return Natural is
+      Top  : constant Float := (if P.Kind = Popup then Pix (2.0) + P.Cursor - P.Y else P.Cursor);
+      Room : constant Float := H_Px - Pix (2.0) - P.Pad - Pix (Below) - Top;
+   begin
+      return Natural (Float'Floor (Float'Max (0.0, Room) / (Line_H + Pix (3.0) + Pix (2.0))));
+   end Lines_Left;
+
    procedure End_Run (P : in out Panel) is
    begin
       P.Line_X := 0.0;
@@ -450,6 +458,24 @@ package body Castle.UI is
       P.Cursor := P.Cursor + Pix (5.0);
    end Separator;
 
+   procedure Split_Row (P : Panel; A, B : out Panel; Right_W : Float; Gutter : Float := 4.0) is
+   begin
+      A := P;
+      End_Run (A);
+      B := A;
+      A.W   := P.W - Pix (Right_W) - Pix (Gutter);
+      A.W_U := P.W_U - Right_W - Gutter;
+      B.W   := P.W - Inner_W (P) + Pix (Right_W);
+      B.W_U := P.W_U - Inner_U (P) + Right_W;
+      B.X   := P.X + P.W - B.W;
+   end Split_Row;
+
+   procedure End_Row (P : in out Panel; A, B : Panel) is
+   begin
+      End_Run (P);
+      P.Cursor := Float'Max (A.Cursor, B.Cursor);
+   end End_Row;
+
    function Button
      (P     : in out Panel;
       Text  : String;
@@ -575,11 +601,11 @@ package body Castle.UI is
       end;
    end Tab;
 
-   procedure End_Tabs (P : in out Panel) is
+   procedure End_Tabs (P : in out Panel; Gap : Float := 4.0) is
    begin
       End_Run (P);
       Rect (Content_X (P), P.Cursor, Inner_W (P), Hair, Button_On);
-      P.Cursor := P.Cursor + Pix (4.0);
+      P.Cursor := P.Cursor + Pix (Gap);
    end End_Tabs;
 
    ------------------------------------------------------------------ lists

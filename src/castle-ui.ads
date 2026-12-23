@@ -134,6 +134,11 @@ package Castle.UI is
    function Last_Bottom return Float;
    --  The lower edge of the panel ended last, in pixels at Scale 1 from the
    --  top: to put another panel under it.
+   function Lines_Left (P : Panel; Below : Float := 0.0) return Natural;
+   --  How many lines of buttons, or list rows 16 high, fit from the panel's
+   --  cursor to the foot of the window, with Below (pixels at Scale 1) kept
+   --  for what follows them.  A popup that would run off the foot is moved
+   --  up, so for a popup the room above it counts too.
 
    --  Contents.  Each takes one line (or as noted) and moves the panel's
    --  cursor down.
@@ -150,6 +155,13 @@ package Castle.UI is
    --  Name and value on one line, the bar on the next, thin.
    procedure Gap (P : in out Panel; Lines : Float := 0.5);
    procedure Separator (P : in out Panel);
+
+   --  Lay two groups side by side in one panel. The right group gets
+   --  Right_W (pixels at Scale 1), the left the rest after the gutter.
+   --  Use the two cursors for contents only. End_Row resumes below both.
+   procedure Split_Row (P : Panel; A, B : out Panel; Right_W : Float; Gutter : Float := 4.0)
+     with Pre => Right_W > 0.0 and then Gutter >= 0.0 and then (Right_W + Gutter) * Scale < Inner_W (P);
+   procedure End_Row (P : in out Panel; A, B : Panel);
 
    function Button
      (P      : in out Panel;
@@ -184,7 +196,7 @@ package Castle.UI is
    function Tab (P : in out Panel; Text : String; On : Boolean) return Boolean;
    --  One tab of a row: each as wide as its name, the chosen one (On) lit.
    --  True when clicked.  Which is chosen is the caller's to keep.
-   procedure End_Tabs (P : in out Panel);
+   procedure End_Tabs (P : in out Panel; Gap : Float := 4.0);
    --  The rule under the row; what follows is the chosen tab's content.
 
    ------------------------------------------------------------------ lists

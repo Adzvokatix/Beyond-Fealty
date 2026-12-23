@@ -5,6 +5,13 @@ package body Castle.Poses is
 
    Pi : constant := Ada.Numerics.Pi;
 
+   function Hive_Tilt (Action : Hive_Work; Phase : Float) return Float is
+      T : constant Float := Float'Max (0.0, Float'Min
+        (1.0, Float'Min ((Phase - 0.20) / 0.22, (0.86 - Phase) / 0.20)));
+   begin
+      return (if Action in Check_Comb | Cut_Comb then 0.58 * T * T * (3.0 - 2.0 * T) else 0.0);
+   end Hive_Tilt;
+
    function Rotate (V, Axis : Vec3; Angle : Float) return Vec3 is
       C : constant Float := Cos (Angle);
       S : constant Float := Sin (Angle);
@@ -112,17 +119,27 @@ package body Castle.Poses is
       return Chest_F;
    end Chest_Frame;
 
+   --  (as Solve places it)
+   function Head_Of (R : Rig; P : Pose; Chest_F : Frame) return Frame is
+      H : Frame := Chest_F;
+   begin
+      H.O := Offset (Chest_F, R.Joint (Head));
+      H := Turned (H, H.Z, P.Look_Yaw);
+      H := Turned (H, H.X, -P.Look_Pitch);
+      return H;
+   end Head_Of;
+
+   function Head_Frame (R : Rig; P : Pose) return Frame is
+      Pelvis_F, Chest_F : Frame;
+   begin
+      Trunk (R, P, Pelvis_F, Chest_F);
+      return Head_Of (R, P, Chest_F);
+   end Head_Frame;
+
    procedure Solve (R : Rig; P : Pose; F : out Frames) is
    begin
       Trunk (R, P, F (Pelvis), F (Chest));
-      declare
-         H : Frame := F (Chest);
-      begin
-         H.O := Offset (F (Chest), R.Joint (Head));
-         H := Turned (H, H.Z, P.Look_Yaw);
-         H := Turned (H, H.X, -P.Look_Pitch);
-         F (Head) := H;
-      end;
+      F (Head) := Head_Of (R, P, F (Chest));
 
       for S in Side loop
          declare
@@ -138,15 +155,58 @@ package body Castle.Poses is
                   Down : constant Vec3 := F (Chest).Y * (-0.25) + F (Chest).Z * (-1.0)
                     + F (Chest).X * (-0.9 * Out_Sign (S));
                   E    : constant Float := Float'Max (0.0, Float'Min (1.0, P.Elbows (S)));
-                  Pole : constant Vec3 := (if E = 0.0 then Back else Back * (1.0 - E) + Down * E);
+                  Pole : constant Vec3 :=
+                    (if P.Pole_At (S) /= (0.0, 0.0, 0.0) then P.Pole_At (S)
+                     elsif E = 0.0 then Back else Back * (1.0 - E) + Down * E);
                   Elbow, Wrist : Vec3;
+                  --  For a two-handed tool, solve to the palm centre. The
+                  --  wrist stays one pixel back on the same forearm.
+                  Extra : constant Float := (if P.At_Palm then Px else 0.0);
+                  Lower : constant Float := R.Forearm + Extra;
                   Ok : Boolean;
                begin
-                  Two_Bone (Shoulder, P.Hand (S), Pole, R.Upper_Arm, R.Forearm, Elbow, Wrist, Ok);
-                  F (Upper (S)) := Along (Shoulder, Elbow, F (Chest).Y);
-                  F (Fore (S)) := Along (Elbow, Wrist, F (Chest).Y);
+                  if R.Elbow_Out > 0.0 then
+                     --  The elbow turns about its outer edge, Elbow_Out off the arm's line on the outside
+                     --  of the bend.  From the shoulder to that edge and from it to the wrist are two
+                     --  lengths as any two bones are, so the wrist is where it is asked for; the upper
+                     --  arm's line then ends Elbow_Out inside the edge, and the forearm's begins
+                     --  Elbow_Out inside it, each square to its own bone.
+                     declare
+                        Hh  : constant Float := R.Elbow_Out;
+                        A2  : constant Float := Sqrt (R.Upper_Arm ** 2 + Hh * Hh);
+                        B2  : constant Float := Sqrt (Lower ** 2 + Hh * Hh);
+                        Edge : Vec3;
+                     begin
+                        Two_Bone (Shoulder, P.Hand (S), Pole, A2, B2, Edge, Wrist, Ok);
+                        declare
+                           Sw   : constant Vec3 := Wrist - Shoulder;
+                           J    : constant Vec3 :=
+                             (if Dot (Sw, Sw) > 1.0E-10 then Normalize (Sw) else (0.0, 0.0, -1.0));
+                           Off0 : constant Vec3 := (Edge - Shoulder) - J * Dot (Edge - Shoulder, J);
+                           Off1 : constant Vec3 := Pole - J * Dot (Pole, J);
+                           Off  : constant Vec3 :=       --  out from the line shoulder to wrist: the outside
+                             (if Dot (Off0, Off0) > 1.0E-10 then Off0          --  (the arm straight: the pole's
+                              elsif Dot (Off1, Off1) > 1.0E-10 then Off1       --  side, and if the pole lies
+                              else F (Chest).X * (-Out_Sign (S)));              --  along the arm, its outer side)
+                           E1   : constant Vec3 := Normalize (Edge - Shoulder);
+                           E2   : constant Vec3 := Normalize (Wrist - Edge);
+                           O1   : constant Vec3 := Normalize (Off - E1 * Dot (Off, E1));
+                           O2   : constant Vec3 := Normalize (Off - E2 * Dot (Off, E2));
+                           Zu   : constant Vec3 := (E1 * R.Upper_Arm - O1 * Hh) * (1.0 / A2);   --  down the upper arm
+                           Nf   : constant Vec3 := (O2 * Lower - E2 * Hh) * (1.0 / B2);     --  out of the forearm
+                        begin
+                           Elbow := Edge - Nf * Hh;
+                           F (Upper (S)) := Along (Shoulder, Shoulder + Zu * R.Upper_Arm, F (Chest).Y);
+                           F (Fore (S)) := Along (Elbow, Wrist, F (Chest).Y);
+                        end;
+                     end;
+                  else
+                     Two_Bone (Shoulder, P.Hand (S), Pole, R.Upper_Arm, Lower, Elbow, Wrist, Ok);
+                     F (Upper (S)) := Along (Shoulder, Elbow, F (Chest).Y);
+                     F (Fore (S)) := Along (Elbow, Wrist, F (Chest).Y);
+                  end if;
                   F (Hand (S)) := F (Fore (S));
-                  F (Hand (S)).O := Wrist;
+                  F (Hand (S)).O := Wrist + F (Fore (S)).Z * Extra;
                end;
             else
                declare
@@ -164,6 +224,26 @@ package body Castle.Poses is
                         Fa := Turned (Fa, Fa.Y, -Out_Sign (S) * P.Fore_In (S));
                      end if;
                      Fa := Turned (Fa, Fa.X, P.Elbow (S));
+                     if R.Elbow_Out > 0.0 then
+                        --  (about the outer edge of the elbow: the forearm set off by as far as its own
+                        --  outer edge has turned from the upper arm's)
+                        declare
+                           Zu : constant Vec3 := U.Z * (-1.0);
+                           Zf : constant Vec3 := Fa.Z * (-1.0);
+                           N  : constant Vec3 := Zu - Zf;
+                        begin
+                           if Dot (N, N) > 1.0E-6 then
+                              declare
+                                 Nu0 : constant Vec3 := N - Zu * Dot (N, Zu);
+                                 Nf0 : constant Vec3 := N - Zf * Dot (N, Zf);
+                              begin
+                                 if Dot (Nu0, Nu0) > 1.0E-10 and then Dot (Nf0, Nf0) > 1.0E-10 then
+                                    Fa.O := Fa.O + (Normalize (Nu0) - Normalize (Nf0)) * R.Elbow_Out;
+                                 end if;
+                              end;
+                           end if;
+                        end;
+                     end if;
                      F (Fore (S)) := Fa;
                      F (Hand (S)) := Fa;
                      F (Hand (S)).O := Offset (Fa, R.Joint (Hand (S)));
@@ -188,7 +268,8 @@ package body Castle.Poses is
 
          declare
             Hip   : constant Vec3 := Offset (F (Pelvis), R.Joint (Thigh (S)));
-            Pole  : constant Vec3 := Yaw_Frame (P.Heading, Hip).Y;     --  knees forward
+            Basis : constant Frame := Yaw_Frame (P.Heading, Hip);
+            Pole  : constant Vec3 := Basis.Y + Basis.X * (P.Knee_Out * (if S = Left then -1.0 else 1.0));
             Knee, Ankle : Vec3;
             Ok    : Boolean;
          begin

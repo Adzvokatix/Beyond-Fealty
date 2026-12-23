@@ -13,7 +13,8 @@ package body Castle.Buildings is
    -- Design --
    ------------
 
-   function Design (Seed : U64; Level : Natural := 0) return House is
+   function Design (Seed : U64; Level : Natural := 0; Lumber_Camp : Boolean := False;
+                    With_Bay : Boolean := False) return House is
       pragma Unreferenced (Level);
       H  : House;
       Hk : constant U64 := Mix (Seed + 1);
@@ -21,6 +22,11 @@ package body Castle.Buildings is
       H.W := Min_Width_B + Integer (Seed mod U64 (Max_Width_B - Min_Width_B + 1));
       H.D := Integer'Min (Max_Depth_B,
                           Min_Depth (H.W) + Integer (Shift_Right (Seed, 8) mod U64 (Depth_Var_B + 1)));
+      if Lumber_Camp then
+         H.Lumber_Camp := True;
+         H.D := Max_Depth_B;
+         H.W := 2 + (2 * Min_Floor_B + H.D - 3) / (H.D - 2);
+      end if;
       H.Wall_H := Wall_H_B - Integer (Hk mod 2);
       H.Ridge_Along_U := H.W >= H.D;
 
@@ -72,8 +78,52 @@ package body Castle.Buildings is
             H.Openings (H.Open_N) := (Side, Off, 2, (if Tall then 4 else 5), (if Tall then 3 else 2));
          end if;
       end;
+      if Lumber_Camp and then With_Bay then
+         --  Keep the door, its jambs and the landing on the straight wall.
+         --  A centred door leaves the choice of end to the seed.
+         declare
+            Twice : constant Integer := 2 * H.Openings (1).Offset + Door_W_B;
+         begin
+            H.Bay := (if Twice < H.W - 1 or else (abs (Twice - H.W) <= 1 and then (Hk and 4) = 0)
+                      then Right_Bay else Left_Bay);
+         end;
+         for J in 2 .. H.Open_N loop
+            declare
+               O : Opening renames H.Openings (J);
+            begin
+               if O.Side in Front | Back then
+                  O.Offset := Integer'Max (Gable_U (H, False, 0) + 2,
+                    Integer'Min (O.Offset, Gable_U (H, True, 0) - O.Width - 1));
+               elsif (O.Side = Left and then H.Bay = Left_Bay) or else (O.Side = Right and then H.Bay = Right_Bay) then
+                  O.Offset := Integer'Max (Bay_B + 2, Integer'Min (O.Offset, H.D - Bay_B - O.Width - 2));
+               end if;
+            end;
+         end loop;
+      end if;
       return H;
    end Design;
+
+   function Gable_U (H : House; High : Boolean; V : Integer) return Integer is
+      Cut : constant Integer := Integer'Max (0, Bay_B - Integer'Max (0, Integer'Min (V, H.D - 1 - V)));
+   begin
+      return (if High then H.W - 1 - (if H.Bay = Right_Bay then Cut else 0)
+              elsif H.Bay = Left_Bay then Cut else 0);
+   end Gable_U;
+
+   function Inside_Frame (H : House; U, V : Float; Margin : Float := 0.0) return Boolean is
+     (U in -Margin .. Float (H.W - 1) + Margin and then V in -Margin .. Float (H.D - 1) + Margin
+      and then (H.Bay = No_Bay
+                or else (if H.Bay = Left_Bay then U else Float (H.W - 1) - U)
+                  + Float'Min (V, Float (H.D - 1) - V) >= Float (Bay_B) - 1.41421356 * Margin));
+
+   function Bay_Step (H : House; U, V : Integer) return Natural is
+      End_D : constant Integer := (if H.Bay = Left_Bay then U else H.W - 1 - U);
+      Eave_D : constant Integer := Integer'Min (V, H.D - 1 - V);
+   begin
+      return (if H.Bay /= No_Bay and then End_D in 0 .. Bay_B - 1 and then Eave_D in 0 .. Bay_B - 1
+                and then End_D + Eave_D in Bay_B - 1 .. Bay_B
+              then Bay_B + Eave_D - End_D else 0);
+   end Bay_Step;
 
    function Storehouse_Design (W : Positive := Store_W_B; D : Positive := Store_D_B) return House is
       H : House;
@@ -90,13 +140,70 @@ package body Castle.Buildings is
       return H;
    end Storehouse_Design;
 
+   function Shelter_Design return House is
+      H : House;
+   begin
+      H.Kind := Shelter;
+      H.W := Shelter_W_B;
+      H.D := Shelter_D_B;
+      H.Wall_H := Shelter_Wall_H_B;
+      H.Ridge_Along_U := True;
+      H.Floor := Footpath;
+      H.Openings (1) := (Front, (Shelter_W_B - Shelter_Door_W_B) / 2, Shelter_Door_W_B, 0, Shelter_Door_H_B);
+      H.Openings (2) := (Back, (Shelter_W_B - Shelter_Door_W_B) / 2, Shelter_Door_W_B, 0, Shelter_Door_H_B);
+      H.Open_N := 2;
+      return H;
+   end Shelter_Design;
+
+   function Stalls_Design (Count : Positive := 2) return House is
+      H : House;
+      Mid : constant Integer := (Stalls_W_B - Shelter_Door_W_B) / 2;
+   begin
+      H.Kind := Shelter;
+      H.W := Stalls_W_B;
+      H.D := (Count + 1) * Stall_B;
+      H.Wall_H := Shelter_Wall_H_B;
+      H.Ridge_Along_U := False;
+      H.Floor := Footpath;
+      --  (its door, its doorway onto the pen, and each stall's side open from its wall to the next)
+      H.Openings (1) := (Front, Mid, Shelter_Door_W_B, 0, Shelter_Door_H_B);
+      H.Openings (2) := (Right, (Stall_B - Shelter_Door_W_B) / 2, Shelter_Door_W_B, 0, Shelter_Door_H_B);
+      for K in 1 .. Count loop
+         H.Part_V (K) := K * Stall_B;
+         H.Openings (K + 2) :=
+           (Right, H.Part_V (K) + 1, Stall_B - (if K = Count then 2 else 1), 0, Shelter_Door_H_B);
+      end loop;
+      H.Open_N := Count + 2;
+      H.Parts := Count;
+      return H;
+   end Stalls_Design;
+
+   function Granary_Design return House is
+      H : House;
+   begin
+      H.Kind := Granary;
+      H.W := Crib_W_B;
+      H.D := Crib_D_B;
+      H.Wall_H := Crib_Wall_H_B;
+      H.Ridge_Along_U := True;
+      H.Openings (1) := (Front, (Crib_W_B - Crib_Hatch_W_B) / 2, Crib_Hatch_W_B, 0, Crib_Hatch_H_B);
+      H.Open_N := 1;
+      return H;
+   end Granary_Design;
+
    Turn_C : constant Float := 0.707_106_78;
    --  (a turn to the left on the map is one from U toward V in a frame that is right-handed)
    function Turn_S (H : House) return Float is (Float (H.Turn * (H.Ux * H.Vy - H.Uy * H.Vx)) * Turn_C);
+   --  A fitted camp cottage keeps its door on the road. A detached
+   --  building on a fixed lot can instead give its centre explicitly.
+   function Own_Pivot (H : House) return Boolean is
+     (H.Kind = Storehouse or else (H.Turn /= 0 and then
+       (H.Kind in Shelter | Granary or else (H.Fitted and then (H.Piv_U /= 0.0 or else H.Piv_V /= 0.0)))));
    function Pivot_U (H : House) return Float is
-     (if H.Kind = Storehouse then H.Piv_U
+     (if Own_Pivot (H) then H.Piv_U
       else Float (H.Openings (1).Offset) + Float (H.Openings (1).Width - 1) / 2.0);
-   function Pivot_V (H : House) return Float is (if H.Kind = Storehouse then H.Piv_V else 0.0);
+   function Pivot_V (H : House) return Float is
+     (if Own_Pivot (H) then H.Piv_V else 0.0);
 
    procedure Back_Turn (H : House; U, V : Float; Qu, Qv : out Float) is
       Du : constant Float := U - Pivot_U (H);
@@ -141,7 +248,7 @@ package body Castle.Buildings is
       Qu, Qv : Float;
    begin
       Back_Turn (H, U, V, Qu, Qv);
-      return Qu in -0.5 - Margin .. Float (H.W) - 0.5 + Margin and then Qv in -0.5 - Margin .. Float (H.D) - 0.5 + Margin;
+      return Inside_Frame (H, Qu, Qv, 0.5 + Margin);
    end Under_Drawn;
 
    function Drawn_Box (H : House; Margin : Float := 0.0) return Frame_Box is
@@ -182,30 +289,39 @@ package body Castle.Buildings is
    Clash_N : Natural := 0;       --  (the last blueprint's: blocks of a turned yard left out, its own blocks standing there)
 
    procedure Blueprint (H : House) is
-      Base : constant Integer := H.Pad;
+      Boarded : constant Boolean := H.Kind = Shelter and then H.Parts > 0 and then H.Boarded_Stalls;
+      Crib : constant Boolean := H.Kind = Granary;
+      Infill : constant Material := (if H.Lumber_Camp or else Boarded or else Crib then Plank else Daub);
+      Base : constant Integer := H.Pad + Raised (H);
       Top  : constant Integer := Base + H.Wall_H;
       U_Lo : constant Integer := (if H.Shared_Left then 0 else -1);       --  no eave over a neighbour
       U_Hi : constant Integer := (if H.Shared_Right then H.W - 1 else H.W);
 
       procedure Emit (U, V, Z : Integer; M : Material; S : Stage; State : Natural := 0) is
+         Diagonal : constant Boolean :=
+           H.Bay /= No_Bay and then S in Trim | Walls and then Z < Top and then Bay_Step (H, U, V) > 0;
       begin
-         Put (Cell_X (H, U, V), Cell_Y (H, U, V), Z, M, S, State);
+         Put (Cell_X (H, U, V), Cell_Y (H, U, V), Z, M, S, (if Diagonal then Piece else State));
       end Emit;
+
+      function Fall (Toward_V, Up : Boolean) return Natural is
+         Fx : constant Integer := (if Toward_V then H.Vx else H.Ux) * (if Up then 1 else -1);
+         Fy : constant Integer := (if Toward_V then H.Vy else H.Uy) * (if Up then 1 else -1);
+      begin
+         return (if Fx > 0 then 0 elsif Fx < 0 then 1 elsif Fy > 0 then 2 else 3);
+      end Fall;
 
       --  How a dressed block of the roof lies: Toward_V, its slope runs along
       --  V (the ridge along U), else along U; Up, it falls toward the higher
       --  V (or U); Eave, Cap: the lowest of its slope, a ridge's one middle
       --  block; End_Lo, End_Hi: it is the first of its row, or the last.
       function Lies (Toward_V, Up, Eave, Cap, End_Lo, End_Hi : Boolean) return Natural is
-         --  the way it falls, and the way its row runs, on the block grid
-         Fx : constant Integer := (if Toward_V then H.Vx else H.Ux) * (if Up then 1 else -1);
-         Fy : constant Integer := (if Toward_V then H.Vy else H.Uy) * (if Up then 1 else -1);
+         --  The direction of the row on the block grid.
          Rx : constant Integer := (if Toward_V then H.Ux else H.Vx);
          Ry : constant Integer := (if Toward_V then H.Uy else H.Vy);
          Row_Up : constant Boolean := Rx + Ry > 0;      --  its row's first block is at the low end of that axis
       begin
-         return Dressed
-           + (if Fx > 0 then 0 elsif Fx < 0 then 1 elsif Fy > 0 then 2 else 3)
+         return Dressed + Fall (Toward_V, Up)
            + (if Eave then At_Eave else 0) + (if Cap then At_Ridge else 0)
            + (if (End_Lo and then Row_Up) or else (End_Hi and then not Row_Up) then Verge_Lo else 0)
            + (if (End_Hi and then Row_Up) or else (End_Lo and then not Row_Up) then Verge_Hi else 0);
@@ -242,13 +358,34 @@ package body Castle.Buildings is
          return (for some K in 1 .. Bays - 1 => (K * Last + Bays / 2) / Bays = P);
       end Is_Stud;
 
+      --  A wall across the inside at V (H.Parts: the stable's stalls).
+      function Is_Part (V : Integer) return Boolean is (for some K in 1 .. H.Parts => H.Part_V (K) = V);
+
+      --  Keep the entry and feed passage closed off up to the tie.
+      --  Only the panels between two horses stop at the cap rail.
+      function Low_Divider (U, V : Integer) return Boolean is
+        (Boarded and then U in 1 .. H.W - 2 and then V > H.Part_V (1) and then Is_Part (V));
+
       --  A post of the frame stands at (U, V) of the walls' line: a corner,
       --  a jamb of the door, a stud about every Stud_B along a wall; never
-      --  where a door or a window is, and no stud hard by a jamb.
+      --  where a door or a window is, and no stud hard by a jamb.  (A wall
+      --  across the inside: a stud about every Stud_B along it.)
       function Is_Post (U, V : Integer) return Boolean is
          Side_U : constant Boolean := U = 0 or else U = H.W - 1;
          Side_V : constant Boolean := V = 0 or else V = H.D - 1;
       begin
+         if H.Bay /= No_Bay then
+            if Bay_Step (H, U, V) > 0 then
+               return False;
+            elsif U = Gable_U (H, H.Bay = Right_Bay, V)
+              and then Integer'Min (V, H.D - 1 - V) in 0 | Bay_B
+            then
+               return True;
+            end if;
+         end if;
+         if not Side_U and then not Side_V and then Is_Part (V) then
+            return Is_Stud (U, H.W - 1);
+         end if;
          if Side_U and then Side_V then
             return True;
          end if;
@@ -288,8 +425,22 @@ package body Castle.Buildings is
                end if;
             end;
          end loop;
+         --  Three metres per bay along an eave. A new stall must
+         --  never move the studs under an existing transverse frame.
+         if Boarded and then Side_U then
+            return V mod Stall_B = 0 or else Is_Stud (V mod Stall_B, Stall_B);
+         end if;
+         --  Two studs a third of the way along a crib's end keep it the
+         --  same on either side of its two king posts.
+         if Crib and then Side_U then
+            return V in H.D / 3 | H.D - 1 - H.D / 3;
+         end if;
          return (if Side_V then Is_Stud (U, H.W - 1) else Is_Stud (V, H.D - 1));
       end Is_Post;
+      --  Of a raised floor, a post that stands on the ground and carries
+      --  it: those of the two long walls. The rest stand on the sill.
+      function Is_Leg (U, V : Integer) return Boolean is
+        (Crib and then V in 0 | H.D - 1 and then Is_Post (U, V));
 
       --  Door jambs either side of the door and a lintel over it; a sill one
       --  block wider than each window, under it.
@@ -400,20 +551,50 @@ package body Castle.Buildings is
       --  Every place of the walls' line, walked round the house: the front
       --  wall, the right, the back, the left.
       procedure Round (Visit : not null access procedure (U, V : Integer)) is
+         --  Each end excludes its two eave posts, already owned by the long
+         --  walls. Fill the intervening cells on a diagonal so solid neighbours
+         --  share a face, even before the timbers are drawn as a single piece.
+         procedure Walk_End (High : Boolean) is
+            V : Integer := (if High then 0 else H.D - 1);
+            U : Integer := Gable_U (H, High, V);
+            Next_V, Next_U : Integer;
+         begin
+            for Step in 1 .. H.D - 1 loop
+               Next_V := V + (if High then 1 else -1);
+               Next_U := Gable_U (H, High, Next_V);
+               if U /= Next_U then
+                  if Step <= Bay_B then
+                     Visit (Next_U, V);
+                  else
+                     Visit (U, Next_V);
+                  end if;
+               end if;
+               if Step < H.D - 1 then
+                  Visit (Next_U, Next_V);
+               end if;
+               U := Next_U;
+               V := Next_V;
+            end loop;
+         end Walk_End;
       begin
-         for U in 0 .. H.W - 1 loop
+         for U in Gable_U (H, False, 0) .. Gable_U (H, True, 0) loop
             Visit (U, 0);
          end loop;
-         for V in 1 .. H.D - 1 loop
-            Visit (H.W - 1, V);
-         end loop;
-         for U in reverse 0 .. H.W - 2 loop
+         Walk_End (True);
+         for U in reverse Gable_U (H, False, H.D - 1) .. Gable_U (H, True, H.D - 1) loop
             Visit (U, H.D - 1);
          end loop;
-         for V in reverse 1 .. H.D - 2 loop
-            Visit (0, V);
-         end loop;
+         Walk_End (False);
       end Round;
+      --  and every place of the walls across the inside (H.Parts), from the left wall to the right
+      procedure Parts_Round (Visit : not null access procedure (U, V : Integer)) is
+      begin
+         for K in 1 .. H.Parts loop
+            for U in 1 .. H.W - 2 loop
+               Visit (U, H.Part_V (K));
+            end loop;
+         end loop;
+      end Parts_Round;
 
       --  The roof's timbers (H.Truss; John, 2026-11-17: "Add timber truss the
       --  the ends of the houses and cross member support to the sides of the
@@ -445,14 +626,97 @@ package body Castle.Buildings is
          and then Z in Top + Step (Across) - 5 .. Top + Step (Across) - 4 and then Z < Top - 1);
       --  A tie beam crosses at this place along its length (never a gable end).
       Tie_Bays : constant Integer := Integer'Max (1, (Length - 1 + Tie_B / 2) / Tie_B);
+      --  Later bays retain the earlier trusses. The original two-stall
+      --  plan alone has its separate, evenly spaced ties.
+      Partition_Trusses : constant Boolean := H.Kind = Shelter and then (H.Parts > 2 or else Boarded);
+      --  (a crib's span is too short to want one)
       function Is_Tie (Along : Integer) return Boolean is
-        (H.Truss and then (for some K in 1 .. Tie_Bays - 1 => (K * (Length - 1) + Tie_Bays / 2) / Tie_Bays = Along));
+        (H.Truss and then not Crib and then
+           (if Partition_Trusses then Is_Part (Along)
+            else (for some K in 1 .. Tie_Bays - 1 => (K * (Length - 1) + Tie_Bays / 2) / Tie_Bays = Along)));
+      --  Seat a diagonal knee from a principal post to the eave
+      --  plate. Test the entire run before marking any part of it.
+      --  Shorten it by one course in a narrow bay. Never cross a
+      --  light, lintel, partition or the opening into a horse stall.
+      function Knee (U, V : Integer) return Natural is
+         Along  : constant Integer := (if H.Ridge_Along_U then U else V);
+         Across : constant Integer := (if H.Ridge_Along_U then V else U);
+         Lo : constant Integer := (if H.Ridge_Along_U then Gable_U (H, False, V) else 0);
+         Hi : constant Integer := (if H.Ridge_Along_U then Gable_U (H, True, V) else H.D - 1);
+         --  Face into the individual stall so lengthening the ridge
+         --  does not flip the knees on the original eave posts.
+         function Direction (A : Integer) return Integer is
+           (if (if Boarded then 2 * (A mod Stall_B) < Stall_B else 2 * A < Lo + Hi) then 1 else -1);
+         Dir : constant Integer := Direction (Along);
+         function Row_U (A : Integer) return Integer is (if H.Ridge_Along_U then A else U);
+         function Row_V (A : Integer) return Integer is (if H.Ridge_Along_U then V else A);
+         function Clear (A, Depth : Integer) return Boolean is
+            X : constant Integer := Row_U (A);
+            Y : constant Integer := Row_V (A);
+         begin
+            return A in Lo + 1 .. Hi - 1 and then Direction (A) = Dir
+              and then not Is_Post (X, Y) and then not Is_Part (Y)
+              and then (for all Z in Top - 1 - Depth .. Top - 2 =>
+                           not Opening_At (X, Y, Z) and then not Trim_At (X, Y, Z)
+                           and then not Plank_At (X, Y, Z));
+         end Clear;
+      begin
+         if not H.Truss or else not H.Full or else (Across /= 0 and then Across /= Span - 1) then
+            return 0;
+         end if;
+         for Distance in 1 .. 3 loop
+            declare
+               A : constant Integer := Along - Distance * Dir;
+            begin
+               if A not in Lo .. Hi then
+                  exit;
+               elsif Is_Post (Row_U (A), Row_V (A)) then
+                  if A = Lo or else A = Hi or else Is_Tie (A) then
+                     for Run in reverse 2 .. 3 loop
+                        if Distance <= Run and then
+                          (for all K in 1 .. Run => Clear (A + K * Dir, Run - K + 1))
+                        then
+                           return (Run - Distance + 1) * Knee_Step + Fall (not H.Ridge_Along_U, Dir < 0);
+                        end if;
+                     end loop;
+                  end if;
+                  exit;
+               end if;
+            end;
+         end loop;
+         return 0;
+      end Knee;
+
+      --  Two triangular halves give the rafter a straight line from
+      --  plate to king post. Above and below, the infill butts against
+      --  the same cut. Keep a solid heel where it rests on the plate.
+      function Rafter_State (Across, Z : Integer) return Natural is
+         Upper : constant Integer := Top + Step (Across) - 4;
+      begin
+         if not H.Truss or else (not H.Full and then H.Bay = No_Bay)
+           or else Is_King (Across) or else Upper < Top or else Z < Top
+           or else Z not in Upper - 2 .. Upper + 1 or else (Z = Top and then Z = Upper - 1)
+         then
+            return 0;
+         end if;
+         return Rafter_Cut + Fall (H.Ridge_Along_U, Across + 1 > Span - Across) + (if Z < Upper then Under else 0);
+      end Rafter_State;
+
       procedure Emit_Roof_Timber (Along, Across, Z : Integer) is
+         At_End : constant Boolean := Along = 0 or else Along = Length - 1;
+         Cut : constant Natural :=
+           (if At_End then Rafter_State (Across, Z)
+            --  The exposed underside slopes. Its upper half stays
+            --  square to seat the stepped underside of the thatch.
+            elsif Boarded and then H.Full and then not Is_King (Across)
+              and then Z >= Top and then Z = Top + Step (Across) - 4
+            then Rafter_Cut + Under + Fall (H.Ridge_Along_U, Across + 1 > Span - Across)
+            else 0);
       begin
          if H.Ridge_Along_U then
-            Emit (Along, Across, Z, Log, Trim);
+            Emit ((if At_End then Gable_U (H, Along /= 0, Across) else Along), Across, Z, Log, Trim, Cut);
          else
-            Emit (Across, Along, Z, Log, Trim);
+            Emit (Across, Along, Z, Log, Trim, Cut);
          end if;
       end Emit_Roof_Timber;
       --  (a place of the walls' line that is a gable's brace: U, V as the walls are walked)
@@ -460,16 +724,25 @@ package body Castle.Buildings is
          Along  : constant Integer := (if H.Ridge_Along_U then U else V);
          Across : constant Integer := (if H.Ridge_Along_U then V else U);
       begin
-         return (Along = 0 or else Along = Length - 1) and then Brace_Rows (Across, Z)
+         return (Along = 0 or else Along = Length - 1) and then Bay_Step (H, U, V) = 0
+           and then Brace_Rows (Across, Z)
            and then not Opening_At (U, V, Z) and then not Is_Post (U, V) and then not Trim_At (U, V, Z)
            and then not Plank_At (U, V, Z);
       end Brace_At;
+
+      --  A stepped return has one extra column outside the centre line
+      --  walked by its rafter. Close it up to the roof before thatching.
+      function Outer_U (High : Boolean; V : Integer) return Integer is
+         U : constant Integer := Gable_U (H, High, V);
+      begin
+         return (if High then Integer'Min (H.W - 1, U + 1) else Integer'Max (0, U - 1));
+      end Outer_U;
 
       --  Two blocks of roof over column (U, V), the upper at row Z (D: how
       --  far in from the eave, 0 the eave itself).  The lower is left out
       --  where a wall's top beam already is.
       procedure Roof_Blocks (U, V, Z, D : Integer) is
-         On_Wall : constant Boolean := U in 0 .. H.W - 1 and then V in 0 .. H.D - 1;
+         On_Wall : constant Boolean := V in 0 .. H.D - 1 and then U in Outer_U (False, V) .. Outer_U (True, V);
       begin
          if D > 0 and then (Z - 1 >= Top or else not On_Wall) then
             Emit (U, V, Z - 1, Thatch, Roof);
@@ -480,7 +753,9 @@ package body Castle.Buildings is
       Clash_N := 0;
       --  The floor: the threshold under the door, then the earth inside the
       --  walls, beaten hard row by row, each row back the other way.
-      if Yard_Turned (H) then
+      if Crib then
+         null;                                 --  (held off the ground: timber, with the frame)
+      elsif Yard_Turned (H) then
          --  (a storehouse drawn turned on a stockyard along its path: its floor under it as drawn, to
          --  the middle of its walls, and under each doorway as drawn the wall's whole thickness; the
          --  ground its blocks stand on is beaten with the yard, after it stands)
@@ -528,10 +803,35 @@ package body Castle.Buildings is
          end;
       elsif H.Turn_Ground and then H.Turn /= 0 then
          --  (one drawn turned: under it as drawn, to the middle of its walls, and under its doorway as
-         --  drawn the whole of the wall's thickness: its threshold)
+         --  drawn the whole of the wall's thickness: its threshold; a stable's building: under each of
+         --  its openings at its floor, on whichever side)
          declare
             Bx   : constant Frame_Box := Drawn_Box (H);
             Door : Opening renames H.Openings (1);
+            function Shelter_Threshold (Qu, Qv : Float) return Boolean is
+            begin
+               if H.Kind /= Shelter then
+                  return False;
+               end if;
+               for K in 1 .. H.Open_N loop
+                  declare
+                     O  : Opening renames H.Openings (K);
+                     A0 : constant Float := Float (O.Offset) - 0.5;
+                     A1 : constant Float := Float (O.Offset + O.Width) - 0.5;
+                  begin
+                     if O.Bottom = 0
+                       and then (case O.Side is
+                                    when Front => Qv in -0.5 .. 0.0 and then Qu in A0 .. A1,
+                                    when Back  => Qv in Float (H.D - 1) .. Float (H.D) - 0.5 and then Qu in A0 .. A1,
+                                    when Left  => Qu in -0.5 .. 0.0 and then Qv in A0 .. A1,
+                                    when Right => Qu in Float (H.W - 1) .. Float (H.W) - 0.5 and then Qv in A0 .. A1)
+                     then
+                        return True;
+                     end if;
+                  end;
+               end loop;
+               return False;
+            end Shelter_Threshold;
          begin
             for V in Bx.V0 .. Bx.V1 loop
                for K in 0 .. Bx.U1 - Bx.U0 loop
@@ -540,9 +840,10 @@ package body Castle.Buildings is
                      Qu, Qv : Float;
                   begin
                      Back_Turn (H, Float (U), Float (V), Qu, Qv);
-                     if (Qu in 0.0 .. Float (H.W - 1) and then Qv in 0.0 .. Float (H.D - 1))
+                     if Inside_Frame (H, Qu, Qv)
                        or else (Qv in -0.5 .. 0.0
                                 and then Qu in Float (Door.Offset) - 0.5 .. Float (Door.Offset + Door.Width) - 0.5)
+                       or else Shelter_Threshold (Qu, Qv)
                      then
                         Emit (U, V, Base - 1, H.Floor, Floor);
                      end if;
@@ -569,7 +870,13 @@ package body Castle.Buildings is
          end loop;
          for V in 1 .. H.D - 2 loop
             for K in 1 .. H.W - 2 loop
-               Emit ((if V mod 2 = 1 then K else H.W - 1 - K), V, Base - 1, H.Floor, Floor);
+               declare
+                  U : constant Integer := (if V mod 2 = 1 then K else H.W - 1 - K);
+               begin
+                  if U > Gable_U (H, False, V) and then U < Gable_U (H, True, V) then
+                     Emit (U, V, Base - 1, H.Floor, Floor);
+                  end if;
+               end;
             end loop;
          end loop;
       end if;
@@ -579,18 +886,45 @@ package body Castle.Buildings is
       declare
          procedure Post (U, V : Integer) is
          begin
-            if Is_Post (U, V) then
+            if Is_Post (U, V) and then not Is_Leg (U, V) then
                for Z in Base .. Top - 2 loop
                   Emit (U, V, Z, Log, Trim);
                end loop;
             end if;
          end Post;
+         procedure Leg (U, V : Integer) is
+         begin
+            if Is_Leg (U, V) then
+               for Z in H.Pad .. Top - 2 loop
+                  Emit (U, V, Z, Log, Trim);
+               end loop;
+            end if;
+         end Leg;
+         procedure Sill (U, V : Integer) is
+         begin
+            if not Is_Leg (U, V) then
+               Emit (U, V, Base - 1, Log, Trim);
+            end if;
+         end Sill;
          procedure Beam (U, V : Integer) is
          begin
-            Emit (U, V, Top - 1, Log, Trim);
+            if Low_Divider (U, V) and then not Is_Post (U, V) then
+               Emit (U, V, Base + Stall_Divider_H_B - 1, Log, Trim);
+            end if;
+            Emit (U, V, Top - 1, Log, Trim, Knee (U, V));
          end Beam;
       begin
+         if Crib then
+            Round (Leg'Access);
+            Round (Sill'Access);
+            for V in 1 .. H.D - 2 loop
+               for K in 1 .. H.W - 2 loop
+                  Emit ((if V mod 2 = 1 then K else H.W - 1 - K), V, Base - 1, Plank, Trim);
+               end loop;
+            end loop;
+         end if;
          Round (Post'Access);
+         Parts_Round (Post'Access);
          for Z in Base .. Top - 2 loop
             declare
                procedure Rail (U, V : Integer) is
@@ -606,11 +940,12 @@ package body Castle.Buildings is
             end;
          end loop;
          Round (Beam'Access);
+         Parts_Round (Beam'Access);
       end;
 
       --  The roof's timbers: each gable's truss (its king post, then its
       --  rafters from the eaves up); the tie beams, one end of the house to
-      --  the other; and in a storehouse a truss on each tie beam and the
+      --  the other; and in a storehouse or long shed a truss on each tie beam and the
       --  ridge beam over their king posts.
       if H.Truss then
          for End_K in 0 .. 1 loop
@@ -628,7 +963,7 @@ package body Castle.Buildings is
                      Across : constant Integer := (if K mod 2 = 1 then (K + 1) / 2 else Span - 1 - K / 2);
                   begin
                      for Z in Top - 3 .. Top - 2 loop          --  (H.Full: its rafter's foot, in the wall's corner)
-                        if Brace_At ((if H.Ridge_Along_U then Along else Across),
+                        if Brace_At ((if H.Ridge_Along_U then Gable_U (H, End_K = 1, Across) else Across),
                                      (if H.Ridge_Along_U then Across else Along), Z)
                         then
                            Emit_Roof_Timber (Along, Across, Z);
@@ -647,10 +982,13 @@ package body Castle.Buildings is
          end loop;
          for Along in 1 .. Length - 2 loop
             if Is_Tie (Along) then
-               for Across in 1 .. Span - 2 loop
-                  Emit_Roof_Timber (Along, Across, Top - 1);
-               end loop;
-               if H.Kind = Storehouse then
+               --  The boarded partition already owns the full tie.
+               if not Boarded then
+                  for Across in 1 .. Span - 2 loop
+                     Emit_Roof_Timber (Along, Across, Top - 1);
+                  end loop;
+               end if;
+               if H.Kind = Storehouse or else Partition_Trusses then
                   for Z in Top .. Top + Step (Middle) - 4 loop
                      Emit_Roof_Timber (Along, Middle, Z);
                      if Is_King (Middle + 1) then
@@ -659,6 +997,11 @@ package body Castle.Buildings is
                   end loop;
                   for Across in 1 .. Span - 2 loop           --  (a rafter under the thatch's underside)
                      if not Is_King (Across) and then Step (Across) >= 3 then
+                        --  Overlap each rise by a course so the exposed
+                        --  rafter connects face to face from tie to king.
+                        if Boarded and then Step (Across) > 3 then
+                           Emit_Roof_Timber (Along, Across, Top + Step (Across) - 4);
+                        end if;
                         Emit_Roof_Timber (Along, Across, Top + Step (Across) - 3);
                      end if;
                   end loop;
@@ -680,82 +1023,121 @@ package body Castle.Buildings is
       for Z in Base .. Top - 2 loop
          declare
             procedure Panel (U, V : Integer) is
+               Side : constant Boolean := U = 0 or else U = H.W - 1;
+               --  A return or partition butts against a full-depth wall.
+               --  The boarded sill covers the turf right up to the beaten floor.
+               --  Emit handles the diagonal faces of a canted bay.
+               Depth : constant Natural :=
+                 (if not H.Truss or else not H.Full or else (Side and then Is_Part (V))
+                    or else (Boarded and then Z = Base) then 0
+                  elsif (if Side then H.Ux else H.Vx) /= 0 then Panel_X else Panel_Y);
             begin
-               if Opening_At (U, V, Z) then
+               if Low_Divider (U, V) and then Z >= Base + Stall_Divider_H_B - 1 then
+                  return;
+               elsif Opening_At (U, V, Z) then
                   Emit (U, V, Z, Air, Walls);
                elsif not Is_Post (U, V) and then not Trim_At (U, V, Z) and then not Plank_At (U, V, Z)
                  and then not Brace_At (U, V, Z)
                then
-                  Emit (U, V, Z, Daub, Walls);
+                  Emit (U, V, Z, Infill, Walls, Depth);
                end if;
             end Panel;
          begin
             Round (Panel'Access);
+            Parts_Round (Panel'Access);
          end;
       end loop;
 
       --  The roof: 45 degree steps along the longer side, two blocks thick,
       --  one block of eave except over a shared wall; the gable ends closed
       --  in daub under it, one end and then the other.
-      if H.Ridge_Along_U then
-         for U_End in 0 .. 1 loop
-            for V in 1 .. H.D - 2 loop
-               for Zg in Top .. Top - 1 + Integer'Min (V + 1, H.D - V) - 2 loop
-                  if not Gable_Timber (V, Zg) then
-                     Emit ((if U_End = 0 then 0 else H.W - 1), V, Zg, Daub, Gables);
-                  end if;
-               end loop;
+      --  Work across the face within reach of the same deck. A
+      --  legacy gable is one full-height lift, column by column.
+      declare
+         Lift : constant Positive := (if H.Gable_Courses then 3 else Span);
+      begin
+         for Side in 0 .. 1 loop
+            for K in 0 .. (Step (Middle) - 3) / Lift loop
+               declare
+                  Low : constant Integer := Top + K * Lift;
+               begin
+                  for A in 1 .. Span - 2 loop
+                     for Z in Low .. Integer'Min (Low + Lift - 1, Top + Step (A) - 3) loop
+                        if H.Ridge_Along_U then
+                           if not Gable_Timber (A, Z) then
+                              Emit (Gable_U (H, Side = 1, A), A, Z, Infill, Gables, Rafter_State (A, Z));
+                           end if;
+                           if Outer_U (Side = 1, A) /= Gable_U (H, Side = 1, A) then
+                              Emit (Outer_U (Side = 1, A), A, Z, Infill, Gables);
+                           end if;
+                        elsif not Gable_Timber (A, Z) then
+                           Emit (A, (if Side = 0 then 0 else H.D - 1), Z, Infill, Gables, Rafter_State (A, Z));
+                        end if;
+                     end loop;
+                  end loop;
+               end;
             end loop;
          end loop;
+      end;
+      if H.Ridge_Along_U then
          for V in -1 .. H.D loop
             declare
                D : constant Integer := Integer'Min (V + 1, H.D - V);
+               Lo : constant Integer := Outer_U (False, V) + U_Lo;
+               Hi : constant Integer := Outer_U (True, V) + U_Hi - (H.W - 1);
             begin
-               for K in 0 .. U_Hi - U_Lo loop
-                  Roof_Blocks ((if V mod 2 = 0 then U_Lo + K else U_Hi - K), V, Top - 1 + D, D);
+               for K in 0 .. Hi - Lo loop
+                  Roof_Blocks ((if V mod 2 = 0 then Lo + K else Hi - K), V, Top - 1 + D, D);
                end loop;
             end;
          end loop;
          for V in -1 .. H.D loop                --  trimmed, the same way
             declare
                D : constant Integer := Integer'Min (V + 1, H.D - V);
+               Lo : constant Integer := Outer_U (False, V) + U_Lo;
+               Hi : constant Integer := Outer_U (True, V) + U_Hi - (H.W - 1);
             begin
-               for K in 0 .. U_Hi - U_Lo loop
+               for K in 0 .. Hi - Lo loop
                   declare
-                     U : constant Integer := (if V mod 2 = 0 then U_Lo + K else U_Hi - K);
+                     U : constant Integer := (if V mod 2 = 0 then Lo + K else Hi - K);
+                     Left_End  : constant Boolean := U = Lo and then not H.Shared_Left;
+                     Right_End : constant Boolean := U = Hi and then not H.Shared_Right;
+                     --  Each of these courses meets a wider one just uphill.
+                     --  Its upper surface and underside share the same verge.
+                     Splay : constant Natural :=
+                       (if D in 1 .. Bay_B - 1
+                          and then ((Left_End and then H.Bay = Left_Bay) or else (Right_End and then H.Bay = Right_Bay))
+                        then Bay_Verge else 0);
                   begin
                      Emit (U, V, Top - 1 + D, Thatch, Dress,
-                           Lies (Toward_V => True, Up => V + 1 > H.D - V, Eave => D = 0, Cap => V + 1 = H.D - V,
-                                 End_Lo => U = U_Lo and then not H.Shared_Left,
-                                 End_Hi => U = U_Hi and then not H.Shared_Right));
+                           Splay + Lies (Toward_V => True, Up => V + 1 > H.D - V, Eave => D = 0, Cap => V + 1 = H.D - V,
+                                         End_Lo => Left_End, End_Hi => Right_End));
                      --  (past a gable its underside too, where it is two blocks thick and falls one way;
                      --  and over the gable, with the top of the gable's daub under it)
-                     if (U < 0 or else U > H.W - 1) and then D > 0 and then V + 1 /= H.D - V then
+                     if U not in Outer_U (False, V) .. Outer_U (True, V) and then D > 0 and then V + 1 /= H.D - V then
                         Emit (U, V, Top - 2 + D, Thatch, Dress,
-                              Under + Lies (Toward_V => True, Up => V + 1 > H.D - V, Eave => False, Cap => False,
-                                            End_Lo => U = U_Lo, End_Hi => U = U_Hi));
-                     elsif (U = 0 or else U = H.W - 1) and then D >= 3 and then V + 1 /= H.D - V then
+                              Under + Splay + Lies (Toward_V => True, Up => V + 1 > H.D - V, Eave => False, Cap => False,
+                                                    End_Lo => U = Lo, End_Hi => U = Hi));
+                     elsif (U <= Gable_U (H, False, V) or else U >= Gable_U (H, True, V))
+                       and then D >= 3 and then V + 1 /= H.D - V
+                     then
                         Emit (U, V, Top - 2 + D, Thatch, Dress,
                               Under + Lies (Toward_V => True, Up => V + 1 > H.D - V, Eave => False, Cap => False,
                                             End_Lo => False, End_Hi => False));
-                        Emit (U, V, Top - 3 + D, Daub, Dress,
-                              Lies (Toward_V => True, Up => V + 1 > H.D - V, Eave => False, Cap => False,
-                                    End_Lo => False, End_Hi => False));
+                        declare
+                           Cut : constant Natural :=
+                             (if U = Gable_U (H, False, V) or else U = Gable_U (H, True, V)
+                              then Rafter_State (V, Top - 3 + D) else 0);
+                        begin
+                           Emit (U, V, Top - 3 + D, Infill, Dress,
+                                 Dressed + (if Cut > 0 then Cut else Fall (True, V + 1 > H.D - V)));
+                        end;
                      end if;
                   end;
                end loop;
             end;
          end loop;
       else
-         for V_End in 0 .. 1 loop
-            for U in 1 .. H.W - 2 loop
-               for Zg in Top .. Top - 1 + Integer'Min (U + 1, H.W - U) - 2 loop
-                  if not Gable_Timber (U, Zg) then
-                     Emit (U, (if V_End = 0 then 0 else H.D - 1), Zg, Daub, Gables);
-                  end if;
-               end loop;
-            end loop;
-         end loop;
          for U in U_Lo .. U_Hi loop
             declare
                D : constant Integer := Integer'Min (U + 1, H.W - U);
@@ -784,9 +1166,12 @@ package body Castle.Buildings is
                         Emit (U, V, Top - 2 + D, Thatch, Dress,
                               Under + Lies (Toward_V => False, Up => U + 1 > H.W - U, Eave => False, Cap => False,
                                             End_Lo => False, End_Hi => False));
-                        Emit (U, V, Top - 3 + D, Daub, Dress,
-                              Lies (Toward_V => False, Up => U + 1 > H.W - U, Eave => False, Cap => False,
-                                    End_Lo => False, End_Hi => False));
+                        declare
+                           Cut : constant Natural := Rafter_State (U, Top - 3 + D);
+                        begin
+                           Emit (U, V, Top - 3 + D, Infill, Dress,
+                                 Dressed + (if Cut > 0 then Cut else Fall (False, U + 1 > H.W - U)));
+                        end;
                      end if;
                   end;
                end loop;

@@ -1,6 +1,32 @@
 separate (Castle.Colony)
 function Walk (M : in out Member; Stop_At : Vec3; Stop_Within : Float; Scale : Float := 1.0) return Boolean is
    R : Castle.Nav.Route renames M.Route;
+   Old_Leg : constant Positive := M.Leg;
+   Old_Along : constant Float := M.Along;
+
+   --  Keep the whole span clear until the worker has returned to
+   --  the ladder, climbed down and packed the trestles.
+   function Held_Up (P : Vec3) return Boolean is
+   begin
+      for J in 1 .. N_Members loop
+         if Band (J).Stage_Tick > 0 then
+            declare
+               S : Worksite.Scaffold renames Band (J).Stage;
+               D : constant Float := Worksite.Scaffold_Distance (S, Band (J).Wing, P);
+            begin
+               if abs (P.Z - S.Base.Z) < 1.75 and then D < 0.70
+                 and then D < Worksite.Scaffold_Distance (S, Band (J).Wing, M.Pos)
+               then
+                  M.Leg := Old_Leg;
+                  M.Along := Old_Along;
+                  M.Pace := 0.0;
+                  return True;
+               end if;
+            end;
+         end if;
+      end loop;
+      return False;
+   end Held_Up;
 begin
    if R.N < 2 or else M.Leg >= R.N then
       return True;
@@ -39,6 +65,9 @@ begin
          end;
       end loop;
       if M.Leg >= R.N then
+         if Bay_In_Use and then Held_Up (R.Pts (R.N).P) then
+            return False;
+         end if;
          M.Pos := R.Pts (R.N).P;
          M.Pace := 0.0;
          return True;
@@ -56,8 +85,11 @@ begin
            Edge_On
            and then Integer (Float'Floor (X / Castle.Nav.Cell_M)) = Integer (Float'Floor (C.X / Castle.Nav.Cell_M))
            and then Integer (Float'Floor (Y / Castle.Nav.Cell_M)) = Integer (Float'Floor (C.Y / Castle.Nav.Cell_M));
+         Next : constant Vec3 := (X, Y, (if In_Next then C.Z else A.Z));
       begin
-         M.Pos := (X, Y, (if In_Next then C.Z else A.Z));
+         if not Bay_In_Use or else not Held_Up (Next) then
+            M.Pos := Next;
+         end if;
       end;
    end;
    return False;

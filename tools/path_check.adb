@@ -4,6 +4,7 @@
 --  tunnel under a hill, too little headroom, a closed room, an edit across
 --  a route), then seed 1's own ground for timing.
 --  ./bin/debug/path_check [--real N]   (exits 1 on any failure)
+--  ./bin/debug/path_check --bends-only (streets, setbacks, blocked landings)
 
 with Ada.Text_IO;      use Ada.Text_IO;
 with Ada.Command_Line;
@@ -101,6 +102,8 @@ procedure Path_Check is
       return R;
    end Plan_Show;
 
+   procedure Check_Bends is separate;
+
 begin
    for A in 1 .. Ada.Command_Line.Argument_Count loop
       if Ada.Command_Line.Argument (A) = "--no-door-cells" then
@@ -108,6 +111,13 @@ begin
       end if;
    end loop;
    Test_World.Attach;
+   Check_Bends;
+   if Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) = "--bends-only" then
+      if Fails > 0 then
+         Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      end if;
+      return;
+   end if;
 
    ------------------------------------------------------------ 1. open ground
    Put_Line ("open ground:");
@@ -136,6 +146,79 @@ begin
       end;
       Check (Changed (R) = False, "and nothing has changed under it");
    end;
+
+   --  A handler walking back from a pot must keep clear of the team
+   --  even after both passes of straightening, on either road bearing.
+   for Diagonal in Boolean loop
+      declare
+         D : constant Float := Sqrt (0.5);
+         F : constant Vec3 := (if Diagonal then (D, D, 0.0) else (1.0, 0.0, 0.0));
+         N : constant Vec3 := (-F.Y, F.X, 0.0);
+         Team : constant Footprint := (P (20.16, 19.93), F, 2.4, 0.9);
+         A : constant Vec3 := Team.Middle + F * 3.5;
+         Z : constant Vec3 := Team.Middle - F * 12.0;
+         Side : constant Vec3 := Team.Middle - F * 1.53 + N * 1.02;
+         function Outside (X, Y, Z : Float) return Boolean is
+            V : constant Vec3 := P (X, Y, Z) - Team.Middle;
+         begin
+            return abs Dot (V, F) > 2.4 or else abs Dot (V, N) > 0.9;
+         end Outside;
+         function Clear is new Every_Spot (Outside);
+         Outward : constant Route := Plan (A, Z, Avoid => Team);
+         Back : constant Route := Plan (Z, Side, Avoid => Team);
+         Pile : constant Footprint := (Team.Middle - F * 6.0 + N * 0.85, F, 0.62, 0.62);
+         function Off_Pile (X, Y, Z : Float) return Boolean is
+            V : constant Vec3 := P (X, Y, Z) - Pile.Middle;
+         begin
+            return abs Dot (V, F) > 0.62 or else abs Dot (V, N) > 0.62;
+         end Off_Pile;
+         function Misses is new Every_Spot (Off_Pile);
+         Both : constant Route := Plan (Z, Side, Avoid => Team, Also_Avoid => Pile);
+         Inside : constant Route := Plan (Z, Pile.Middle, Avoid => Team, Also_Avoid => Pile);
+         Seats : constant Footprint := (Team.Middle - F * 8.5, F, 1.25, 1.90);
+         Loaded : constant Route := Plan (A, Z, Avoid => Team, Also_Avoid => Pile, Third_Avoid => Seats);
+         Return_Trip : constant Route := Plan (Z, A, Avoid => Team, Also_Avoid => Pile, Third_Avoid => Seats);
+         function Around_All (R : Route) return Boolean is
+           (R.Result = Found and then Clear (R) and then Misses (R)
+            and then (for all J in 2 .. R.N => Clear_Of (R.Pts (J - 1).P, R.Pts (J).P, Seats)));
+         Plain : constant Route := Plan (A, Z);
+      begin
+         Check (Around_All (Loaded) and then Around_All (Return_Trip),
+                "keep a carried frame clear of seats and both other obstacles, diagonal " & Diagonal'Image);
+         Check (Both.Result = Found and then Clear (Both) and then Misses (Both)
+                and then not Misses (Back) and then Inside.Result /= Found,
+                "the loaded return clears both timber and team, and rejects a stand inside the pile");
+         Check (Outward.Result = Found and then Clear (Outward) and then Length (Outward) > Straight (A, Z),
+                "a temporary obstacle keeps the worker off the horse and cart");
+         Check (Back.Result = Found and then Clear (Back) and then Straight (Back.Pts (Back.N).P, Side) < 0.01,
+                "a loaded worker reaches the exact side of the cart");
+         Check (Plain.Result = Found and then not Clear (Plain) and then Plain.N = 2,
+                "a later trip may use the same ground");
+         declare
+            --  A slice of a larger herd. Only the last horse stands
+            --  across the direct line, between the handler and cart.
+            Herd : constant Footprints (2 .. 5) :=
+              [for J in 2 .. 5 => (Team.Middle - F * 6.0 + N * (1.2 * Float (J - 5)), F, 1.1, 0.65)];
+            Around : constant Route := Plan (Z, A, Avoid => Team, Obstacles => Herd);
+            Hits : constant Natural := Totals.Remembered;
+         begin
+            Check (Around.Result = Found and then Clear (Around)
+                   and then (for all J in 2 .. Around.N =>
+                               (for all H of Herd => Clear_Of (Around.Pts (J - 1).P, Around.Pts (J).P, H)))
+                   and then Plan (Z, Team.Middle, Avoid => Team, Obstacles => Herd).Result /= Found
+                   and then Plan (Z, Herd (Herd'Last).Middle, Obstacles => Herd).Result /= Found,
+                   "the handler skirts all four horses and the cart, diagonal " & Diagonal'Image);
+            --  Only spent plans are remembered. Neither feed the
+            --  ordinary memo from a detour nor borrow it for one.
+            Check (Plan (Z, A, Budget => 15, Obstacles => Herd).Result = Partial
+                   and then Plan (Z, A, Budget => 15).Result = Partial and then Totals.Remembered = Hits
+                   and then Plan (Z, A, Budget => 15).Result = Partial and then Totals.Remembered = Hits + 1
+                   and then Plan (Z, A, Budget => 15, Obstacles => Herd).Result = Partial
+                   and then Totals.Remembered = Hits + 1,
+                   "only the unoccupied plan is remembered and reused");
+         end;
+      end;
+   end loop;
 
    ------------------------------------------------------------ 2. a wall with a door
    Put_Line ("a wall with a door:");
@@ -663,6 +746,22 @@ begin
                         Walled_Ways := Walled_Ways + 1;
                      end if;
                   end;
+                  --  The same house may have a solid interior fitting
+                  --  while its outer walls still allow an escape.
+                  declare
+                     D : Drawn_House := House (Door => True, Held => Hold_Doors, Slow => True);
+                     Fl : Floor_List;
+                     N : Natural;
+                  begin
+                     D.Walls := D.Walls + 1;
+                     D.Solid_From := D.Walls;
+                     D.Wall (D.Walls) := Piece (-0.6, 0.6, 2.4, 2.6);
+                     Set_Drawn ([1 => D]);
+                     Floors_At (Integer (Float'Floor (Inside.X * 2.0)), Integer (Float'Floor (Inside.Y * 2.0)), N, Fl);
+                     if N /= 0 then
+                        Leaks := Leaks + 1;
+                     end if;
+                  end;
                   Set_Drawn ([1 => House (Door => False, Held => False, Slow => False)]);
                   if Plan (Outside, Inside).Result = Found then
                      Leaks := Leaks + 1;
@@ -708,6 +807,121 @@ begin
              "walled up, a way in is found all the same, through the wall: nobody is shut"
              & " in or out (" & Walled_Ways'Image & ")");
       Check (Leaks = 0, "and with walls that shut (a storehouse's), walled up, there is none (" & Leaks'Image & ")");
+   end;
+
+   ------------------------------------------------------------ ground nobody stands on
+   Put_Line ("a ledge three rows of block columns wide on a wall that runs aslant, and its cells shut:");
+   declare
+      --  The land steps up to the north-east across the lines Bx + By = const, from x + y = 56 m: the top two
+      --  metres over the meadow, and between x = 20 m and x = 44 m a ledge a metre up, the block columns of
+      --  three such rows, closed at its two ends by the top.  A ramp along the south edge goes up to the top.
+      --  A cell is half a metre square to the grid: with the ledge's rows one way on the cells, a cell of the
+      --  ledge has the top's cells on one side, a metre up, and on the other a cell with one block column of
+      --  the ledge among three of the meadow, which has no floor.  It is dropped onto and not left.
+      Stake  : constant Vec3 := P (10.0, 10.0);
+      L0     : Integer := 0;                              --  the ledge's first row
+      function Ledge (Bx, By : Integer) return Boolean is
+        (Bx + By in L0 .. L0 + 2 and then Bx in B (20.0) .. B (44.0) - 1);
+      function Shut_It (Cx, Cy : Integer) return Boolean is
+         N : Natural := 0;
+      begin
+         for K in 0 .. 3 loop
+            if Ledge (2 * Cx + K mod 2, 2 * Cy + K / 2) then
+               N := N + 1;
+            end if;
+         end loop;
+         return N >= 3;
+      end Shut_It;
+      procedure Make (First : Integer) is
+      begin
+         L0 := First;
+         Meadow;
+         for Bx in 0 .. W_B - 1 loop
+            for By in 0 .. W_B - 1 loop
+               if Bx + By >= L0 then
+                  for Z in Ground_Row .. Ground_Row + (if Ledge (Bx, By) then 3 else 7) loop
+                     Test_World.Set (Bx, By, Z, Dirt);
+                  end loop;
+               end if;
+            end loop;
+         end loop;
+         for Bx in B (44.0) .. B (56.0) - 1 loop          --  the ramp: a block up every metre, then level
+            for By in B (2.0) .. B (4.0) - 1 loop
+               for Z in Ground_Row .. Ground_Row + Integer'Min (7, (Bx - B (44.0)) / 4) loop
+                  Test_World.Set (Bx, By, Z, Dirt);
+               end loop;
+            end loop;
+         end loop;
+         Changed_World;
+      end Make;
+      --  (the cells with a block column of the ledge: those got to from the stake, those of them not got
+      --  back from, and those with a floor at the ledge's height)
+      procedure Scan (Spots, Pits, Floors : out Natural) is
+      begin
+         Spots := 0;
+         Pits := 0;
+         Floors := 0;
+         for Cx in B (18.0) / 2 .. B (46.0) / 2 loop
+            for Cy in B (10.0) / 2 .. B (38.0) / 2 loop
+               if (for some K in 0 .. 3 => Ledge (2 * Cx + K mod 2, 2 * Cy + K / 2)) then
+                  declare
+                     X : constant Float := (Float (Cx) + 0.5) * 0.5;
+                     Y : constant Float := (Float (Cy) + 0.5) * 0.5;
+                     Z : constant Float := Surface_Z (X, Y);
+                  begin
+                     if Z = Ground_M + 1.0 then
+                        Floors := Floors + 1;
+                     end if;
+                     if Z >= 0.0 and then Plan (Stake, (X, Y, Z)).Result = Found then
+                        Spots := Spots + 1;
+                        if Plan ((X, Y, Z), Stake).Result /= Found then
+                           Pits := Pits + 1;
+                        end if;
+                     end if;
+                  end;
+               end if;
+            end loop;
+         end loop;
+      end Scan;
+      type Counts is array (0 .. 1) of Natural;
+      Spots, Pits, Floors, Shut_Spots, Shut_Pits, Shut_Floors, Back_Spots, Back_Pits, Back_Floors : Counts := [others => 0];
+      Sent_Ok : Boolean := True;
+   begin
+      for Way in 0 .. 1 loop
+         Set_Shut (null);
+         Make (B (28.0) + B (28.0) + Way);
+         Scan (Spots (Way), Pits (Way), Floors (Way));
+         Set_Shut (Shut_It'Unrestricted_Access);
+         Forget;
+         Scan (Shut_Spots (Way), Shut_Pits (Way), Shut_Floors (Way));
+         --  (one sent to a place on the ledge: to the nearest floor, off it)
+         declare
+            Bx : constant Integer := B (30.0);
+            By : constant Integer := L0 + 1 - Bx;
+            R  : constant Route :=
+              Plan (Stake, ((Float (Bx) + 0.5) * 0.25, (Float (By) + 0.5) * 0.25, Ground_M + 1.0));
+         begin
+            Sent_Ok := Sent_Ok and then R.Result = Found and then R.N >= 1
+              and then R.Pts (R.N).P.Z /= Ground_M + 1.0;
+         end;
+         Set_Shut (null);
+         Forget;
+         Scan (Back_Spots (Way), Back_Pits (Way), Back_Floors (Way));
+      end loop;
+      Put_Line ("    the ledge's rows on the cells one way and the other: cells with a floor at its height"
+                & Floors (0)'Image & " and" & Floors (1)'Image & "; got to from the meadow" & Spots (0)'Image & " and"
+                & Spots (1)'Image & "; of those not got back from" & Pits (0)'Image & " and" & Pits (1)'Image);
+      Check (Pits (0) + Pits (1) > 0 and then (Pits (0) = 0 or else Pits (1) = 0),
+             "walked as its blocks lie, one way on the cells its ledge is dropped onto from the top and not left ("
+             & Natural'Image (Pits (0) + Pits (1)) & " cells), the other way it has no cell to stand on or is walked off");
+      Check (Shut_Pits (0) = 0 and then Shut_Pits (1) = 0 and then Shut_Floors (0) = 0 and then Shut_Floors (1) = 0,
+             "its cells shut (three of a cell's four block columns the ledge's): no floor at its height either way,"
+             & " none got to and not back (" & Shut_Pits (0)'Image & " and" & Shut_Pits (1)'Image & "; got to"
+             & Shut_Spots (0)'Image & " and" & Shut_Spots (1)'Image & ")");
+      Check (Sent_Ok, "one sent to a place on it is sent to the nearest floor, off it");
+      Check (Back_Floors = Floors and then Back_Spots = Spots and then Back_Pits = Pits,
+             "the reader taken away and the map read again: its floors as its blocks lie (" & Back_Floors (0)'Image
+             & " and" & Back_Floors (1)'Image & "), got to and not back from as before");
    end;
 
    ------------------------------------------------------------ 11. seed 1

@@ -3,6 +3,16 @@ procedure Think_Cook (I : Positive; Topping_Up : Boolean) is
    M : Member renames Band (I);
    Want_Cook : constant Boolean := Pot_Stew < Pot_Low or else Pot_Raw > 0;
    Can_Cook  : constant Boolean := Pot_Raw > 0 or else Stew_Stock > 0;
+
+   --  There is one cooking position at the camp. A cook claims it on
+   --  the way to fetch a portion or stir. The task itself is the claim,
+   --  so interruption and reload cannot strand a separate reservation.
+   function Pot_Taken return Boolean is
+     (for some J in 1 .. N_Members =>
+        J /= I and then not Band (J).Is_Dead and then Band (J).Job = Cook
+        and then (Band (J).State = Cooking
+                  or else (Band (J).Use_For = For_Pot
+                           and then (Band (J).Carried > 0 or else Band (J).State in To_Take | Taking | To_Camp))));
 begin
    if not Camp_Set then
       M.Use_For := For_Store;
@@ -65,7 +75,7 @@ begin
          return;
       end if;
    end if;
-   if Want_Cook and then Can_Cook then
+   if Want_Cook and then Can_Cook and then not Pot_Taken then
       if not Labour_On and then not Fuel_Ok then
          if Free_Stock (Wood) > 0 and then Go_Take (I, Wood, 1, For_Fire) then
             return;
@@ -77,13 +87,9 @@ begin
          M.State := Idle;
          return;
       end if;
-      declare
-         K : constant Item_Kind := Next_Ingredient;
-      begin
-         if K /= Nothing and then Go_Take (I, K, Positive'Min (Ingredient_Count (K), Usable (K)), For_Pot) then
-            return;
-         end if;
-      end;
+      if Fetch_Ingredient (I) then
+         return;
+      end if;
       if Pot_Raw > 0 and then Go_Stir (I) then
          return;
       end if;
@@ -99,6 +105,16 @@ begin
             return;
          end if;
       end if;
+   end if;
+   --  Keep the ladle while a stockhand has the next ingredient.
+   --  Check the live claim again before leaving to forage.
+   if Task_Tools and then M.Gear (EQ.Ladle) and then Pot_Stew < Pot_Low and then Pot_Raw = 0
+     and then not Pot_Taken and then Camp_Delivery (For_Pot)
+   then
+      M.State := Idle;
+      M.Why := Ingredients_Coming;
+      M.Wait := 1.0;
+      return;
    end if;
    --  nothing to cook: out gathering till there is, unless the pot is full
    M.Use_For := For_Store;

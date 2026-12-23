@@ -51,8 +51,7 @@ package Castle.Cutaway is
    Wall_M     : constant := 0.27;   --  a wall is this thick from its outer side in (a block, and a little)
    Face_Lo    : constant := 0.05;   --  a wall begins to clear when its outward side faces the eye this squarely
    Face_Hi    : constant := 0.30;   --  (the cosine, level), and is clear from here: edge-on it stands whole
-   Max_Roofs  : constant := 48;     --  cleared or clearing at once: every house a colony can have
-                                    --  (Castle.Colony.Max_Houses; the shader's arrays are this long)
+   Max_Roofs  : constant := 57;     --  48 houses, two stable sheds and seven tent pitches
 
    type Roof is record
       Id     : Positive := 1;                 --  whose (a house's number): a roof keeps its fade by it
@@ -127,6 +126,9 @@ package Castle.Cutaway is
    --  the wall faces the eye squarely (Face_Hi), fading to whole edge-on
    --  (Face_Lo).
    function Wall_Cover_At (X, Y, Z : Float) return Float;
+   function Piece_Cover (Id : Positive; A, B : Vec3) return Float;
+   --  A diagonal wall lies inside the four main walls. Its endpoints
+   --  are already turned into the world, as they are drawn.
    --  The least over every house shown, from where the eye was at the last
    --  Follow (Eye_Now).
    function Eye_Now return Vec3;

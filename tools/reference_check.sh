@@ -68,6 +68,23 @@
 # And again the same night for generator 16 (a tree's trunk goes down through
 # a boulder to the ground, the rock giving way round it): each scene set as it
 # was; one log did not move at all, seven ended otherwise.
+# And all eight with --no-slower-hunger --no-fuller-stew: since 2026-11-30 (his "decrease the amount of hunger
+# over time, increase the amount of hunger recovered from eating cooked food") a belly empties three quarters
+# as fast and a point of stew fills it half as much again, and these are the band as hungry as it was.
+# And with --no-eat-ahead: since 2026-12-01 (his "hunger buffer") a member getting hungry goes for stew at its
+# next break, and these are the band eating only once hungry, as it did.
+# And with --no-path-pull: since 2026-12-05 (his "instead of taking the path, they take a direct route") the
+# band's ways are chosen with a laid path's going reckoned half as fast again, and these are ways chosen by
+# their time alone, as they were.
+# And with --no-build-drawn: since 2026-12-06 (his "build it") a building at 45 degrees is built from where
+# it is drawn, and these are its builders going by its blocks as they stand, as they did.
+# And with --no-path-verge: since 2026-12-06 (his "a binding doctrine") the ground between a path and a zone
+# beside it is laid with the path, and these are that ground left as it lay.
+# And with --no-bed-free: since 2026-12-06 whoever a cart set down shuts in is stood on ground with a way
+# home, and these leave them, as before.
+# And all eight with --no-pile-flat (in tools/reference_run.sh's base line, beside --no-steep-refuse): since
+# 2026-12-11 (his "The stockpiles are to be flattened now") a stockpile is made one level where it is put
+# down, and these are the stockpile stepped, each place by itself, as it was.
 # A change that is not about the colony's behaviour must leave all eight passing.
 #   tools/reference_check.sh      (about ninety seconds; exits 1 on any difference)
 cd "$(dirname "$0")/.." || exit 1
@@ -82,12 +99,12 @@ same() {  # LOG WHAT OPTIONS...
     echo "FAIL: the reference run differs: $what"; FAIL=1
   fi
 }
-same reference_run_herds_flight.txt "without beds is the herds' flight log" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes
-same reference_run_hands_level.txt "with the herds as they were is the hands and levelling log" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter
-same reference_run_paths_reach.txt "with all hands at extra tasks and no levelling is the paths and reach log" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --all-hands --no-level
-same reference_run_camp_zones.txt "and with the paths laid as they were marked is the camp and zones log" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --all-hands --no-level --paths-built
-same reference_run_stage5c.txt "with the band's labour off is stage 5c's" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --no-labour
-same reference_run_stage5b.txt "and without the demand chain is stage 5b's" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --no-labour --no-demand
-same reference_run_stage5a.txt "and without skills either is stage 5a's" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --no-labour --no-demand --no-skills
-same reference_run_stage6.txt "with housing marked along a path west, and a porter for a hunter, is stage 6's" --path 1176 1076 1140 1076 --housing 1141 1077 1167 1087 --housing 1141 1075 1175 1065 --porters 1 --hunters 1 --stockpile 1180 1077 1190 1082 --no-top-cut
+same reference_run_herds_flight.txt "without beds is the herds' flight log" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --no-slower-hunger --no-fuller-stew --no-eat-ahead --no-path-pull --no-build-drawn --no-path-verge --no-bed-free --no-stable-walls
+same reference_run_hands_level.txt "with the herds as they were is the hands and levelling log" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --no-slower-hunger --no-fuller-stew --no-eat-ahead --no-path-pull --no-build-drawn --no-path-verge --no-bed-free --no-stable-walls
+same reference_run_paths_reach.txt "with all hands at extra tasks and no levelling is the paths and reach log" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --all-hands --no-level --no-slower-hunger --no-fuller-stew --no-eat-ahead --no-path-pull --no-build-drawn --no-path-verge --no-bed-free --no-stable-walls
+same reference_run_camp_zones.txt "and with the paths laid as they were marked is the camp and zones log" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --all-hands --no-level --paths-built --no-slower-hunger --no-fuller-stew --no-eat-ahead --no-path-pull --no-build-drawn --no-path-verge --no-bed-free --no-stable-walls
+same reference_run_stage5c.txt "with the band's labour off is stage 5c's" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --no-labour --no-slower-hunger --no-fuller-stew --no-eat-ahead --no-path-pull --no-build-drawn --no-path-verge --no-bed-free --no-stable-walls
+same reference_run_stage5b.txt "and without the demand chain is stage 5b's" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --no-labour --no-demand --no-slower-hunger --no-fuller-stew --no-eat-ahead --no-path-pull --no-build-drawn --no-path-verge --no-bed-free --no-stable-walls
+same reference_run_stage5a.txt "and without skills either is stage 5a's" --no-beds --pace 1 --no-cook-hold --no-curing --no-path-holes --deer-scatter --no-labour --no-demand --no-skills --no-slower-hunger --no-fuller-stew --no-eat-ahead --no-path-pull --no-build-drawn --no-path-verge --no-bed-free --no-stable-walls
+same reference_run_stage6.txt "with housing marked along a path west, and a porter for a hunter, is stage 6's" --path 1176 1076 1140 1076 --housing 1141 1077 1167 1087 --housing 1141 1075 1175 1065 --porters 1 --hunters 1 --stockpile 1180 1077 1190 1082 --no-top-cut --no-slower-hunger --no-fuller-stew --no-eat-ahead --no-path-pull --no-build-drawn --no-path-verge --no-bed-free --no-stable-walls
 exit $FAIL

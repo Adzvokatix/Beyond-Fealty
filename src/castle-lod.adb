@@ -8,6 +8,9 @@ package body Castle.Lod is
 
    use Castle.Mesher;
 
+   function Group_Of (Q : Quad) return Draw_Group is
+     (if Is_Half_Block (Q.W0) then Bank_Group else Integer (Shift_Right (Q.W0, 25) and 7));
+
    function Occ (M : Material) return Boolean is (M /= Air and then M /= Water) with Inline;
 
    subtype Thin is Material
@@ -72,17 +75,19 @@ package body Castle.Lod is
          return Water;
       elsif N_Thin >= 2 then
          return Most (K, 0, 7, True);
+      elsif Full_Trees and then N_Occ = 3 and then (for all M of K => M in Air | Crown) then
+         return Most (K, 0, 7, False);
       else
          return Air;
       end if;
    end Parent;
 
    --  A stack's blocks in rows B_Lo .. B_Hi (B_Lo even, B_Hi odd), by halves into Dst.
-   procedure From_Blocks (Work : Stack_Work; B_Lo, B_Hi : Integer; Dst : in out Mip) is
+   procedure From_Blocks (Work : Stack_Work; Region : Stack_Region; B_Lo, B_Hi : Integer; Dst : in out Mip) is
       K : Kids;
    begin
-      for X in 0 .. Chunk_B / 2 - 1 loop
-         for Y in 0 .. Chunk_B / 2 - 1 loop
+      for X in Region.X_Lo / 2 .. Region.X_Hi / 2 loop
+         for Y in Region.Y_Lo / 2 .. Region.Y_Hi / 2 loop
             for Z in B_Lo / 2 .. B_Hi / 2 loop
                for I in K'Range loop
                   K (I) := Seen (Seen_Mat (Work.G (2 * X + I mod 2, 2 * Y + (I / 2) mod 2, 2 * Z + I / 4)));
@@ -93,12 +98,12 @@ package body Castle.Lod is
       end loop;
    end From_Blocks;
 
-   --  Src, N cells a side in rows Lo .. Hi (Lo even, Hi odd), by halves into Dst.
-   procedure Halve (Src : Mip; N : Positive; Lo, Hi : Integer; Dst : in out Mip) is
+   --  Src in rows Lo .. Hi (Lo even, Hi odd), by halves into cells of Size blocks.
+   procedure Halve (Src : Mip; Region : Stack_Region; Size : Positive; Lo, Hi : Integer; Dst : in out Mip) is
       K : Kids;
    begin
-      for X in 0 .. N / 2 - 1 loop
-         for Y in 0 .. N / 2 - 1 loop
+      for X in Region.X_Lo / Size .. Region.X_Hi / Size loop
+         for Y in Region.Y_Lo / Size .. Region.Y_Hi / Size loop
             for Z in Lo / 2 .. Hi / 2 loop
                for I in K'Range loop
                   K (I) := Src (2 * X + I mod 2, 2 * Y + (I / 2) mod 2, 2 * Z + I / 4);
@@ -149,7 +154,8 @@ package body Castle.Lod is
 
    procedure Mesh_Cells
      (S : Scratch; Z_Lo, Z_Hi : Integer; West, East, South, North : Edge_Tops;
-      M : out Castle.Mesher.Mesh; With_AO : Boolean := True)
+      M : out Castle.Mesher.Mesh; With_AO : Boolean := True;
+      Neighbour : access function (X, Y, Z : Integer) return Material := null)
    is
       Solid_B, Water_B : Buffer;
       Top : Column_Rows;                    --  each column's highest cell that is something (Z_Lo - 1: none)
@@ -175,7 +181,7 @@ package body Castle.Lod is
          end;
       end Cell;
 
-      procedure Emit (Face, X, Y, Z, Wd, Ht : Integer; Mt : Material; Ao : Unsigned_32) is
+      procedure Emit (Face, X, Y, Z, Wd, Ht : Integer; Mt : Material; Ao : Unsigned_32; Framed : Boolean) is
          Q : constant Quad :=
            (W0 => Unsigned_32 (X)
                   or Shift_Left (Unsigned_32 (Y), 5)
@@ -184,6 +190,7 @@ package body Castle.Lod is
                   or Shift_Left (Unsigned_32 (Face), 25),
             W1 => Unsigned_32 (Ht - 1)
                   or Shift_Left (Unsigned_32 (Material'Pos (Mt)), 8)
+                  or (if Framed then Frame_Bit else 0)
                   or Shift_Left (Ao, 16));
       begin
          if Mt = Water then
@@ -192,6 +199,18 @@ package body Castle.Lod is
             Push (Solid_B, Q);
          end if;
       end Emit;
+
+      procedure Emit_Half (X, Y, Face, Row, Corner : Natural; Kind : Material) is
+      begin
+         Push (Solid_B, Half_Face (X, Y, Face, Row, Corner, Kind));
+      end Emit_Half;
+
+      function Bank_Cell (X, Y, Z : Integer) return Material is
+        (if Neighbour /= null and then (X not in 0 .. Chunk_B - 1 or else Y not in 0 .. Chunk_B - 1)
+         then Neighbour (X, Y, Z) else Cell (X, Y, Z));
+
+      procedure Finish_Bank is new Fill_Bank (Bank_Cell, Emit_Half);
+      Filled_High : Integer := Z_Hi;
 
       type Mask_Grid is array (0 .. Chunk_B - 1, 0 .. Integer'Max (Chunk_B, Vz) - 1) of Unsigned_32;
       Mask : Mask_Grid;
@@ -278,6 +297,7 @@ package body Castle.Lod is
                                          and then Mb not in Daub | Log | Thatch | Plank)
                               then
                                  Key := Unsigned_32 (Material'Pos ((if Mb = Deep then Granite else Mb))) + 1
+                                   + (if S.Has_Frame and then S.Framed (X, Y, Z) then 128 else 0)
                                    + Shift_Left ((if With_AO and then not Occ (Mn)
                                                   then Corners (X + Dx, Y + Dy, Z + Dz) else 255), 8);
                               end if;
@@ -325,7 +345,8 @@ package body Castle.Lod is
                                     (if D = 0 then Sl else U),
                                     (if D = 0 then U elsif D = 1 then Sl else V),
                                     (if D = 2 then Sl else Z_Lo + V),
-                                    Wd, Ht, Material'Val (Integer (Key and 255) - 1), Shift_Right (Key, 8) and 255);
+                                    Wd, Ht, Material'Val (Integer (Key and 127) - 1),
+                                    Shift_Right (Key, 8) and 255, (Key and 128) /= 0);
                               U := U + Wd;
                            end;
                         end if;
@@ -336,11 +357,24 @@ package body Castle.Lod is
          end;
       end loop;
 
+      --  Keep the six directional runs contiguous. Inserting walls
+      --  among the tops shifts every range used by the far-view culler.
+      if Half_Blocks then
+         for X in 0 .. Chunk_B - 1 loop
+            for Y in 0 .. Chunk_B - 1 loop
+               for Z in Z_Lo .. Top (X, Y) loop
+                  if S.C (X, Y, Z) in Bedrock .. Clay | Footpath | Fieldstone and then Cell (X, Y, Z + 1) = Air then
+                     Finish_Bank (X, Y, Z + 1, Filled_High);
+                  end if;
+               end loop;
+            end loop;
+         end loop;
+      end if;
       M.Cast := Solid_B.Count;
       M.Solid := Take (Solid_B);
       M.Water := Take (Water_B);
       M.Z_Lo := Z_Lo;
-      M.Z_Hi := Z_Hi;
+      M.Z_Hi := Filled_High;
    end Mesh_Cells;
 
    ------------------------------------------------------------------ a tile
@@ -368,69 +402,150 @@ package body Castle.Lod is
         ((Castle.Geology.Surface_B
             (W, Integer'Max (0, Integer'Min (Size_B - 1, Bx)), Integer'Max (0, Integer'Min (Size_B - 1, By))) + Cb / 2)
          / Cb);
+
+      --  A bank must see the same material on either side of a tile
+      --  boundary. Reduce a neighbouring stack just like a local one,
+      --  without adding its frame flags or edits to this tile.
+      procedure Reduce_Stack (SX, SY : Integer; Lo, Hi : out Integer) is
+         CX   : constant Integer := TX * N + SX;
+         CY   : constant Integer := TY * N + SY;
+         Local : constant Boolean := SX in 0 .. N - 1 and then SY in 0 .. N - 1;
+         Changed : constant Boolean := Castle.Edits.Generation (CX, CY) > 0;
+         --  On an unedited neighbour only the one cell touching this
+         --  tile is needed in each direction outside the tile.
+         Region : constant Stack_Region :=
+           (if Local or else Changed then Whole_Stack
+            else (X_Lo => (if SX < 0 then Chunk_B - Cb else 0),
+                  X_Hi => (if SX = N then Cb - 1 else Chunk_B - 1),
+                  Y_Lo => (if SY < 0 then Chunk_B - Cb else 0),
+                  Y_Hi => (if SY = N then Cb - 1 else Chunk_B - 1)));
+         B_Lo : Integer := Height_B;
+         B_Hi : Integer := 0;
+      begin
+         Generate (W, CX, CY, Work.all, Region => Region, Grow => Grow_Tree'Access);
+         if Changed then
+            declare
+               Rim      : Castle.Edits.Rim_Access;
+               Found    : Boolean;
+               procedure Mark (X, Y, Z : Integer) is
+               begin
+                  S.Framed (SX * Cn + X / Cb, SY * Cn + Y / Cb, Z / Cb) := True;
+               end Mark;
+               Gen      : Natural;
+               Old_Skin : constant Skin_Grid := Work.Skin;
+            begin
+               Castle.Edits.Apply (CX, CY, Work, Gen, Rim);
+               Deepen (W, CX, CY, Work.all, Old_Skin);
+               Castle.Edits.Free (Rim);
+               if Local then
+                  Castle.Edits.Apply_Frame (CX, CY, Work, Alone => False, Found => Found, Mark => Mark'Access);
+                  S.Has_Frame := S.Has_Frame or Found;
+                  Edited := True;
+               else
+                  Castle.Edits.Apply_Frame (CX, CY, Work, Alone => False, Found => Found);
+               end if;
+            end;
+         end if;
+         if Local and then Times /= null then
+            Lap (Times.Generate);
+         end if;
+         for I in Region.X_Lo / Blocks_Per_Meter .. Region.X_Hi / Blocks_Per_Meter loop
+            for J in Region.Y_Lo / Blocks_Per_Meter .. Region.Y_Hi / Blocks_Per_Meter loop
+               B_Lo := Integer'Min (B_Lo, Work.Skin (I, J) * Blocks_Per_Meter);
+            end loop;
+         end loop;
+         B_Lo := Integer'Max (0, B_Lo);
+         for X in Region.X_Lo .. Region.X_Hi loop
+            for Y in Region.Y_Lo .. Region.Y_Hi loop
+               for Z in reverse B_Lo .. Work.Air_From - 1 loop
+                  if Seen_Mat (Work.G (X, Y, Z)) /= Air then
+                     B_Hi := Integer'Max (B_Hi, Z);
+                     exit;
+                  end if;
+               end loop;
+            end loop;
+         end loop;
+         B_Hi := Integer'Max (B_Hi, B_Lo);
+         --  (whole cells of the level made)
+         B_Lo := (B_Lo / Cb) * Cb;
+         B_Hi := Integer'Min (Height_B - 1, (B_Hi / Cb) * Cb + Cb - 1);
+         From_Blocks (Work.all, Region, B_Lo, B_Hi, S.A);
+         Lo := B_Lo / 2;
+         Hi := B_Hi / 2;
+         for Step in 2 .. L loop
+            if Step mod 2 = 0 then
+               Halve (S.A, Region, 2 ** Step, Lo, Hi, S.B);
+            else
+               Halve (S.B, Region, 2 ** Step, Lo, Hi, S.A);
+            end if;
+            Lo := Lo / 2;
+            Hi := Hi / 2;
+         end loop;
+      end Reduce_Stack;
+
+      function Reduced (I, J, Z : Integer) return Material is
+        (if L mod 2 = 1 then S.A (I, J, Z) else S.B (I, J, Z));
+
+      --  Keep just the outer row of cells, including the four corners.
+      --  Fill it a stack at a time, only where a notch reaches the rim.
+      type Cell_Column is array (0 .. Rows_Most - 1) of Material;
+      type Rim_Column is record
+         Lo, Hi : Integer := -1;
+         Cells  : Cell_Column;
+      end record;
+      Stride : constant := Chunk_B + 2;
+      Rim : array (0 .. 4 * Stride - 1) of Rim_Column;
+
+      function Rim_Index (X, Y : Integer) return Natural is
+        (if X < 0 then Y + 1 elsif X >= Chunk_B then Stride + Y + 1
+         elsif Y < 0 then 2 * Stride + X + 1 else 3 * Stride + X + 1);
+
+      function Neighbour (X, Y, Z : Integer) return Material is
+         Col : Rim_Column renames Rim (Rim_Index (X, Y));
+      begin
+         if Col.Lo < 0 then
+            declare
+               SX : constant Integer := Floor_Div (X, Cn);
+               SY : constant Integer := Floor_Div (Y, Cn);
+               Lo, Hi : Integer;
+            begin
+               if TX * N + SX not in 0 .. Chunks_XY - 1 or else TY * N + SY not in 0 .. Chunks_XY - 1 then
+                  return Air;
+               end if;
+               Reduce_Stack (SX, SY, Lo, Hi);
+               for I in Integer'Max (-1, SX * Cn) .. Integer'Min (Chunk_B, (SX + 1) * Cn - 1) loop
+                  for J in Integer'Max (-1, SY * Cn) .. Integer'Min (Chunk_B, (SY + 1) * Cn - 1) loop
+                     declare
+                        C : Rim_Column renames Rim (Rim_Index (I, J));
+                     begin
+                        C.Lo := Lo;
+                        C.Hi := Hi;
+                        for K in Lo .. Hi loop
+                           C.Cells (K) := Reduced (I mod Cn, J mod Cn, K);
+                        end loop;
+                     end;
+                  end loop;
+               end loop;
+            end;
+         end if;
+         return (if Z < Col.Lo then Deep elsif Z > Col.Hi then Air else Col.Cells (Z));
+      end Neighbour;
    begin
       Edited := False;
+      if S.Has_Frame then
+         S.Framed := [others => [others => [others => False]]];
+         S.Has_Frame := False;
+      end if;
       for SY in 0 .. N - 1 loop
          for SX in 0 .. N - 1 loop
             declare
-               CX   : constant Integer := TX * N + SX;
-               CY   : constant Integer := TY * N + SY;
-               B_Lo : Integer := Height_B;
-               B_Hi : Integer := 0;
-               Lo, Hi : Integer;           --  the stack's rows at the level in hand
+               Lo, Hi : Integer;
             begin
-               Generate (W, CX, CY, Work.all);
-               if Castle.Edits.Generation (CX, CY) > 0 then
-                  declare
-                     Rim      : Castle.Edits.Rim_Access;
-                     Gen      : Natural;
-                     Old_Skin : constant Skin_Grid := Work.Skin;
-                  begin
-                     Castle.Edits.Apply (CX, CY, Work, Gen, Rim);
-                     Deepen (W, CX, CY, Work.all, Old_Skin);
-                     Castle.Edits.Free (Rim);
-                     Edited := True;
-                  end;
-               end if;
-               if Times /= null then
-                  Lap (Times.Generate);
-               end if;
-               for I in Brick_Index loop
-                  for J in Brick_Index loop
-                     B_Lo := Integer'Min (B_Lo, Work.Skin (I, J) * Blocks_Per_Meter);
-                  end loop;
-               end loop;
-               B_Lo := Integer'Max (0, B_Lo);
-               for X in 0 .. Chunk_B - 1 loop
-                  for Y in 0 .. Chunk_B - 1 loop
-                     for Z in reverse B_Lo .. Work.Air_From - 1 loop
-                        if Seen_Mat (Work.G (X, Y, Z)) /= Air then
-                           B_Hi := Integer'Max (B_Hi, Z);
-                           exit;
-                        end if;
-                     end loop;
-                  end loop;
-               end loop;
-               B_Hi := Integer'Max (B_Hi, B_Lo);
-               --  (whole cells of the level made)
-               B_Lo := (B_Lo / Cb) * Cb;
-               B_Hi := Integer'Min (Height_B - 1, (B_Hi / Cb) * Cb + Cb - 1);
-               From_Blocks (Work.all, B_Lo, B_Hi, S.A);
-               Lo := B_Lo / 2;
-               Hi := B_Hi / 2;
-               for Step in 2 .. L loop
-                  if Step mod 2 = 0 then
-                     Halve (S.A, Chunk_B / 2 ** (Step - 1), Lo, Hi, S.B);
-                  else
-                     Halve (S.B, Chunk_B / 2 ** (Step - 1), Lo, Hi, S.A);
-                  end if;
-                  Lo := Lo / 2;
-                  Hi := Hi / 2;
-               end loop;
+               Reduce_Stack (SX, SY, Lo, Hi);
                for I in 0 .. Cn - 1 loop
                   for J in 0 .. Cn - 1 loop
                      for Z in Lo .. Hi loop
-                        S.C (SX * Cn + I, SY * Cn + J, Z) := (if L mod 2 = 1 then S.A (I, J, Z) else S.B (I, J, Z));
+                        S.C (SX * Cn + I, SY * Cn + J, Z) := Reduced (I, J, Z);
                      end loop;
                      S.Lo (SX * Cn + I, SY * Cn + J) := Lo;
                      S.Hi (SX * Cn + I, SY * Cn + J) := Hi;
@@ -466,7 +581,7 @@ package body Castle.Lod is
             North (K) := Edge_Top (X0 + K * Cb + Cb / 2, Y0 + Chunk_B * Cb + Cb / 2);
          end loop;
       end;
-      Mesh_Cells (S, Z_Lo, Z_Hi, West, East, South, North, M, With_AO);
+      Mesh_Cells (S, Z_Lo, Z_Hi, West, East, South, North, M, With_AO, Neighbour'Access);
       if Times /= null then
          Lap (Times.Mesh);
       end if;

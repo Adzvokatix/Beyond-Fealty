@@ -7,6 +7,8 @@ package body Castle.Edits is
 
    package Maps is new Ada.Containers.Ordered_Maps (Unsigned_64, Block);
 
+   package Beds is new Ada.Containers.Ordered_Maps (Unsigned_64, Ridge_Grid);
+
    Local_Bits : constant := 20;                         --  Z 10 bits, Y 5, X 5
    Local_Span : constant Unsigned_64 := 2 ** Local_Bits;
    Brick_Bits : constant := 14;                         --  K 8 bits (metres), J 3, I 3
@@ -37,6 +39,12 @@ package body Castle.Edits is
 
    protected Store is
       procedure Set (Bx, By, Bz : Integer; B : Block);
+      procedure Set_Frame (Bx, By, Bz : Integer; B : Block);
+      procedure Set_Ridge (X, Y : Integer; Rise : Ridge_Lift);
+      function Frame_At (Bx, By, Bz : Integer) return Block;
+      procedure Apply_Frame
+        (CX, CY : Integer; Work : Stack_Work_Access; Alone : Boolean; Found : out Boolean;
+         Mark : access procedure (X, Y, Z : Integer) := null);
       procedure Set_Brick (Bx, By, Bz : Integer; M : Material);
       procedure Find (Bx, By, Bz : Integer; B : out Block; Found : out Boolean);
       procedure Gen_Of (CX, CY : Integer; G : out Natural);
@@ -47,6 +55,8 @@ package body Castle.Edits is
       procedure Restore (E : Saved_Array);
    private
       M    : Maps.Map;                  --  block edits
+      Frames : Maps.Map;
+      Ridges : Beds.Map;
       K    : Maps.Map;                  --  brick edits (Block.Mat; State unused)
       Gens : Gen_Access := new Gen_Grid'(others => (others => 0));
    end Store;
@@ -80,6 +90,94 @@ package body Castle.Edits is
             Touch (Bx, By);
          end if;
       end Set;
+
+      procedure Set_Ridge (X, Y : Integer; Rise : Ridge_Lift) is
+      begin
+         if X not in 0 .. Size_B or else Y not in 0 .. Size_B then
+            return;
+         end if;
+         for I in Integer'Max (0, X - 1) / Chunk_B .. Integer'Min (Size_B - 1, X) / Chunk_B loop
+            for J in Integer'Max (0, Y - 1) / Chunk_B .. Integer'Min (Size_B - 1, Y) / Chunk_B loop
+               declare
+                  Key : constant Unsigned_64 := Stack_Key (I, J);
+                  C : Beds.Cursor := Ridges.Find (Key);
+               begin
+                  if not Beds.Has_Element (C) and then Rise /= 0 then
+                     Ridges.Insert (Key, Ridge_Grid'[others => [others => 0]]);
+                     C := Ridges.Find (Key);
+                  end if;
+                  if Beds.Has_Element (C) then
+                     declare
+                        Old : Unsigned_8 renames Ridges (C) (X - I * Chunk_B, Y - J * Chunk_B);
+                     begin
+                        if Old /= Rise then
+                           Old := Rise;
+                           Gens (I, J) := Gens (I, J) + 1;
+                        end if;
+                     end;
+                  end if;
+               end;
+            end loop;
+         end loop;
+      end Set_Ridge;
+
+      procedure Set_Frame (Bx, By, Bz : Integer; B : Block) is
+      begin
+         if Bx in 0 .. Size_B - 1 and then By in 0 .. Size_B - 1 and then Bz in 0 .. Height_B - 1 then
+            if B.Mat = Air then
+               Frames.Exclude (Key_Of (Bx, By, Bz));
+            else
+               Frames.Include (Key_Of (Bx, By, Bz), B);
+            end if;
+            --  Frame meshes have open rims. Only this stack changes.
+            Gens (Bx / Chunk_B, By / Chunk_B) := Gens (Bx / Chunk_B, By / Chunk_B) + 1;
+         end if;
+      end Set_Frame;
+
+      function Frame_At (Bx, By, Bz : Integer) return Block is
+         C : Maps.Cursor;
+      begin
+         if Bx in 0 .. Size_B - 1 and then By in 0 .. Size_B - 1 and then Bz in 0 .. Height_B - 1 then
+            C := Frames.Find (Key_Of (Bx, By, Bz));
+            if Maps.Has_Element (C) then
+               return Maps.Element (C);
+            end if;
+         end if;
+         return Air_Block;
+      end Frame_At;
+
+      procedure Apply_Frame
+        (CX, CY : Integer; Work : Stack_Work_Access; Alone : Boolean; Found : out Boolean;
+         Mark : access procedure (X, Y, Z : Integer) := null) is
+         Base : constant Unsigned_64 := Shift_Left (Stack_Key (CX, CY), Local_Bits);
+         C    : Maps.Cursor := Frames.Ceiling (Base);
+      begin
+         Found := Maps.Has_Element (C) and then Maps.Key (C) < Base + Local_Span;
+         if not Found then
+            return;
+         end if;
+         if Alone then
+            Work.G := [others => [others => [others => Air_Block]]];
+            Work.Skin := [others => [others => Height_M - 1]];
+            Work.Air_From := 0;
+         end if;
+         while Maps.Has_Element (C) and then Maps.Key (C) < Base + Local_Span loop
+            declare
+               L : constant Integer := Integer (Maps.Key (C) and (Local_Span - 1));
+               X : constant Integer := L mod 32;
+               Y : constant Integer := (L / 32) mod 32;
+               Z : constant Integer := L / 1024;
+            begin
+               Work.G (X, Y, Z) := Maps.Element (C);
+               if Mark /= null and then Seen_Mat (Work.G (X, Y, Z)) /= Air then
+                  Mark (X, Y, Z);
+               end if;
+               Work.Skin (X / 4, Y / 4) := Integer'Min (Work.Skin (X / 4, Y / 4), Z / 4);
+               Work.Air_From := Integer'Max (Work.Air_From, Z + 1);
+            end;
+            Maps.Next (C);
+         end loop;
+      end Apply_Frame;
 
       procedure Set_Brick (Bx, By, Bz : Integer; M : Material) is
          X0 : constant Integer := Bx - Bx mod 4;
@@ -157,6 +255,15 @@ package body Castle.Edits is
       begin
          Gen := Gens (CX, CY);
          Rim := null;
+         if not Ridges.Is_Empty then
+            declare
+               C : constant Beds.Cursor := Ridges.Find (Stack_Key (CX, CY));
+            begin
+               if Beds.Has_Element (C) then
+                  Work.Ridges := Beds.Element (C);
+               end if;
+            end;
+         end if;
          --  Whole bricks first; block edits after them are finer and win.
          while Maps.Has_Element (KC) and then Maps.Key (KC) < KBase + Brick_Span loop
             declare
@@ -293,6 +400,17 @@ package body Castle.Edits is
             Maps.Next (C);
          end loop;
          M.Clear;
+         C := Frames.First;
+         while Maps.Has_Element (C) loop
+            declare
+               SK : constant Integer := Integer (Shift_Right (Maps.Key (C), Local_Bits));
+            begin
+               Gens (SK / Chunks_XY, SK mod Chunks_XY) := Gens (SK / Chunks_XY, SK mod Chunks_XY) + 1;
+            end;
+            Maps.Next (C);
+         end loop;
+         Frames.Clear;
+         Ridges.Clear;
       end Clear;
 
       procedure Size (N : out Natural) is
@@ -347,10 +465,29 @@ package body Castle.Edits is
 
    end Store;
 
+   procedure Set_Ridge (X, Y : Integer; Rise : Ridge_Lift) is
+   begin
+      Store.Set_Ridge (X, Y, Rise);
+   end Set_Ridge;
+
    procedure Set (Bx, By, Bz : Integer; B : Block) is
    begin
       Store.Set (Bx, By, Bz, B);
    end Set;
+
+   procedure Set_Frame (Bx, By, Bz : Integer; B : Block) is
+   begin
+      Store.Set_Frame (Bx, By, Bz, B);
+   end Set_Frame;
+
+   function Frame_At (Bx, By, Bz : Integer) return Block is (Store.Frame_At (Bx, By, Bz));
+
+   procedure Apply_Frame
+     (CX, CY : Integer; Work : Stack_Work_Access; Alone : Boolean; Found : out Boolean;
+      Mark : access procedure (X, Y, Z : Integer) := null) is
+   begin
+      Store.Apply_Frame (CX, CY, Work, Alone, Found, Mark);
+   end Apply_Frame;
 
    function Find (Bx, By, Bz : Integer; B : out Block) return Boolean is
       Found : Boolean;

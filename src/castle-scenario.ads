@@ -7,6 +7,7 @@ with Castle.Bodies;
 --  a scripted start is the same colony in both.
 --
 --    --stake X Y            the homestake (everything below needs it)
+--    --households           27 at the stake, five families, one kit cart and automatic opening jobs
 --    --band N               how many arrive (Castle.Colony.Arrivals: 13; 6 until 2026-11-17)
 --    --path X0 Y0 X1 Y1     a footpath (up to 16), planned: the band lays it
 --    --paths-built          those paths laid on the spot
@@ -25,8 +26,9 @@ with Castle.Bodies;
 --    --job I JOB            member I's job (gatherer, forester, porter, hunter, cook, none), after
 --                           the counts above
 --    --supply KIND N        N of it in the stockpiles at the start
---    --reserve wood|straw|meat|vegetables N   a surplus to keep (--wood-reserve N is the first)
+--    --reserve wood|straw|meat|vegetables|apples|grain N   a surplus to keep (--wood-reserve N is the first)
 --    --winter-store DAYS    days of food to keep for winter
+--    --no-farm-pots         use roots and fruit before grain, even with a farmstead
 --    --no-demand            the colony as before the demand chain: gatherers never stop, hunters
 --                           go by the meat reserve alone, wood has no limit unless a reserve is
 --                           given (a colony loaded from a save keeps the switch it was saved with)
@@ -90,8 +92,66 @@ with Castle.Bodies;
 --    --no-strip-wait        a column of two sides' strips, beyond a corner of a square's floor, walled by whichever
 --                           side's path is laid first, as before 2026-11-22, later (now it waits for both:
 --                           Castle.Colony.Set_Strip_Wait)
+--    --no-pile-ring         a stockpile put down whole with the path along its front alone, as before 2026-12-10
+--                           (now with a pathway round its perimeter: Castle.Colony.Set_Pile_Ring)
+--    --no-pile-purpose      no stockpile is designated for a purpose, as before 2026-12-10 (a lumber yard:
+--                           Castle.Colony.Set_Pile_Purpose)
+--    --no-node-stores       allow mixed loads at designated piles and search for trees from the stake
+--                           (Castle.Colony.Set_Node_Stores, repeat when loading)
+--    --no-granary           no granary can be ordered at a farmstead, as before 2026-12-22 (Castle.Colony.Set_Granary)
+--    --no-camp-terrace      level both footprints of a turned camp (Castle.Colony.Set_Camp_Terrace)
+--    --no-camp-bay          plan rectangular lumber camp homes (Castle.Colony.Set_Camp_Bay)
+--    --no-yard-fire         a lumber yard has no campfire: none is given a place, built or tended
+--                           (Castle.Colony.Set_Yard_Fire)
+--    --no-early-hauls       leave the camp teams at their posts until the stable opens
+--    --no-local-first       a cart's load off a lumber yard all to the staging, as before 2026-12-10 (now to a hovel
+--                           being built that is short of it first: Castle.Colony.Set_Local_First)
+--    --no-drop-floor        where loads are put down before a hovel's door at the walking map's highest floor there,
+--                           as before 2026-12-11 (now the one nearest its landing's level where there are more:
+--                           Castle.Colony.Set_Drop_Floor)
+--    --no-shafts-ground     a horse backed into a cart's shafts, and its leader, put before the cart on the cart's
+--                           own level, under the ground where it rises before the shafts, as before 2026-12-12
+--                           (now on the ground there: Castle.Colony.Set_Shafts_Ground)
+--    --no-stair-landing     the path before a stair left as it lies, a block higher across part of the stair's
+--                           width, as before 2026-12-12 (now brought to one row there, his "the landing need to
+--                           be level": Castle.Colony.Set_Stair_Landing)
+--    --no-feet-down         one who stops over a block column with nothing under its feet for more than half a
+--                           metre is left there, as before 2026-12-12 (now stood on the nearest block column beside
+--                           it that bears it, his "Serfs in the air is a fault": Castle.Colony.Set_Feet_Down)
+--    --no-stable-roots      the land under a tree rooted beside a stable is read two blocks low, under its roots, and
+--                           the stable's level edge beside it walled, as before 2026-12-12 (now read at the tree's
+--                           foot, as a stockpile's is: Castle.Colony.Set_Stable_Roots)
+--    --no-strip-rock        a strip's column beside a rock in its path's line capped with stone before its own
+--                           quarter metre of path is laid, as before 2026-12-10 (now it waits for the path that
+--                           would lay it: Castle.Colony.Set_Strip_Rock)
+--    --no-stand-home        whoever prises stone sent to the place nearest the block whether or not it can be
+--                           got home from, as before 2026-12-10 (now only to one that can: a cell of the river
+--                           dropped into and not climbed out of was such a place: Castle.Colony.Set_Stand_Home)
+--    --no-rock-hollow       a hollow of a square's floor shut in by standing rock dug to the floor's level with
+--                           the rest, as before 2026-12-10 (now left out of the square's ground at the founding:
+--                           dug, it was a pit: Castle.Colony.Set_Rock_Hollow)
+--    --no-slice-left        a column of a slice of the square's path that is left as the land lies raised where
+--                           it lies in a hollow, as before 2026-12-10 (now laid at its own top: raised, it went by
+--                           which metre of path beside it had been laid first: Castle.Colony.Set_Slice_Left)
 --    --no-line-ground       a planned line's end under a tree at the height of the bough over it, as before
 --                           2026-11-22, later (now at the ground's under it: Castle.Colony.Set_Line_Ground)
+--    --no-pastures          original two stalls and flat pen for historical runs
+--    --no-pen-banks         fence even against a metre of retaining wall (Castle.Colony.Set_Pen_Banks)
+--    --no-stable-rim        a stable put down against its path, its banks walled sheer on its own edge and in
+--                           the land beside it, as before 2026-12-13 (now it keeps a strip for its walls as a
+--                           stockpile does, stepped: Castle.Colony.Set_Stable_Rim; each stable keeps its own)
+--    --no-front-search      a box drawn to the nearest front whether or not it can be put down there, as before
+--                           2026-12-13 (now one at which it would lie over a zone or a path gives way to the
+--                           nearest at which it can be put down: Castle.Colony.Set_Front_Search)
+--    --no-deep-strips       a strip for a zone's walls three rings wide at the most, a bank of four lifts steeper
+--                           than a ring a lift in it, as before the night of 2026-12-13 (now as wide as its
+--                           wall has lifts, to four: Castle.Colony.Set_Deep_Strips)
+--    --no-join-level        two paths that run side by side each brought to its own line, a block apart along the
+--                           join where the two differ, as before 2026-12-13 (now one of the two leads, the
+--                           square's own path or the one ordered first, and the other is laid at its row:
+--                           Castle.Colony.Set_Join_Level)
+--    --no-line-down         and under a bough more than six metres up at the bough's height still, as before
+--                           2026-12-12 (now the ground's however far down: Castle.Colony.Set_Line_Down)
 --    --no-path-steps        the square's path as it lies where a levelled stretch of it ends, half a metre and
 --                           more at once, as before 2026-11-22 (now steps of stone there, a block a quarter
 --                           metre: Castle.Colony.Set_Path_Steps)
@@ -109,6 +169,9 @@ with Castle.Bodies;
 --                           its middle at X Y (metres) and turned WAY (0 .. 7: its path runs east, north-east,
 --                           north ... and it lies on the left of that); drawn to a path near it
 --                           (Castle.Colony.Box_At)
+--    --lumber-yard X Y      the stockpile whose ground X Y is designated a lumber yard at the founding, as the
+--                           stockpile's menu does it (Castle.Actions.Designate_Stockpile): refused unless a forest
+--                           stands next to it
 --    --no-box-place         the player's stockpile zoned corner to corner, as before 2026-11-20
 --    --stockyard-box X Y WAY  the stockyard put down whole with its path, twenty metres square, as the
 --                           player's tool puts it: held by its middle and turned as a stockpile's box is
@@ -134,15 +197,48 @@ with Castle.Bodies;
 --    --no-reach-out         a builder stands on the square metre of ground it makes ready, as before 2026-11-23
 --    --no-zigzag            a storehouse's ground worked every row from the same end, as before 2026-11-23
 --    --no-paths-meet        a path left half a metre off the trodden ground it meets, as before 2026-11-23
+--    --no-path-clear        a path laid round what stands on its strip (a boulder, a tree, a bush), as before 2026-11-27
 --    --no-door-meet         a door's way left as it was planned when its hovel was placed, as before 2026-11-23
 --    --no-kill-home         one given another job puts down the deer it carries at once, as before 2026-11-23
 --    --no-full-truss        a gable's truss three blocks short of its wall's ends, one king post, as before 2026-11-23
 --    --no-build-help        one builder a house, as before 2026-11-23
+--    --no-floor-boards      earlier storehouse floor work and retained deck
+--    --no-work-crews        helpers only at large sites when all plots have a builder
 --    --no-place-level       a stockpile's place left as its ground lies under what is put on it, as before 2026-11-23
+--    --no-cart-tracks       narrow search, no extra field cost and a foot route from the yard
 --    --no-cart-room         things put on the places beside the cart's wheels and under its shafts, as before 2026-11-23
 --    --no-step-at-edge      a walker keeps the height it came from for the first eighth of a metre of a step, as before 2026-11-23
---    --pile-flat            a stockpile made one level where it is put down (built 2026-11-23 and set aside the same day: "let's go back to the stepped version")
---    --no-steep-refuse      a stockpile is put down however steep its ground (as until 2026-11-23)
+--    --no-pile-flat         a stockpile stepped, each place made level by itself, as from the afternoon of 2026-11-23 to
+--                           2026-12-11 (on, the default since that night, his "The stockpiles are to be flattened now": a
+--                           stockpile made one level where it is put down; saved, so a run loaded goes on by it)
+--    --pile-flat            a stockpile made one level (the default since 2026-12-11; built 2026-11-23 and set aside the same
+--                           day, "let's go back to the stepped version"); said after a --no-pile-flat, it undoes it
+--    --no-stable-turn       a stable is refused beside a path at 45 degrees, as before 2026-11-27 (on, it is put down there, its building one turned piece)
+--    --no-steep-refuse      a stockpile is put down however steep its ground (as until 2026-11-23); since 2026-12-11 one to be made
+--                           one level is refused on steep ground too, and this gives that rule as it was
+--    --no-pile-fall         a stockpile to be made one level, put down whole, is taken however far its ground rises
+--                           and falls across it, as before the evening of 2026-12-11 (on, it is refused over three
+--                           metres: Castle.Colony.Set_Pile_Fall, the stable's test; his "it's fine if they get deined")
+--    --pile-fall            the default; said after a --no-pile-fall, it undoes it
+--    --no-pile-walls        a stockpile made one level has its banks left as they lie, as before 2026-12-11
+--                           (on, the band walls them in stone, as the stable's are: Set_Pile_Walls; saved)
+--    --no-whole-bushes     cut single bush blocks for the original replay
+--    --no-wall-joins        leave notches behind the last lift (Castle.Colony.Set_Wall_Joins)
+--    --no-wall-steps        a stockpile put down keeps a strip of one ring and is walled sheer, as on the morning of
+--                           2026-12-12 (on, its walls are stepped as the square's are, a ring of the strip for each
+--                           metre of bank, one to three (four since the night of 2026-12-13), and the path fills what the wall leaves: his "the retaining
+--                           wall is stepped like the sqaure, it is the rule for ALL retaining walls":
+--                           Castle.Colony.Set_Wall_Steps; each stockpile keeps its own)
+--    --no-pile-rim          a stockpile is put down against its paths, the walls of its banks under their footpath, as
+--                           before 2026-12-12 (on, one to be made one level keeps a strip round it for its walls, a
+--                           block column squarely, and its paths lie beyond: his "Don't run the pathway over the
+--                           stone": Castle.Colony.Set_Pile_Rim; each stockpile keeps its own)
+--    --no-pile-labour       a stockpile is made one level in the instant it is put down, by nobody, as it was built
+--                           on 2026-12-11 (on, nothing of its ground moves then: the band makes it level,
+--                           a square metre a bout, his "Nothing ever gets built on a click, serfs always build
+--                           everything": Castle.Colony.Set_Pile_Labour; saved)
+--    --no-arrival           the band round the stake the moment it is raised, the lord's cart beside it, no
+--                           second cart and no horses, as before 2026-11-25 (the arrival: the band walks in)
 --                           (as before 2026-11-19)
 --    --stockpile-stays      the stockpile goes on in use when the storehouse stands (it is closed and
 --                           emptied into the stockyard otherwise)
@@ -151,6 +247,8 @@ with Castle.Bodies;
 --    --no-top-cut           a porter cuts the block of long grass it found, not the top of its tuft,
 --                           as before 2026-11-18 (the lower block of a tuft two high cut, the upper
 --                           left in the air)
+--    --world-deer           wildlife present from world creation (default in the game)
+--    --no-world-deer        the pair of herds at the stake (default for earlier runner fixtures)
 --    --deer-scatter         the herds as they were before they fled together: each deer bolting on
 --                           a heading of its own and trotting back, wading wherever a serf can (a
 --                           colony loaded from a save keeps the switch it was saved with)
@@ -176,15 +274,22 @@ package Castle.Scenario is
       As_Square        : Boolean := False;   --  --square X Y WAY: founded on a square, its middle there
       Square_Way       : Natural := 0;
       Band             : Positive := Castle.Colony.Arrivals;
+      Households       : Boolean := False;
       Paths            : Rects (1 .. 16, 1 .. 4) := [others => [others => 0.0]];
       Path_N           : Natural := 0;
+      Roads            : Rects (1 .. 16, 1 .. 4) := [others => [others => 0.0]];   --  (--road X0 Y0 X1 Y1: a road ordered
+      Road_N           : Natural := 0;                                             --  at the founding, by its middle line)
       Piles            : Rects (1 .. 8, 1 .. 4) := [others => [others => 0.0]];
       Pile_N           : Natural := 0;
       Boxes            : Rects (1 .. 8, 1 .. 3) := [others => [others => 0.0]];   --  --stockpile-box X Y WAY
       Box_N            : Natural := 0;
+      Lumber           : Rects (1 .. 8, 1 .. 2) := [others => [others => 0.0]];   --  --lumber-yard X Y: the stockpile whose
+      Lumber_N         : Natural := 0;                                            --  ground that is, designated at the founding
       No_Box_Place     : Boolean := False;   --  --no-box-place: the player's stockpile zoned corner to corner
       Yard_Box         : Boolean := False;   --  --stockyard-box X Y WAY: the stockyard put down whole, as the
       Yard_Box_At      : Rects (1 .. 1, 1 .. 3) := [others => [others => 0.0]];   --  player's tool puts it
+      Stable_Box       : Boolean := False;   --  --stable-box X Y WAY: the stable put down whole with its path, as the
+      Stable_Box_At    : Rects (1 .. 1, 1 .. 3) := [others => [others => 0.0]];   --  player's tool puts it
       No_Yard_Box      : Boolean := False;   --  --no-yard-box: the player's stockyard zoned corner to corner
       Housing          : Rects (1 .. 8, 1 .. 4) := [others => [others => 0.0]];
       Housing_N        : Natural := 0;
@@ -208,7 +313,8 @@ package Castle.Scenario is
       No_Curing        : Boolean := False;   --  --no-curing: no cart, no salt, meat in joints, as it was
       No_Ladders       : Boolean := False;   --  --no-ladders: roofs thatched from the ground, as they were
       No_Path_Holes    : Boolean := False;   --  --no-path-holes: paths laid down into holes, as they were
-      No_Cart_Pull     : Boolean := False;   --  --no-cart-pull: the lord's cart left where it stood, as it was
+      Cart_Pull        : Boolean := False;   --  --cart-pull: the lord's cart pulled into a stockpile, as from
+                                             --  2026-11-13 to the stable (2026-11-25); --no-cart-pull: not (the default)
       Cart_Salt        : Integer := -1;      --  --cart-salt LB: the salt in the lord's cart at the start (-1: the colony's own)
       Builders         : Integer := -1;      --  --builders N: at most N builders at once (0: no limit; -1: the colony's own)
       Stockpile_Least  : Float := -1.0;      --  --stockpile-least M: a stockpile at least M by M (0: any size; below: the colony's own)
@@ -225,6 +331,7 @@ package Castle.Scenario is
       No_Yard_Level    : Boolean := False;   --  --no-yard-level: the stockyard beaten as it lies, not levelled
       Set_Builders     : Natural := 0;       --  --set-builders N: the first N foresters are set to building
       Name_Stockman    : Natural := 0;       --  --name-stockman I: member I named the stockman (a porter; 0: nobody)
+      Name_Stockhand   : Natural := 0;       --  --name-stockhand I: member I named a stockhand (a porter; 0: nobody)
       Name_Carpenter   : Natural := 0;       --  --name-carpenter I: member I named the carpenter (a forester)
       No_Roof_Timbers  : Boolean := False;   --  --no-roof-timbers: houses begun without trusses, tie beams, ridge beam
       No_Window_Timber : Boolean := False;   --  --no-window-timber: a window's sill a block wider than it, no more
@@ -242,6 +349,7 @@ package Castle.Scenario is
       One_Stockpile    : Boolean := False;   --  --one-stockpile: the player's stockpile 10 m square, placed once
       Stores_Move      : Boolean := False;   --  --stores-move: every stockpile closes when the storehouse stands
       No_Path_Snap     : Boolean := False;   --  --no-path-snap: a path along the line as it is given, at any angle
+      No_Path_Cut      : Boolean := False;   --  --no-path-cut: a path ordered whole, over ground it cannot be laid on too
       No_Wood_Reach    : Boolean := False;   --  --no-wood-reach: a forester looks for a tree no further than the work radius
       No_Make_Way      : Boolean := False;   --  --no-make-way: a builder waits for whoever stands where its block goes
       No_Reach_Out     : Boolean := False;   --  --no-reach-out: a builder stands on the ground it makes ready
@@ -250,14 +358,21 @@ package Castle.Scenario is
       No_Door_Meet     : Boolean := False;   --  --no-door-meet: a door's way not made again to its path as it lies
       No_Kill_Home     : Boolean := False;   --  --no-kill-home: a deer put down when its carrier is given another job
       No_Full_Truss    : Boolean := False;   --  --no-full-truss: a house begun without the fuller truss
+      No_Work_Crews    : Boolean := False;
+      No_Floor_Boards  : Boolean := False;
       No_Build_Help    : Boolean := False;   --  --no-build-help: one builder a house
       No_Place_Level   : Boolean := False;   --  --no-place-level: a stockpile's place not made level
       No_Cart_Room     : Boolean := False;   --  --no-cart-room: things put beside the cart's wheels and under its shafts
       No_Step_At_Edge  : Boolean := False;   --  --no-step-at-edge: a walker's height changed at the next point of its way
-      Pile_Flat        : Boolean := False;   --  --pile-flat: a stockpile made one level
+      No_Pile_Flat     : Boolean := False;   --  --no-pile-flat: a stockpile stepped, each place by itself (--pile-flat:
+                                             --  one level, the default since 2026-12-11)
+      No_Stable_Turn   : Boolean := False;   --  --no-stable-turn: a stable refused beside a path at 45 degrees, as before
       No_Steep_Refuse  : Boolean := False;   --  --no-steep-refuse: a stockpile on ground however steep
+      No_Pile_Fall     : Boolean := False;   --  --no-pile-fall: one to be made one level taken however far its ground falls
+      No_Arrival       : Boolean := False;   --  --no-arrival: the band at the stake at once, one cart, no horses
       Stockpile_Stays  : Boolean := False;   --  --stockpile-stays: the stockpile goes on in use beside the stockyard
       One_To_A_Bush    : Boolean := False;   --  --one-to-a-bush: a bush is one gatherer's while it picks there, as it was
+      World_Deer       : Boolean := True;
       Deer_Scatter     : Boolean := False;   --  --deer-scatter
       Herds_Anywhere   : Boolean := False;   --  --herds-anywhere: a herd put down wherever there is a floor, as it was
       Gatherers, Foresters, Porters, Hunters, Cooks : Natural := 0;
@@ -301,6 +416,9 @@ package Castle.Scenario is
    --  "ladders: 2 made, 1 standing at a house, 1 stored, 0 carried, 0 lost"
    --  ("": none has been made).
    function Cart_Line return String;
+   function Arrival_Line return String;
+   procedure Put_Stables (Indent : String := "");
+   --  Print each active yard with its own survey, build progress, trough and occupants.
    --  "salt: 220 lb in the cart, 14 stored; 3 deer salted, 0 not, 0 lb of
    --  meat lost" ("": with no curing, or no stake).
    function Beds_Line return String;

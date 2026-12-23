@@ -1,7 +1,8 @@
 with Ada.Numerics.Elementary_Functions; use Ada.Numerics.Elementary_Functions;
 with Castle.Colony;
+with Castle.Edits;
 with Castle.Deer;
-with Castle.Herds;
+with Castle.Deer_Sight;
 
 package body Castle.Pick is
 
@@ -39,8 +40,9 @@ package body Castle.Pick is
    end Colony_Person;
 
    function Herd_Deer (K : Positive) return Capsule is
-      D : constant Castle.Deer.Dims := Castle.Deer.Dims_Of (Castle.Herds.Class_Of (K));
-      P : constant Vec3 := Castle.Herds.Where (K, Castle.Colony.Blend);
+      V : constant Castle.Deer_Sight.Sighting := Castle.Deer_Sight.Read (K, Castle.Colony.Blend);
+      D : constant Castle.Deer.Dims := Castle.Deer.Dims_Of (V.Kind);
+      P : constant Vec3 := V.Feet;
       R : constant Float := Float'Max (0.3, 0.5 * D.Spine);
    begin
       return (A => P + (0.0, 0.0, R), B => P + (0.0, 0.0, Float'Max (R, D.Shoulder_H + 0.2 * D.Size)), R => R);
@@ -142,8 +144,14 @@ package body Castle.Pick is
          T      : Float := 0.0;      --  and where along the ray
          Unseen : Natural := 0;      --  the turned house, of whose walls as they stand Ground is a block
          Past   : Float := 0.0;      --  with Unseen: where the ray comes to the level of its pad
+         Stable   : Boolean := False;   --  the stable's building drawn turned, beside a path at 45 degrees,
+         Stable_T : Float := 0.0;       --  that the ray meets as it is drawn, and where along the ray,
+         Stable_Z : Natural := 0;       --  and which stable (its zone)
       end record;
       function Pad_Row (V : Castle.Colony.House_View) return Integer is (Integer (Float'Rounding (V.Corner (1).Z * 4.0)));
+      function Frame_Stops (X, Y, Z : Integer) return Boolean is
+        (Castle.Rays.Stops (Castle.Edits.Frame_At (X, Y, Z).Mat, X, Y, Z));
+      function Cast_Frame is new Castle.Rays.Walk (Frame_Stops);
       function Look_Turned return Turned_Look is
          use Castle.Colony;
          TL : Turned_Look;
@@ -157,6 +165,7 @@ package body Castle.Pick is
                --  where it is drawn, come to by the ray through a doorway of it as it stands: that
                --  ground is walked whatever is dug or built there, and is not the cursor's)
                if H > 0 and then House_At (H).Turn /= 0.0
+                 and then not House_At (H).Fitted
                  and then (Ground.Z >= Pad_Row (House_At (H))
                            or else (House_At (H).Walked_Drawn and then Ground.Z >= Pad_Row (House_At (H)) - 1))
                then
@@ -165,6 +174,62 @@ package body Castle.Pick is
                end if;
             end;
          end if;
+         --  (the stable's building beside a path at 45 degrees, Set_Stable_Turn, as a house drawn turned:
+         --  its blocks stand square in its pen, where nothing of it is seen, and the ray taken back
+         --  through its turn meets it as it is drawn; the pointer says the stable, its zone)
+         --  (both, where two stand: the one the band's building looks to, and the other)
+         for Pass in 1 .. 2 loop
+         declare
+            Zs : constant Natural := (if Pass = 1 then Build_Stable else Other_Stable);
+            S  : constant Shelter_View := (if Zs > 0 then Stable_Shelter (Zs) else (others => <>));
+         begin
+            if S.Turned and then S.Begun then
+               declare
+                  Pad : constant Integer := Integer (Float'Rounding (S.Corner (1).Z * 4.0));
+                  Lo  : Vec3 := S.Corner (1);
+                  Hi  : Vec3 := S.Corner (1);
+                  T0  : Float;
+                  C   : constant Float := Cos (S.Turn);
+                  Sn  : constant Float := Sin (S.Turn);
+                  D0  : constant Vec3 := From - S.Pivot;
+                  F2  : constant Vec3 := (S.Pivot.X + C * D0.X + Sn * D0.Y, S.Pivot.Y - Sn * D0.X + C * D0.Y, From.Z);
+                  D2  : constant Vec3 := (C * Dir.X + Sn * Dir.Y, -Sn * Dir.X + C * Dir.Y, Dir.Z);
+               begin
+                  for Cn of S.Corner loop
+                     Lo := (Float'Min (Lo.X, Cn.X), Float'Min (Lo.Y, Cn.Y), Lo.Z);
+                     Hi := (Float'Max (Hi.X, Cn.X), Float'Max (Hi.Y, Cn.Y), Hi.Z);
+                  end loop;
+                  --  (the ray lands on a block of it as it stands, its eaves a block out: not what is seen)
+                  if TL.Unseen = 0 and then Ground.Found and then Ground.Z >= Pad
+                    and then Gp.X + 0.1 * Dir.X in Lo.X - 0.3 .. Hi.X + 0.3
+                    and then Gp.Y + 0.1 * Dir.Y in Lo.Y - 0.3 .. Hi.Y + 0.3
+                  then
+                     TL.Unseen := Max_Houses + 1;
+                     TL.Past := (if Dir.Z < -1.0E-4 then (S.Corner (1).Z - From.Z) / Dir.Z else Far);
+                  end if;
+                  if Enters (F2, D2, Far, Lo - (0.3, 0.3, 0.0), (Hi.X + 0.3, Hi.Y + 0.3, S.Top_Z + 0.3), T0) then
+                     declare
+                        Start : constant Float := Float'Max (0.0, T0 - 0.05);
+                        H2    : constant Castle.Rays.Hit := Cast (F2 + D2 * Start, D2, 40.0);
+                        P2    : constant Vec3 := F2 + D2 * (Start + H2.Dist);
+                     begin
+                        if H2.Found and then H2.Z >= Pad
+                          and then P2.X + 0.1 * D2.X in Lo.X - 0.3 .. Hi.X + 0.3
+                          and then P2.Y + 0.1 * D2.Y in Lo.Y - 0.3 .. Hi.Y + 0.3
+                          --  (nothing seen stands before it)
+                          and then (TL.Unseen > 0 or else not Ground.Found or else Start + H2.Dist <= Ground.Dist + 0.3)
+                          and then (not TL.Stable or else Start + H2.Dist < TL.Stable_T)
+                        then
+                           TL.Stable := True;
+                           TL.Stable_T := Start + H2.Dist;
+                           TL.Stable_Z := Zs;
+                        end if;
+                     end;
+                  end if;
+               end;
+            end if;
+         end;
+         end loop;
          TL.T := Float'Last;
          for K in 1 .. House_Count loop
             declare
@@ -191,7 +256,9 @@ package body Castle.Pick is
                      if Enters (F2, D2, Far, Lo, Hi, T0) then
                         declare
                            Start : constant Float := Float'Max (0.0, T0 - 0.05);
-                           H2    : constant Castle.Rays.Hit := Cast (F2 + D2 * Start, D2, 40.0);
+                           H2    : constant Castle.Rays.Hit :=
+                             (if V.Fitted then Cast_Frame (F2 + D2 * Start, D2, 40.0)
+                              else Cast (F2 + D2 * Start, D2, 40.0));
                            P2    : constant Vec3 := F2 + D2 * (Start + H2.Dist);
                         begin
                            if H2.Found and then H2.Z >= Pad_Row (V)
@@ -212,14 +279,16 @@ package body Castle.Pick is
          return TL;
       end Look_Turned;
       TL : constant Turned_Look :=
-        (if Cast /= null and then Castle.Colony.House_Count > 0 then Look_Turned else (others => <>));
+        (if Cast /= null and then (Castle.Colony.House_Count > 0 or else Castle.Colony.Stable > 0) then Look_Turned
+         else (others => <>));
       --  how far along the ray the ground that is seen lies
       Seen_T : constant Float := (if TL.Unseen > 0 then TL.Past else Ground.Dist);
       --  how far along the ray anything can still be seen: to the ground, and a little into it
       --  (and no further than a house drawn turned that the ray meets: its walls are in the way
       --  as they are drawn, though no block stands there for the ray to walk into)
       Sight : constant Float :=
-        Float'Min ((if Ground.Found then Seen_T + Hide_M else Far), (if TL.House > 0 then TL.T + Hide_M else Far));
+        Float'Min (Float'Min ((if Ground.Found then Seen_T + Hide_M else Far), (if TL.House > 0 then TL.T + Hide_M else Far)),
+                   (if TL.Stable then TL.Stable_T + Hide_M else Far));
       L     : constant Float := Float'Min (Sight, (if Reach < Far then Reach + 1.0 else Far));
       R     : Thing;
 
@@ -261,12 +330,12 @@ package body Castle.Pick is
       end Try;
    begin
       R.Ground := Ground;
-      R.Turned := TL.House > 0 or else TL.Unseen > 0;
+      R.Turned := TL.House > 0 or else TL.Unseen > 0 or else TL.Stable;
       for I in 1 .. Castle.Colony.Members loop
          Try (A_Person, I, People_Src (I));
       end loop;
-      for K in 1 .. Castle.Herds.Deer_Slots loop
-         if Castle.Herds.Alive (K) then
+      for K in 1 .. Castle.Deer_Sight.Last loop
+         if Castle.Deer_Sight.Present (K) then
             Try (A_Deer, K, Deer_Src (K));
          end if;
       end loop;
@@ -312,7 +381,8 @@ package body Castle.Pick is
                declare
                   C : constant Cell_View := Cell_At (K);
                begin
-                  if C.Count > 0
+                  --  (what lies within a granary is seen by whoever points at the granary)
+                  if C.Count > 0 and then C.Fit /= Crib
                     and then Enters (From, Dir, L, C.Centre + (-0.5, -0.5, 0.0), C.Centre + (0.5, 0.5, Goods_H), T)
                     and then T < Best_T
                   then
@@ -328,15 +398,27 @@ package body Castle.Pick is
                Best_T := T;
                Best := Camp_Zone;
             end if;
-            --  the lord's cart: the ray lands on its bed, or on the ground under it
-            if Best = 0 and then Ground.Found and then Cart.Here
-              and then Cart_On (Gp.X + 0.05 * Dir.X, Gp.Y + 0.05 * Dir.Y)
-              and then Gp.Z >= Cart.At_P.Z - 2.0 * Level_M and then Gp.Z <= Cart.At_P.Z + 1.5
+            --  a cart (the lord's, or the kit cart): the ray lands on its bed, or on the ground under it
+            if Best = 0 and then Ground.Found and then Cart_Here (Gp.X + 0.05 * Dir.X, Gp.Y + 0.05 * Dir.Y) > 0
+              and then Gp.Z >= Cart_Of (Cart_Here (Gp.X + 0.05 * Dir.X, Gp.Y + 0.05 * Dir.Y)).At_P.Z - 2.0 * Level_M
+              and then Gp.Z <= Cart_Of (Cart_Here (Gp.X + 0.05 * Dir.X, Gp.Y + 0.05 * Dir.Y)).At_P.Z + 1.5
             then
                R.Kind := A_Cart;
-               R.Index := 1;
+               R.Index := Cart_Here (Gp.X + 0.05 * Dir.X, Gp.Y + 0.05 * Dir.Y);
                R.Dist := Ground.Dist;
                R.Point := Gp;
+               if R.Dist > Reach then
+                  R.Kind := Nothing;
+                  R.Index := 0;
+               end if;
+               return R;
+            end if;
+            --  the stable's building drawn turned: the ray meets it as it is drawn (its zone, the stable)
+            if Best = 0 and then TL.Stable and then (TL.House = 0 or else TL.Stable_T <= TL.T) then
+               R.Kind := A_Zone;
+               R.Index := TL.Stable_Z;
+               R.Dist := TL.Stable_T;
+               R.Point := From + Dir * TL.Stable_T;
                if R.Dist > Reach then
                   R.Kind := Nothing;
                   R.Index := 0;

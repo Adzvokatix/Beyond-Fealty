@@ -367,15 +367,17 @@ package body Castle.Flora is
    --  leave it hanging).
 
    procedure Draw_Tree
-     (T : Tree; X0, Y0 : Integer; G : in out Stack_Grid; Hi : in out Integer; Part : Tree_Part)
+     (T : Tree; X0, Y0 : Integer; G : in out Stack_Grid; Hi : in out Integer; Part : Tree_Part;
+      Large : Boolean := False)
    is
       R    : constant Integer := T.Crown_R;
-      Fr   : constant Float   := Float (R);
-      Fh   : constant Float   := Float (T.Trunk_H);
+      Fr   : constant Float   := (if Large then Float'Min (13.0, 1.06 * Float (R)) else Float (R));
+      H    : constant Integer := (if Large then Integer (1.12 * Float (T.Trunk_H)) else T.Trunk_H);
+      Fh   : constant Float   := Float (H);
       Fz   : constant Float   := Float (T.Bz);
       Tx   : constant Float   := Float (T.Bx) + Float (T.Trunk_W) * 0.5;
       Ty   : constant Float   := Float (T.By) + Float (T.Trunk_W) * 0.5;
-      Top  : constant Integer := T.Bz + T.Trunk_H;
+      Top  : constant Integer := T.Bz + H;
       Ft   : constant Float   := Float (Top);
       Xa   : constant Integer := Integer'Max (X0, T.Bx - Tree_Reach);
       Xb   : constant Integer := Integer'Min (X0 + Chunk_B - 1, T.Bx + T.Trunk_W + Tree_Reach);
@@ -517,7 +519,7 @@ package body Castle.Flora is
             --  hanging lower the further out it reaches, its boughs in five
             --  lobes that turn from whorl to whorl; a spire on top.
             declare
-               Z_Base : constant Integer := T.Bz + T.Trunk_H / 4;
+               Z_Base : constant Integer := T.Bz + H / 4;
                Z_Tip  : constant Integer := Top + 3;
                Span   : constant Float   := Float (Z_Tip - Z_Base);
                Whorls : constant Float   := Float'Max (4.0, Float'Rounding (Span / Spruce_Whorl_B));
@@ -826,11 +828,14 @@ package body Castle.Flora is
       X0, Y0 : Integer;
       G      : in out Stack_Grid;
       Top    : in out Integer;
-      Clear  : access function (Bx, By : Integer) return Boolean := null)
+      Forest : out Boolean;
+      Clear  : access function (Bx, By : Integer) return Boolean := null;
+      Grow   : access function (Bx, By, Bz : Integer) return Boolean := null)
    is
       X1 : constant Integer := X0 + Chunk_B - 1;
       Y1 : constant Integer := Y0 + Chunk_B - 1;
    begin
+      Forest := False;
       for J in Floor_Div (Y0 - Rock_Reach, Rock_Cell) .. Floor_Div (Y1 + Rock_Reach, Rock_Cell) loop
          for I in Floor_Div (X0 - Rock_Reach, Rock_Cell) .. Floor_Div (X1 + Rock_Reach, Rock_Cell) loop
             declare
@@ -849,13 +854,24 @@ package body Castle.Flora is
          J0 : constant Integer := Floor_Div (Y0 - Tree_Reach, Tree_Cell);
          J1 : constant Integer := Floor_Div (Y1 + Tree_Reach, Tree_Cell);
          Near : array (I0 .. I1, J0 .. J1) of Tree;
+         Large : array (I0 .. I1, J0 .. J1) of Boolean := [others => [others => False]];
       begin
          for J in J0 .. J1 loop
             for I in I0 .. I1 loop
-               Near (I, J) := Tree_At (W, I, J);
-               if Near (I, J).Valid and then Clear /= null and then Clear (Near (I, J).Bx, Near (I, J).By) then
-                  Near (I, J).Valid := False;
-               end if;
+               declare
+                  T : Tree renames Near (I, J);
+               begin
+                  T := Tree_At (W, I, J);
+                  if T.Valid and then Clear /= null and then Clear (T.Bx, T.By) then
+                     T.Valid := False;
+                  elsif T.Valid and then T.Kind /= Apple
+                    and then T.Bx in X0 - Tree_Reach - T.Trunk_W .. X1 + Tree_Reach
+                    and then T.By in Y0 - Tree_Reach - T.Trunk_W .. Y1 + Tree_Reach
+                  then
+                     Forest := True;
+                     Large (I, J) := Grow /= null and then Grow (T.Bx, T.By, T.Bz);
+                  end if;
+               end;
             end loop;
          end loop;
          --  (generator 16) A tree where a boulder lies goes down through it to
@@ -892,7 +908,7 @@ package body Castle.Flora is
             for J in J0 .. J1 loop
                for I in I0 .. I1 loop
                   if Near (I, J).Valid then
-                     Draw_Tree (Near (I, J), X0, Y0, G, Top, Part);
+                     Draw_Tree (Near (I, J), X0, Y0, G, Top, Part, Large (I, J));
                   end if;
                end loop;
             end loop;

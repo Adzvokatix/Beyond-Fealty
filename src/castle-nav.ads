@@ -151,6 +151,7 @@ package Castle.Nav is
       X0, Y0, X1, Y1 : Float := 0.0;      --  metres (a box of no size holds nothing)
    end record;
    type Kept_Corners is array (1 .. 4) of Vec3;     --  in order round it, either way; Z is not looked at
+   function Overlap (A, B : Kept_Corners) return Boolean;
    type Kept_Ground is record
       Corner       : Kept_Corners := [others => (0.0, 0.0, 0.0)];
       But_A, But_B : Kept_Box;
@@ -159,6 +160,27 @@ package Castle.Nav is
    procedure Set_Kept (K : Kept_List);
    function Kept_Count return Natural;
    function Kept_At (X, Y : Float) return Boolean;   --  (the cell (X, Y) lies in is kept off)
+
+   --  Ground nobody stands on (Castle.Colony: the stepped walls of a
+   --  stockyard laid out along a path at 45 degrees, once its storehouse is
+   --  walked where it is drawn).  A cell the reader says is shut has no
+   --  floor, whatever its blocks are: it is not walked over, not stood on
+   --  and not dropped onto.  The reader is asked as a cell is read, and the
+   --  map keeps its answer: whoever gives one must have the stacks its
+   --  answer changes in read again (Forget_Stack) when it changes, and have
+   --  the ways being walked looked over as after Set_Drawn.  No reader
+   --  (null): no cell is shut.
+   --  (Shut, where the ground kept off is slowed and a hovel's wall as drawn
+   --  is slowed: a ledge of such a wall is a place that can be dropped onto
+   --  and not left, and whoever had business on it would stay there.  At 45
+   --  degrees a step of more than two blocks that runs aslant has no floor
+   --  along its foot, a cell there having one block column of the higher
+   --  ground among three of the lower, so a flight of ledges a lift apart
+   --  is walked down cell by cell only where each is just two rows of block
+   --  columns wide; one row wider, and its cells lie a cell from the next
+   --  level down.)
+   type Shut_Reader is access function (Cx, Cy : Integer) return Boolean;
+   procedure Set_Shut (Shut : Shut_Reader);
 
    --  A building walked where it is drawn (Castle.Colony: the storehouse of
    --  a stockyard laid out along a path at 45 degrees, and since 2026-11-20
@@ -200,11 +222,12 @@ package Castle.Nav is
    --  building's box that touches another's wall as drawn is shut (or
    --  slowed) by it.
    Max_Drawn       : constant := 64;
-   Max_Drawn_Walls : constant := 8;
+   Max_Drawn_Walls : constant := 17;      --  five stall partitions, perimeter segments and trough
    Max_Drawn_Doors : constant := 2;
    type Drawn_Walls is array (1 .. Max_Drawn_Walls) of Kept_Corners;
    type Drawn_Doors is array (1 .. Max_Drawn_Doors) of Kept_Corners;
    type Drawn_House is record
+      Ground_Kept : Boolean := False;  --  read the terrain itself below a detached frame
       Box    : Kept_Box;
       Wall   : Drawn_Walls := [others => [others => (0.0, 0.0, 0.0)]];
       Walls  : Natural := 0;
@@ -214,6 +237,9 @@ package Castle.Nav is
       Speed  : Float := Best_Speed;
       Whole  : Boolean := False;
       Slow   : Boolean := False;
+      --  A sloping hovel's outside walls allow escape from a pocket.
+      --  Its interior fittings on the level pad are always solid.
+      Solid_From : Positive := Max_Drawn_Walls + 1;
    end record;
    --  A slowed wall's floors (no ground's pace comes near it: the least is
    --  bog iron among bushes, wading, kept off, 0.007), and what a step onto
@@ -275,9 +301,48 @@ package Castle.Nav is
    function Within_Stacks (SX, SY : Integer; Stacks : Positive) return Region is
      ((X => 0.0, Y => 0.0, R => 0.0, SX => SX, SY => SY, Stacks => Stacks));
 
+   --  **A laid path's pull** (John, 2026-12-05: "serfs walk along a pathway to get to the forest to cut it
+   --  down instead of taking the path, they take a direct route to the stockpile instead").  A footpath is
+   --  walked Best_Speed times as fast as turf, so a way along one was chosen only where it was no more
+   --  than that much longer: a path that runs much the way one is going, a few metres aside, was walked
+   --  beside.  With a pull over 1 a plan chooses its way as if a footpath's or a plank's going were that
+   --  many times faster again than it is; the times a route carries, and so the pace it is walked at, are
+   --  the true ones.  The search's estimate is of a way all along a path, so it is lower by the pull, and
+   --  the search looks further for the same way: its weight, where a plan is given none of its own, is
+   --  raised by Pull_Weight of the pull's excess (at 1.5: 1.35), which keeps the longest of the colony's
+   --  seconds near what it was and finds what it found at 1.15 but for a twentieth (colony_run
+   --  --walk-stats and --nav-stats, 2026-12-05).  A herd's plan has none (Plan_Unpulled; nor has one that
+   --  keeps dry).
+   --  Whoever plans for the band sets it (Castle.Colony.Set_Path_Pull); it is 1 until then.
+   Pull_Weight : constant := 0.35;
+   procedure Set_Path_Pull (Pull : Float);
+   --  Between street frontages use the unweighted estimate so that
+   --  climbing early across turf cannot hide a cheaper bend. The cost
+   --  of a path, budget and actual walking times stay as above.
+   procedure Set_Path_Bends (On : Boolean);
+
+   --  Temporary rectangles to walk round for this plan only (e.g. a
+   --  parked team and a stack while loading the cart). Along is
+   --  a unit vector in the ground plane. Dimensions include clearance.
+   type Footprint is record
+      Middle, Along : Vec3;
+      Half_Length, Half_Width : Float;
+   end record;
+   --  A changing group such as the horses in a yard. Plans with
+   --  temporary obstacles never enter the ordinary route cache.
+   type Footprints is array (Positive range <>) of Footprint;
+   No_Footprint : constant Footprint := ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.0, 0.0);
+   function Clear_Of (A, B : Vec3; Area : Footprint) return Boolean;
+
    function Plan (From, To : Vec3; Budget : Positive := 300_000; Weight : Float := Heuristic_Weight;
-                  Wade : Natural := Wade_B; Within : Region := Everywhere; Refuse : Boolean := False)
+                  Wade : Natural := Wade_B; Within : Region := Everywhere; Refuse : Boolean := False;
+                  Avoid, Also_Avoid, Third_Avoid : Footprint := No_Footprint;
+                  Obstacles : Footprints := [])
                   return Route;
+   function Plan_Unpulled (From, To : Vec3; Budget : Positive := 300_000; Weight : Float := Heuristic_Weight;
+                           Wade : Natural := Wade_B; Within : Region := Everywhere; Refuse : Boolean := False)
+                           return Route;
+   --  Plan, with no pull whatever is set: a way chosen by its time alone (the herds').
    --  From the floor nearest From to the floor nearest To (each looked for
    --  within 3 m if its own cell can't be stood in).  Budget: floors looked
    --  at, at most.  Weight: 1.0 for the quickest route there is (tests).

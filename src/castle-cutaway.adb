@@ -191,6 +191,32 @@ package body Castle.Cutaway is
       return C;
    end Cover_At;
 
+   function Facing_Cover (C : Cleared; Nx, Ny, Ex, Ey : Float) return Float is
+      Facing : constant Float := (Nx * Ex + Ny * Ey) / Float'Max (Sqrt (Ex * Ex + Ey * Ey), 0.5);
+      T : constant Float := Float'Max (0.0, Float'Min (1.0, (Facing - Face_Lo) / (Face_Hi - Face_Lo)));
+   begin
+      return 1.0 - C.Amount * (T * T * (3.0 - 2.0 * T));
+   end Facing_Cover;
+
+   function Piece_Cover (Id : Positive; A, B : Vec3) return Float is
+   begin
+      for K in 1 .. N loop
+         if State (K).R.Id = Id then
+            declare
+               R : Roof renames State (K).R;
+               P : constant Vec3 := Home (R, (A + B) * 0.5);
+               D : constant Vec3 := Home (R, B) - Home (R, A);
+               Normal : constant Vec3 := Normalize ((D.Y, -D.X, 0.0));
+               Sign : constant Float := (if Dot (Normal, P - R.Centre) < 0.0 then -1.0 else 1.0);
+               E : constant Vec3 := Home (R, Last_Eye) - P;
+            begin
+               return Facing_Cover (State (K), Sign * Normal.X, Sign * Normal.Y, E.X, E.Y);
+            end;
+         end if;
+      end loop;
+      return 1.0;
+   end Piece_Cover;
+
    function Wall_Cover (C : Cleared; Eye : Vec3; X, Y, Z : Float) return Float is
       P    : constant Vec3 := Local (C.R, (X, Y, Z));
       In_A : constant Float := C.R.Half_A - abs P.X;       --  how far in from each pair of walls
@@ -210,10 +236,8 @@ package body Castle.Cutaway is
          --  (the eye where it is as the house stands: one drawn turned is looked at through its turn)
          Ex : constant Float := Home (C.R, Eye).X - X;
          Ey : constant Float := Home (C.R, Eye).Y - Y;
-         Facing : constant Float := (Nx * Ex + Ny * Ey) / Float'Max (Sqrt (Ex * Ex + Ey * Ey), 0.5);
-         T  : constant Float := Float'Max (0.0, Float'Min (1.0, (Facing - Face_Lo) / (Face_Hi - Face_Lo)));
       begin
-         return 1.0 - C.Amount * (T * T * (3.0 - 2.0 * T));
+         return Facing_Cover (C, Nx, Ny, Ex, Ey);
       end;
    end Wall_Cover;
 

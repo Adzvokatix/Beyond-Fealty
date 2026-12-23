@@ -18,6 +18,10 @@ package Castle.Deer is
 
    type Class is (Fawn, Doe, Young_Stag, Stag);
 
+   --  From the middle of the back to the farthest tip as the head
+   --  dips and turns. Deer_Check checks the actual boxes of every coat.
+   Head_Reach_M : constant := 1.65;
+
    --  The shape of its boxes (Castle.Bodies.Box.Round, Taper; first values).
    Barrel_Round : constant := 2.0;    --  the rounding of the hindquarters and forequarters, body pixels
    Haunch_Taper : constant := 0.35;   --  an upper leg narrows by this share to the knee or the hock
@@ -62,9 +66,29 @@ package Castle.Deer is
    end record;
 
    type Leg_Flags is array (Leg) of Boolean;
-   procedure Solve (D : Dims; P : Pose; F : out Frames; Reached : out Leg_Flags);
+
+   Legs_Fore_Aft : Boolean := True;
+   --  A deer's legs bend fore and aft wherever it stands: the forelegs'
+   --  knees forward and the hocks back, by its own heading (the herds, a
+   --  carcass, a carried deer).  As they were (False), the legs' solver is
+   --  handed the way a knee goes as a place of the world, where it reads a
+   --  direction: at the world's origin the forelegs' knees go forward and
+   --  the hocks back, and anywhere else every knee and hock bends toward
+   --  the animal's place from (0, 0), whatever its heading, the upper legs
+   --  leaning out of the body on one side and under it on the other (found
+   --  2026-11-27 in stills of the horses; it had stood since the deer were
+   --  made, 2026-11-08).  Mended that day for the horses
+   --  (Castle.Horses.Legs_Fore_Aft: John, 2026-11-27, "we need to sharpen
+   --  up the horse models a little bit") and left off for the deer, his
+   --  call; on for the deer since his "apply the leg fix" (2026-11-28).
+   --  False (the game's --no-deer-legs-fore-aft): as they were.  Drawing
+   --  only.
+
+   procedure Solve (D : Dims; P : Pose; F : out Frames; Reached : out Leg_Flags;
+                    Fore_Aft : Boolean := Legs_Fore_Aft);
    --  A frame per bone; the legs by two-bone IK (forelegs' knees forward,
-   --  hind hocks back).  Reached: each hoof was within its leg's reach (a
+   --  hind hocks back: with Fore_Aft; else as Legs_Fore_Aft says of the
+   --  legs as they are).  Reached: each hoof was within its leg's reach (a
    --  leg that can't reach points at its hoof, straight).
 
    function Bone_Of (L : Leg; Part : Positive) return Bone;

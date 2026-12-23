@@ -25,6 +25,7 @@ package Castle.Camera is
       T_Dist     : Float := 70.0;
       Held       : Float := 70.0;      --  eye distance after keeping clear of the ground
       Held_Pitch : Float := 0.62;      --  tilt after keeping clear of the ground
+      Aim_Height : Float := 0.0;       --  metres above the ground focus, for inspecting work overhead
       Lift       : Float := 0.0;       --  last guard: eye raised off the ground under it
    end record;
 
@@ -32,6 +33,7 @@ package Castle.Camera is
    procedure Update (C : in out State; W : World; Dt : Float);
 
    function Eye (C : State) return Vec3;
+   function Target (C : State) return Vec3 is ((C.X, C.Y, C.Z + C.Aim_Height));
    function View_Proj (C : State; Aspect : Float; Far : Float := Far_M) return Mat4;
    --  (Far: the far plane; the renderer must be told the same, Castle.Render.Far_Plane)
 

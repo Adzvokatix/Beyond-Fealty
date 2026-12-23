@@ -3,8 +3,15 @@ with Castle.Blocks;  use Castle.Blocks;
 with Castle.Dims;    use Castle.Dims;
 with Castle.Geology; use Castle.Geology;
 with Castle.Flora;
+with Castle.Grading;
 
 package body Castle.Mesher is
+
+   function Grow_Tree (Bx, By, Bz : Integer) return Boolean is
+      B : Block;
+   begin
+      return Full_Trees and then not Castle.Edits.Find (Bx, By, Bz + 1, B);
+   end Grow_Tree;
 
    procedure Free_Q is new Ada.Unchecked_Deallocation (Quad_Array, Quad_Access);
 
@@ -53,11 +60,78 @@ package body Castle.Mesher is
       return R;
    end Take;
 
+   function Half_Face (X, Y, Face, Row, Corner : Natural; Kind : Material) return Quad is
+     (W0 => Slope_Bit or Unsigned_32 (X) or Shift_Left (Unsigned_32 (Y), 5)
+        or Shift_Left (Unsigned_32 (Row), 10) or Shift_Left (Unsigned_32 (Corner), 20)
+        or Shift_Left (Unsigned_32 (Face), 25),
+      W1 => Shift_Left (Unsigned_32 (Material'Pos (Kind)), 8) or 16#00FF_0000#);
+
+   procedure Fill_Bank
+     (X, Y, Base : Integer; High : in out Integer;
+      Grade_At : access function (I, J, Z : Integer) return Integer := null)
+   is
+      Corner : Integer := -1;
+      Z : Integer := Base;
+      Last : Material := Air;
+      function Arm (Dx, Dy : Integer; Kind : out Material) return Integer is
+         A : constant Material := Cell (X - Dx, Y - Dy, Z);
+         B : constant Material := Cell (X + Dx, Y + Dy, Z);
+      begin
+         if Class_Of (A) in Gas | Plant and then B in Bedrock .. Clay | Fieldstone | Footpath then
+            Kind := B;
+            return 1;
+         elsif Class_Of (B) in Gas | Plant and then A in Bedrock .. Clay | Fieldstone | Footpath then
+            Kind := A;
+            return -1;
+         end if;
+         Kind := Air;
+         return 0;
+      end Arm;
+   begin
+      --  Grow from a floor. Opposite arms are a slot. Two arms which
+      --  continue straight beyond the corner form a square return.
+      while Z < Height_B and then Cell (X, Y, Z) in Air | Tuft loop
+         declare
+            I, J, Code : Integer;
+            Along_X, Along_Y : Material;
+         begin
+            --  Test along an edge first. A level stretch can reject
+            --  the notch without loading the neighbouring stack.
+            if X = 0 or else X = Chunk_B - 1 then
+               J := Arm (0, 1, Along_Y);
+               exit when J = 0;
+               I := Arm (1, 0, Along_X);
+            else
+               I := Arm (1, 0, Along_X);
+               exit when I = 0;
+               J := Arm (0, 1, Along_Y);
+            end if;
+            exit when I = 0 or else J = 0 or else Along_X /= Along_Y;
+            Code := Boolean'Pos (I > 0) + 2 * Boolean'Pos (J > 0);
+            exit when (Corner >= 0 and then Corner /= Code)
+              or else Class_Of (Cell (X + I, Y + J, Z)) /= Solid
+              or else (Class_Of (Cell (X + I, Y - J, Z)) = Solid
+                       and then Class_Of (Cell (X - I, Y + J, Z)) = Solid);
+            --  A shared sloping top already spans this step.
+            exit when Grade_At /= null and then Z = Base and then Along_X in Grass | Dirt | Footpath
+              and then Grade_At (X + Boolean'Pos (I > 0), Y + Boolean'Pos (J > 0), Z - 1) > 0;
+            Last := Along_X;
+            Corner := Code;
+            Emit_Half (X, Y, 0, Z, Corner, Last);
+            Z := Z + 1;
+         end;
+      end loop;
+      if Z > Base then
+         Emit_Half (X, Y, 4, Z - 1, Corner, Last);
+         High := Integer'Max (High, Z - 1);
+      end if;
+   end Fill_Bank;
+
    type Edge_Column is record
       Solid, Water_Top : Integer := 0;
       Top : Material := Air;         --  what its ground is at the top, as generated (Air: bare rock)
    end record;
-   type Edge is array (0 .. Chunk_B - 1) of Edge_Column;
+   type Edge is array (-1 .. Chunk_B) of Edge_Column;
 
    type Mask_Grid is array (0 .. Chunk_B - 1, 0 .. Height_B - 1) of Unsigned_32;
    --  material + 1, occlusion << 8, fringe << 16; a tuft: bit 24, and which
@@ -69,7 +143,8 @@ package body Castle.Mesher is
 
    procedure Build (W : World; CX, CY : Integer; Work : Stack_Work; M : out Mesh;
                     Rim  : Castle.Edits.Rim_Access := null;
-                    View : Castle.Water.View_Access := null) is
+                    View : Castle.Water.View_Access := null;
+                    Frame_Only : Boolean := False) is
       X0 : constant Integer := CX * Chunk_B;
       Y0 : constant Integer := CY * Chunk_B;
       West, East, South, North : Edge;          --  x = -1, x = 32, y = -1, y = 32
@@ -80,7 +155,7 @@ package body Castle.Mesher is
 
       function Edge_Of (Bx, By : Integer) return Edge_Column is
       begin
-         if Bx < 0 or else By < 0 or else Bx >= Size_B or else By >= Size_B then
+         if Frame_Only or else Bx < 0 or else By < 0 or else Bx >= Size_B or else By >= Size_B then
             return (Solid => 0, Water_Top => 0, Top => Air);   --  the world's rim stays open
          end if;
          declare
@@ -94,7 +169,7 @@ package body Castle.Mesher is
       function Mat (X, Y, Z : Integer) return Material is
       begin
          if Z < Z_Lo then
-            return Deep;                           --  under the meshed band: solid
+            return (if Frame_Only then Air else Deep);
          elsif Z >= Height_B then
             return Air;
          elsif X in 0 .. Chunk_B - 1 and then Y in 0 .. Chunk_B - 1 then
@@ -119,9 +194,10 @@ package body Castle.Mesher is
             end if;
          end;
          declare
-            --  Past a corner of the stack (occlusion looks diagonally) the
-            --  nearest edge column stands in.
-            Yc : constant Integer := Integer'Max (0, Integer'Min (Chunk_B - 1, Y));
+            --  West and East include the four diagonal columns. A bank
+            --  needs the backing itself even at a four-stack junction.
+            Yc : constant Integer :=
+              (if Half_Blocks then Y else Integer'Max (0, Integer'Min (Chunk_B - 1, Y)));
             E  : constant Edge_Column :=
               (if X < 0 then West (Yc)
                elsif X >= Chunk_B then East (Yc)
@@ -134,6 +210,23 @@ package body Castle.Mesher is
                     elsif Z < E.Solid then Deep elsif Z < E.Water_Top then Castle.Blocks.Water else Air);
          end;
       end Mat;
+
+      --  Deep is enough for visibility but cannot match the rock on
+      --  the other arm of a notch. Resolve just those rim blocks that
+      --  the contour needs, after live water and rim edits have won.
+      function Bank_Cell (X, Y, Z : Integer) return Material is
+         Kind : constant Material := Mat (X, Y, Z);
+         Bx   : constant Integer := X0 + X;
+         By   : constant Integer := Y0 + Y;
+      begin
+         if Kind /= Deep or else (X in 0 .. Chunk_B - 1 and then Y in 0 .. Chunk_B - 1) then
+            return Kind;
+         end if;
+         return Skin_Material
+           (W, Prepare_Column (W, Bx, By),
+            Rock_At (W, Prepare_Brick_Column (W, Bx / Blocks_Per_Meter, By / Blocks_Per_Meter),
+                     Z / Blocks_Per_Meter), Bx, By, Z);
+      end Bank_Cell;
 
       --  Foliage is drawn soft (see the spec).  How the corner of the block
       --  grid at (Gx, Gy, Gz) is drawn in: of the eight blocks that meet
@@ -420,17 +513,54 @@ package body Castle.Mesher is
          Out_C  : constant Integer := (if Falls < 2 then Cx else Cy);        --  along the way it falls
          Side_C : constant Integer := (if Falls < 2 then Cy else Cx);        --  along its row
          Outer  : constant Boolean := Out_C = (if Falls mod 2 = 0 then 1 else 0);
-         Ridge  : constant Boolean := (State and At_Ridge) /= 0;
+         Ridge  : constant Boolean := (State and Bay_Verge) = At_Ridge;
+         Eave   : constant Boolean := (State and Bay_Verge) = At_Eave;
          Drawn  : constant Boolean :=
            (Side_C = 0 and then (State and Verge_Lo) /= 0) or else (Side_C = 1 and then (State and Verge_Hi) /= 0);
+         --  Move just the uphill pair of verge corners. Their position
+         --  then coincides with the next course even across a stack edge.
+         Edge : constant Unsigned_32 :=
+           (if not Drawn then 0
+            else Shift_Left ((if Side_C = 0 then 1 else 2), (if Falls < 2 then 2 else 0))
+              or (if Bay_Verges and then not Outer and then (State and Bay_Verge) = Bay_Verge
+                  then Shift_Left (3, (if Falls < 2 then 0 else 2)) else 0));
          Code   : Unsigned_32 := 0;
       begin
-         if Mt = Daub then                                                   --  a gable's top: its inner edge up a block
+         --  Pull every face in by a quarter block on both sides. The
+         --  two ends still meet the adjoining lengths of young stem.
+         if Mt = Log and then State = Young_Apple then
+            return (if Cx = 0 then 1 else 2) or (if Cy = 0 then 4 else 8);
+         end if;
+         --  One sloping length under a plate. The last length ends
+         --  in a wedge against the flat underside of the plate.
+         if Mt = Log and then (State and Knee_Mask) /= 0 then
+            return (if Outer or else (Cz = 1 and then (State and Knee_Mask) = Knee_Step)
+                    then 0 else Shift_Left (1, 4));
+         end if;
+         --  Recess infill by a quarter block on each face of the frame.
+         if Mt in Daub | Plank and then State in Panel_X | Panel_Y then
+            if State = Panel_X then
+               return (if Cx = 0 then 1 else 2);
+            end if;
+            return (if Cy = 0 then 4 else 8);
+         end if;
+         --  Match the adjoining panel to the same diagonal as the timber.
+         --  The panel above receives its upper cut later, with the thatch.
+         if Fitted_Rafters and then Mt in Log | Plank | Daub and then (State and Rafter_Cut) /= 0 then
+            if (State and Under) /= 0 then
+               return (if not Outer and then Cz = Boolean'Pos (Mt /= Log) then Shift_Left (1, 4) else 0);
+            elsif Outer and then Cz = Boolean'Pos (Mt = Log) then
+               return Shift_Left (2, 4);
+            elsif Mt /= Log and then (State and Dressed) /= 0 and then Cz = 1 and then not Outer then
+               return Shift_Left (1, 4);
+            end if;
+            return 0;
+         end if;
+         if Mt in Daub | Plank then                                          --  a gable's top: its inner edge up a block
             return (if Cz = 1 and then not Outer then Shift_Left (1, 4) else 0);
          end if;
          if (State and Under) /= 0 then                                      --  its underside: the inner edge up a block
-            return (if Cz = 0 and then not Outer then Shift_Left (1, 4) else 0)
-              or (if Drawn then Shift_Left ((if Side_C = 0 then 1 else 2), (if Falls < 2 then 2 else 0)) else 0);
+            return (if Cz = 0 and then not Outer then Shift_Left (1, 4) else 0) or Edge;
          end if;
          if Full_Thatch then
             --  Fuller: the slope lies over the steps' noses, not in their hollows (the inner edge
@@ -439,27 +569,20 @@ package body Castle.Mesher is
             if Cz = 1 and then not Outer and then not Ridge then
                Code := Shift_Left (1, 4);
             end if;
-            if Outer and then (State and At_Eave) /= 0 then
+            if Outer and then Eave then
                Code := Code or Shift_Left ((if Falls mod 2 = 0 then 1 else 2), (if Falls < 2 then 0 else 2));
             end if;
-            if Drawn and then (Cz = 1 or else (State and At_Eave) = 0) then
-               Code := Code or Shift_Left ((if Side_C = 0 then 1 else 2), (if Falls < 2 then 2 else 0));
-            end if;
-            return Code;
+            return Code or (if Cz = 1 or else not Eave then Edge else 0);
          end if;
          if Cz = 0 then
-            return (if Drawn and then (State and At_Eave) = 0
-                    then Shift_Left ((if Side_C = 0 then 1 else 2), (if Falls < 2 then 2 else 0)) else 0);
+            return (if Eave then 0 else Edge);
          end if;
          if Ridge then
             Code := Shift_Left (3, 4);                                       --  both its edges half a block down
          elsif Outer then
-            Code := Shift_Left ((if (State and At_Eave) /= 0 then 3 else 2), 4);
+            Code := Shift_Left ((if Eave then 3 else 2), 4);
          end if;
-         if Drawn then                                                       --  a quarter in from the roof's end
-            Code := Code or Shift_Left ((if Side_C = 0 then 1 else 2), (if Falls < 2 then 2 else 0));
-         end if;
-         return Code;
+         return Code or Edge;
       end Slope_Code;
 
       --  And whether that corner is of the roof's ragged edge (Full_Thatch):
@@ -476,7 +599,7 @@ package body Castle.Mesher is
          --  (and, Ragged_Surface, every corner of the roof's top: the renderer tells those from the
          --  edge's by their having no pull along the ground)
          return Full_Thatch and then Mt = Thatch
-           and then ((Outer and then (State and At_Eave) /= 0 and then (State and Under) = 0)
+           and then ((Outer and then (State and Bay_Verge) = At_Eave and then (State and Under) = 0)
                      or else (Side_C = 0 and then (State and Verge_Lo) /= 0)
                      or else (Side_C = 1 and then (State and Verge_Hi) /= 0)
                      or else (Ragged_Surface and then Cz = 1 and then (State and Under) = 0));
@@ -537,6 +660,175 @@ package body Castle.Mesher is
                       or Shift_Left (F and 16#FFFF#, 16)));
       end Emit_Soft;
 
+      Filled_High : Integer := -1;
+
+      --  Only vertices touching an exposed path or a turned field can
+      --  move. Mark both sides of a stack boundary, including its corners.
+      Shoulder : array (0 .. Chunk_B, 0 .. Chunk_B) of Boolean := [others => [others => False]];
+      procedure Mark_Path (X, Y : Integer) is
+      begin
+         for I in Integer'Max (0, X) .. Integer'Min (Chunk_B, X + 1) loop
+            for J in Integer'Max (0, Y) .. Integer'Min (Chunk_B, Y + 1) loop
+               Shoulder (I, J) := True;
+            end loop;
+         end loop;
+      end Mark_Path;
+
+      --  Older saves can retain a grass column between diagonal strokes.
+      --  One raised vertex certifies that all four of its columns were
+      --  worked. Dress the old turf only in the mesh, never in the save.
+      subtype Stalk is Material with Static_Predicate => Stalk in Tall_Grass | Wild_Grain | Wild_Vegetables;
+      function In_Bed (I, J, Z : Integer) return Boolean is
+         Top : constant Integer := Top_Solid (I, J);
+      begin
+         return Half_Blocks and then not Frame_Only and then Top >= 0 and then Z in Top .. Top + 4
+           and then (Work.Ridges (I, J) /= 0 or else Work.Ridges (I + 1, J) /= 0
+                     or else Work.Ridges (I, J + 1) /= 0 or else Work.Ridges (I + 1, J + 1) /= 0)
+           and then Work.G (I, J, Top).Mat in Grass | Dirt;
+      end In_Bed;
+
+      function Floor (I, J, Z : Integer; Field : Boolean := False) return Integer is
+         Steps : constant array (1 .. 5) of Integer := [0, -1, 1, -2, 2];
+      begin
+         for D of Steps loop
+            if (if Field then
+                   (I not in 0 .. Chunk_B - 1 or else J not in 0 .. Chunk_B - 1 or else Z + D = Top_Solid (I, J))
+                   and then Mat (I, J, Z + D) in Dirt | Grass and then Mat (I, J, Z + D + 1) in Air | Stalk
+                else Mat (I, J, Z + D) in Footpath | Dirt | Grass and then Mat (I, J, Z + D + 1) = Air)
+            then
+               return Z + D + 1;
+            end if;
+         end loop;
+         return 0;
+      end Floor;
+
+      --  All four incident blocks use the same vertex. Blend earth
+      --  into the last course of the road. Stone, water, sheer banks
+      --  and anything built above the surface hold the edge square.
+      function Grade_At (I, J, Z : Integer) return Integer is
+         Rise : constant Natural := Natural (Work.Ridges (I, J));
+         function Ground (X, Y : Integer) return Integer is (Floor (X, Y, Z, Rise > 0));
+      begin
+         if Rise = 0 and then not Shoulder (I, J) then
+            return 0;
+         end if;
+         return Castle.Grading.Level (I, J, Rise, Ground'Access);
+      end Grade_At;
+
+      function Grade (Face, X, Y, Z : Integer; Kind : Material) return Boolean is
+         function Level (I, J : Integer) return Integer is (Grade_At (I, J, Z));
+         Top : constant Integer := (Z + 1) * 16;
+         function Above (H : Integer) return Integer is (if H = 0 then 0 else H - Top);
+         H : Castle.Grading.Heights;
+         Tone : Unsigned_32 := 0;
+         Code : Unsigned_32 := 0;
+      begin
+         if Face = 5 or else (Mat (X, Y, Z + 1) /= Air
+                             and then not (Mat (X, Y, Z + 1) in Stalk and then In_Bed (X, Y, Z))) then
+            return False;
+         elsif Face = 4 then
+            for K in H'Range loop
+               declare
+                  I : constant Integer := X + Boolean'Pos (K in 1 | 2);
+                  J : constant Integer := Y + Boolean'Pos (K >= 2);
+                  L : constant Integer := Level (I, J);
+               begin
+                  H (K) := Above (L);
+                  if Kind = Dirt and then L > 0 then
+                     Tone := Tone or Shift_Left (Unsigned_32 (Work.Ridges (I, J)) / 4, K);
+                  end if;
+               end;
+            end loop;
+         else
+            declare
+               I : constant Integer := X + Boolean'Pos (Face = 0);
+               J : constant Integer := Y + Boolean'Pos (Face = 2);
+               A : constant Integer := Level (I, J);
+               B : constant Integer := Level (I + Boolean'Pos (Face >= 2), J + Boolean'Pos (Face < 2));
+            begin
+               if Floor (X + (case Face is when 0 => 1, when 1 => -1, when others => 0),
+                         Y + (case Face is when 2 => 1, when 3 => -1, when others => 0), Z) /= Z
+               then
+                  --  Exposed below a neighbouring overhang. Keep the
+                  --  underside square and join only the upper edge.
+                  H := [0, 0, Above (B), Above (A)];
+               elsif A /= 0 and then B /= 0 then
+                  return True;  --  both edges meet, no vertical face remains
+               else
+                  H := [(if A = 0 then 0 else 16 + Above (A)), (if B = 0 then 0 else 16 + Above (B)),
+                        Above (B), Above (A)];
+               end if;
+            end;
+         end if;
+         if Tone = 0 and then (for all D of H => D = 0) then
+            return False;
+         end if;
+         for K in H'Range loop
+            pragma Assert (H (K) in -16 .. 23);
+            Code := Code or Shift_Left (Unsigned_32 (32 + H (K)), 6 * K);
+         end loop;
+         if Face = 4 and then (for some D of H => D > 0) then
+            Filled_High := Integer'Max (Filled_High, Z + 1);
+         end if;
+         Push (Solid_B,
+           (W0 => Slope_Bit or Grade_Bit or Shift_Left (Tone, 20)
+              or Unsigned_32 (X) or Shift_Left (Unsigned_32 (Y), 5)
+              or Shift_Left (Unsigned_32 (Z), 10) or Shift_Left (Unsigned_32 (Face), 25),
+            W1 => (Code and 255) or Shift_Left (Unsigned_32 (Material'Pos (Kind)), 8)
+              or Shift_Left (Code and 16#FFFF00#, 8)));
+         return True;
+      end Grade;
+
+      procedure Emit_Half (X, Y, Face, Row, Corner : Natural; Kind : Material) is
+      begin
+         Push (Solid_B, Half_Face (X, Y, Face, Row, Corner, Kind));
+      end Emit_Half;
+
+      --  At grade, replace a whole top with two complementary triangles.
+      --  Neither covers the other. A wall can be only one stone thick,
+      --  so the ground behind that diagonal can be a different material.
+      function Split_Top (X, Y, Z : Integer; Base : Material) return Boolean is
+         function Target (I, J : Integer) return Material is
+            T : constant Material := Mat (I, J, Z);
+         begin
+            if T /= Base and then (T = Fieldstone or else (T = Footpath and then Base /= Footpath)
+                                   or else (T = Dirt and then Base = Grass))
+              and then Mat (I, J, Z + 1) = Air
+            then
+               return T;
+            end if;
+            return Air;
+         end Target;
+         W : constant Material := Target (X - 1, Y);
+         E : constant Material := Target (X + 1, Y);
+         T : constant Material := (if W /= Air then W else E);
+         I : constant Integer := (if W /= Air then -1 else 1);
+         J : Integer;
+         Code : Natural;
+      begin
+         if T = Air or else (W /= Air and then E /= Air) or else Class_Of (Mat (X, Y, Z + 1)) not in Gas | Plant then
+            return False;
+         end if;
+         J := (if Target (X, Y - 1) = T then -1 else 1);
+         if Target (X, Y + J) /= T or else Target (X, Y - J) = T
+           --  A single diagonal course has open air on its downhill
+           --  side. Continue its cap over the uphill soil when both
+           --  ends are supported by stone and the bank runs through.
+           or else (Class_Of (Mat (X + I, Y + J, Z)) /= Solid
+                    and then not (T = Fieldstone and then Z > 0
+                                  and then Mat (X + I, Y, Z - 1) = T and then Mat (X, Y + J, Z - 1) = T
+                                  and then Mat (X + I, Y - J, Z) = Base and then Mat (X - I, Y + J, Z) = Base))
+           or else (Mat (X + I, Y - J, Z) = T and then Mat (X - I, Y + J, Z) = T)
+         then
+            return False;
+         end if;
+         Code := Boolean'Pos (I > 0) + 2 * Boolean'Pos (J > 0);
+         Emit_Half (X, Y, 4, Z, Code, T);
+         Emit_Half (X, Y, 4, Z, 3 - Code, Base);
+         return True;
+      end Split_Top;
+
+      procedure Finish_Bank is new Fill_Bank (Bank_Cell, Emit_Half);
    begin
       --  The band worth meshing: from the lowest skin block (everything
       --  under it is Deep, solid, and never shows) to the highest non-air.
@@ -561,6 +853,9 @@ package body Castle.Mesher is
       if Rim /= null then
          for E of Rim.all loop
             Z_Lo := Integer'Min (Z_Lo, Integer'Max (0, E.Z - 1));
+            if E.Mat = Footpath then
+               Mark_Path (E.X, E.Y);
+            end if;
          end loop;
       end if;
 
@@ -569,9 +864,11 @@ package body Castle.Mesher is
          return;
       end if;
 
-      for K in 0 .. Chunk_B - 1 loop
+      for K in Edge'Range loop
          West (K)  := Edge_Of (X0 - 1, Y0 + K);
          East (K)  := Edge_Of (X0 + Chunk_B, Y0 + K);
+      end loop;
+      for K in 0 .. Chunk_B - 1 loop
          South (K) := Edge_Of (X0 + K, Y0 - 1);
          North (K) := Edge_Of (X0 + K, Y0 + Chunk_B);
       end loop;
@@ -581,6 +878,9 @@ package body Castle.Mesher is
             for Z in reverse Z_Lo .. Z_Hi loop
                if Class_Of (Mat (X, Y, Z)) = Solid then
                   Top_Solid (X, Y) := Z;
+                  if Mat (X, Y, Z) = Footpath then
+                     Mark_Path (X, Y);
+                  end if;
                   exit;
                end if;
             end loop;
@@ -639,16 +939,22 @@ package body Castle.Mesher is
                         Y  : constant Integer := (if D = 0 then U elsif D = 1 then Sl else V);
                         Z  : constant Integer := (if D = 2 then Sl else Z_Lo + V);
                         Raw : constant Material := Seen_Mat (Work.G (X, Y, Z));
+                        State : constant Unsigned_8 := Work.G (X, Y, Z).State;
                         --  Deep laid open by an edit shows its real rock (or ore).
                         Mb  : constant Material :=
-                          (if Raw /= Deep then Raw
+                          (if Raw = Apple_Leaves and then State = Young_Apple then Leaves
+                           elsif Raw in Grass | Stalk and then In_Bed (X, Y, Z) then (if Raw = Grass then Dirt else Air)
+                           elsif Raw /= Deep then Raw
                            else (declare
                                     R : constant Brick := Work.Rock (X / 4, Y / 4, Z / 4);
                                     V : constant Material := (if R.Grade < 128 then R.Host else R.Mat);
                                  begin
                                     (if V in Air | Deep | Castle.Blocks.Water then Granite else V)));
-                        State : constant Unsigned_8 := Work.G (X, Y, Z).State;
-                        Trim  : constant Boolean := Raw in Thatch | Daub and then (State and Dressed) /= 0;
+                        Trim  : constant Boolean :=
+                          (Raw = Log and then State = Young_Apple)
+                          or else (Raw in Thatch | Daub | Plank and then (State and Dressed) /= 0)
+                          or else (Raw in Daub | Plank and then State in Panel_X | Panel_Y)
+                          or else (Fitted_Rafters and then Raw in Log | Plank | Daub and then (State and Rafter_Cut) /= 0);
                         --  what it faces is a dressed block of thatch of this stack that it looks along the
                         --  row of (and is not its like): the trimmed block no longer hides this face
                         Past_Trim : constant Boolean :=
@@ -663,12 +969,28 @@ package body Castle.Mesher is
                         Under_Roof : constant Boolean :=
                           Mb /= Thatch and then not Trim and then Class_Of (Mb) = Solid
                           and then Mat (X + Dx, Y + Dy, Z + Dz) = Thatch;
-                        --  under a wall: the top of the ground a house's wall stands on (daub, or the
+                        --  A tie beam can fade while the wall plate across its
+                        --  end stays visible. Keep that face at the junction.
+                        --  One arm of the plate may be in the next stack.
+                        Behind_Tie : constant Boolean :=
+                          D < 2 and then Mb = Log and then not Trim
+                          and then Mat (X + Dx, Y + Dy, Z) = Log
+                          and then (Mat (X - Ux, Y - Uy, Z) = Log or else Mat (X + Ux, Y + Uy, Z) = Log);
+                        --  The reveals beside a recessed panel are the
+                        --  sides of the post, rail, jamb or partition.
+                        --  Neighbouring stacks supply material only.
+                        Beside_Panel : constant Boolean :=
+                          (Mb = Log or else (Mb in Daub | Plank and then State not in Panel_X | Panel_Y))
+                          and then Mat (X + Dx, Y + Dy, Z + Dz) in Daub | Plank
+                          and then (X + Dx not in 0 .. Chunk_B - 1 or else Y + Dy not in 0 .. Chunk_B - 1
+                                    or else Work.G (X + Dx, Y + Dy, Z + Dz).State in Panel_X | Panel_Y);
+                        --  under a wall: the top of the ground a house's wall stands on (daub, plank or the
                         --  frame's timber, which is a trunk's too: so the ground under a tree as well)
                         --  is drawn, since the walls on the camera's side can be cleared with the roof
                         Under_Wall : constant Boolean :=
                           Dz = 1 and then Class_Of (Mb) = Solid and then Mb not in Daub | Log
-                          and then Mat (X, Y, Z + 1) in Daub | Log;
+                          and then (Mat (X, Y, Z + 1) in Daub | Log
+                                    or else (Mb /= Plank and then Mat (X, Y, Z + 1) = Plank));
                         --  against a boulder (Round_Boulders): drawn, as its corners are drawn in
                         Under_Rock : constant Boolean :=
                           Round_Boulders and then Class_Of (Mb) = Solid and then Mb /= Boulder
@@ -680,11 +1002,27 @@ package body Castle.Mesher is
                                     then Class_Of (Mat (X + Dx, Y + Dy, Z + Dz)) /= Solid   --  a tuft is whole by itself
                                     else Visible (Mb, Mat (X + Dx, Y + Dy, Z + Dz))
                                          or else (Past_Trim and then Class_Of (Mb) = Solid)
-                                         or else Under_Roof or else Under_Wall or else Under_Rock);
+                                         or else Under_Roof or else Behind_Tie or else Beside_Panel
+                                         or else Under_Wall or else Under_Rock);
                         Pulls : Unsigned_32 := 0;
                         Outs  : Unsigned_32 := 0;
                         Moved : Boolean := False;
                      begin
+                        --  One pass per plate block, even when hidden
+                        --  under thatch. Keep the brace in its owner's
+                        --  stack and turn it with the rest of the frame.
+                        if Face = 4 and then Mb = Log and then (State and Knee_Mask) /= 0 then
+                           declare
+                              Depth : constant Positive := Integer (State and Knee_Mask) / Knee_Step;
+                           begin
+                              for Side in 0 .. 5 loop
+                                 if Side /= 4 or else Depth > 1 then
+                                    Emit_Soft (Side, X, Y, Z - Depth, Log, Slope_Pulls (Side, Log, State),
+                                               Slope => True);
+                                 end if;
+                              end loop;
+                           end;
+                        end if;
                         if Shows and then Trim then
                            Mask (U, V) := 0;
                            Emit_Soft (Face, X, Y, Z, Mb, Slope_Pulls (Face, Mb, State), Slope => True,
@@ -692,8 +1030,19 @@ package body Castle.Mesher is
                         elsif Shows and then (Mb in Soft or else (Round_Boulders and then Mb = Boulder)) then
                            Corner_Pulls (Face, X, Y, Z, Pulls, Moved, Rock => Mb = Boulder, Outs => Outs);
                         end if;
+                        if Face = 4 and then Half_Blocks and then not Frame_Only
+                          and then Shows and then Mb in Bedrock .. Clay | Fieldstone | Footpath
+                        then
+                           Finish_Bank (X, Y, Z + 1, Filled_High, Grade_At'Access);
+                        end if;
                         if Shows and then Trim then
                            null;
+                        elsif Shows and then Half_Blocks and then not Frame_Only
+                          and then ((Mb in Footpath | Dirt | Grass and then Grade (Face, X, Y, Z, Mb))
+                                    or else (Face = 4 and then Mb in Dirt .. Clay | Footpath
+                                             and then Split_Top (X, Y, Z, Mb)))
+                        then
+                           Mask (U, V) := 0;
                         elsif Moved then
                            Mask (U, V) := 0;
                            Emit_Soft (Face, X, Y, Z, Mb, Pulls, Outs => Outs);   --  a block's face of its own, never merged
@@ -706,7 +1055,7 @@ package body Castle.Mesher is
                            Mask (U, V) :=
                              (if Shows
                               then Unsigned_32 (Material'Pos (Mb) + 1)
-                                   or Shift_Left ((if Under_Roof or else Under_Wall or else Under_Rock then 16#FF#
+                                   or Shift_Left ((if Under_Roof or else Behind_Tie or else Under_Wall or else Under_Rock then 16#FF#
                                                    else Corners (X + Dx, Y + Dy, Z + Dz)), 8)
                                    or (if Face = 4 then Shift_Left (Fringe (X, Y, Z, Mb), 16) else 0)
                               else 0);
@@ -781,8 +1130,45 @@ package body Castle.Mesher is
          if Tuft_B.Data /= null then
             Free_Q (Tuft_B.Data);
          end if;
-         M := (Solid => Take (Solid_B), Cast => Casting, Water => Take (Water_B), Z_Lo => Z_Lo, Z_Hi => Z_Hi);
+         M := (Solid => Take (Solid_B), Cast => Casting, Water => Take (Water_B),
+               Z_Lo => Z_Lo, Z_Hi => Integer'Max (Z_Hi, Filled_High));
       end;
    end Build;
+
+   procedure Add_Frame (W : World; CX, CY : Integer; Work : Stack_Work_Access; M : in out Mesh) is
+      Frame : Mesh;
+      Found : Boolean;
+   begin
+      Castle.Edits.Apply_Frame (CX, CY, Work, Alone => True, Found => Found);
+      if not Found then
+         return;
+      end if;
+      Build (W, CX, CY, Work.all, Frame, Frame_Only => True);
+      if Frame.Solid /= null then
+         for Q of Frame.Solid.all loop
+            Q.W1 := Q.W1 or Frame_Bit;
+         end loop;
+         --  All frame faces cast shadows. Keep terrain tufts at the end.
+         if M.Solid = null then
+            M.Solid := Frame.Solid;
+            Frame.Solid := null;
+            M.Z_Lo := Frame.Z_Lo;
+         else
+            declare
+               N : constant Natural := Frame.Solid'Length;
+               Joined : constant Quad_Access := new Quad_Array (1 .. N + M.Solid'Length);
+            begin
+               Joined (1 .. N) := Frame.Solid.all;
+               Joined (N + 1 .. Joined'Last) := M.Solid.all;
+               Free_Q (M.Solid);
+               M.Solid := Joined;
+            end;
+         end if;
+         M.Cast := M.Cast + Frame.Cast;
+         M.Z_Lo := Integer'Min (M.Z_Lo, Frame.Z_Lo);
+         M.Z_Hi := Integer'Max (M.Z_Hi, Frame.Z_Hi);
+      end if;
+      Free (Frame);
+   end Add_Frame;
 
 end Castle.Mesher;

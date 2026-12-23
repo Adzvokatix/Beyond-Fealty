@@ -56,6 +56,7 @@ procedure Pick_Check is
 begin
    Attach;
    Reset;
+   Set_Arrival (False);            --  (the band at the stake at once, as before 2026-11-25)
    Set_Stockpile_Least (0.0);      --  (its stockpiles are small: any size, as before 2026-11-17,
    Set_Overflow (False);           --  with no overflow round them)
    Set_Storehouse (False);
@@ -66,8 +67,15 @@ begin
    Set_One_Stockpile (True);       --  (and the stockpile placed once, the stores moved into the stockyard, as before 2026-11-19)
    Set_Stores_Move (True);
    Set_Box_Place (False);          --  (and no stockpile put down whole with its path, as before 2026-11-20)
+   Set_Paths_Beside (False);       --  (and a zone put down along another's path taking it for its own, as before 2026-12-09)
+   Set_Cart_Roads (False);         --  (and a cart's own way chosen by its length alone)
+   Set_Square_Fifteen (False);     --  (and a square founded eleven metres, as before 2026-12-09)
+   Set_Corner_Store (False);       --  (with no places in its corners)
    Set_Yard_Box (False);           --  (nor the stockyard: zoned corner to corner, as before 2026-11-21)
    Set_Store_Size (40, 20, 18);    --  (and its storehouse as it was)
+   Set_Staging (False);            --  (with no places on its staging)
+   Set_Stockhands (False);         --  (and no stockhands)
+   Set_Haul_Carts (False);         --  (nor their carts)
    Set_Store_Stacks (False);       --  (a place in it its own, one barrel to a place)
    Set_Wood_Reach (False);         --  (and a forester's trees no further than the work radius)
    Set_House_Turn (False);         --  (and no house turned)
@@ -477,6 +485,7 @@ begin
    --  A house drawn turned is pointed at where it is drawn (the fourth step of the turned building).
    Put_Line ("a house drawn turned:");
    Reset;
+   Set_Arrival (False);            --  (the band at the stake at once, as before 2026-11-25)
    Set_House_Turn (True);
    Set_Needs (False);
    Set_Demand_Chain (False);
@@ -591,6 +600,7 @@ begin
    --  is drawn, whoever is in it is pointed at where they are.
    Put_Line ("a storehouse drawn turned, walked where it is drawn:");
    Reset;
+   Set_Arrival (False);            --  (the band at the stake at once, as before 2026-11-25)
    Set_Storehouse (True);
    Set_Needs (False);
    Set_Demand_Chain (False);
@@ -731,6 +741,106 @@ begin
          Check (False, "a stockyard along a path at 45 degrees takes its storehouse (" & Img (Zoned) & " places)");
       end if;
    end;
+
+   --  The stable beside a path at 45 degrees (John, 2026-11-27: "we need to get the stable zone to the 45
+   --  degree placement as well like the other zones currently it's blocked"; Set_Stable_Turn): its blocks
+   --  stand square in its pen and it is drawn an eighth of a turn round.  Pointed at where it is drawn, the
+   --  stable (its zone); down at where its blocks stand, off where it is drawn, the pen's ground at its
+   --  level, not a block of it.  (Cut, 2026-11-27: with the ray not taken back through its turn the first
+   --  fails, the pen's ground under it; with its blocks as they stand taken as seen the second, a block 3 m up.)
+   Put_Line ("the stable beside a path at 45 degrees:");
+   Reset;
+   Hours := 16.0 * 24.0 + 9.0;
+   Set_Arrival (True);
+   Set_Arrival_M (40.0);
+   Set_Needs (False);
+   Set_Demand_Chain (False);
+   Meadow;
+   Place_Stake ((6.0, 32.0, Ground_M), 13, 42);
+   Run (1);
+   Set_Job (1, Forester);
+   for I in 2 .. 13 loop
+      Set_Job (I, Gatherer);
+   end loop;
+   Set_Stable_Turn (True);
+   declare
+      Fr     : constant Vec3 := (40.0, 42.0, Ground_M);
+      Placed : Natural;
+      Took   : Natural := 0;
+      function See_T (Eye, At_P : Vec3) return Thing is
+         Dir : constant Vec3 := Normalize (At_P - Eye);
+      begin
+         return Look (Eye, Dir, Cast (Eye, Dir, 200.0), Cast => Cast'Access);
+      end See_T;
+      function Flat (A, C : Vec3) return Float is (Sqrt ((A.X - C.X) ** 2 + (A.Y - C.Y) ** 2));
+   begin
+      Place_Box (Stable_Box, Fr, 7, Cells);
+      Place_Box (Stockpile_Box, (23.0, 20.0, Ground_M), 0, Laid);
+      --  No trees on this meadow. Stock the full timber bill for the
+      --  turned frame and its fence, whatever their dimensions.
+      declare
+         Logs : constant Natural := Pen_At.Logs;
+      begin
+         Supply (Wood, Logs, Placed);
+         Check (Logs > 0 and then Placed = Logs, "stocked the stable's" & Logs'Image & " logs");
+      end;
+      Supply (Straw, 30, Placed);
+      for S in 1 .. 8 * 3_600 loop
+         Run (1);
+         Took := S;
+         exit when Stable > 0 and then Zone_At (Stable).Built;
+      end loop;
+      declare
+         S    : constant Shelter_View := Stable_Shelter;
+         Lo   : Vec3 := S.Corner (1);
+         Hi   : Vec3 := S.Corner (1);
+         Mid  : constant Vec3 := (S.Corner (1) + S.Corner (3)) * 0.5;
+         function Drawn (P : Vec3) return Vec3 is
+           ((S.Pivot.X + Cos (S.Turn) * (P.X - S.Pivot.X) - Sin (S.Turn) * (P.Y - S.Pivot.Y),
+             S.Pivot.Y + Sin (S.Turn) * (P.X - S.Pivot.X) + Cos (S.Turn) * (P.Y - S.Pivot.Y), P.Z));
+         function Stood (P : Vec3) return Vec3 is
+           ((S.Pivot.X + Cos (S.Turn) * (P.X - S.Pivot.X) + Sin (S.Turn) * (P.Y - S.Pivot.Y),
+             S.Pivot.Y - Sin (S.Turn) * (P.X - S.Pivot.X) + Cos (S.Turn) * (P.Y - S.Pivot.Y), P.Z));
+         function In_Box (P : Vec3; M : Float) return Boolean is
+           (P.X in Lo.X - M .. Hi.X + M and then P.Y in Lo.Y - M .. Hi.Y + M);
+         Dm   : constant Vec3 := Drawn (Mid);
+         Off  : Vec3 := (0.0, 0.0, -1.0);     --  a point it is drawn on, off where its blocks stand
+         Bare : Vec3 := (0.0, 0.0, -1.0);     --  and one where they stand, off where it is drawn
+         T    : Thing;
+      begin
+         for Cn of S.Corner loop
+            Lo := (Float'Min (Lo.X, Cn.X), Float'Min (Lo.Y, Cn.Y), Lo.Z);
+            Hi := (Float'Max (Hi.X, Cn.X), Float'Max (Hi.Y, Cn.Y), Hi.Z);
+         end loop;
+         for Cn of S.Corner loop
+            declare
+               D : constant Vec3 := Drawn (Cn);
+               P : constant Vec3 := D + (Dm - D) * (1.0 / Flat (Dm, D));     --  a metre in from a corner as drawn
+               Q : constant Vec3 := Cn + (Mid - Cn) * (1.0 / Flat (Mid, Cn));  --  and as it stands
+            begin
+               if Off.Z < 0.0 and then not In_Box (P, 1.0) then
+                  Off := P;
+               end if;
+               if Bare.Z < 0.0 and then not In_Box (Stood (Q), 1.0) then
+                  Bare := Q;
+               end if;
+            end;
+         end loop;
+         Check (Stable > 0 and then Zone_At (Stable).Built and then S.Turned and then S.Begun and then S.Walked
+                and then Off.Z >= 0.0 and then Bare.Z >= 0.0,
+                "built by the band beside a path at 45 degrees (" & Img (Took) & " s), drawn turned: a point it is drawn"
+                & " on, off where its blocks stand, and one where they stand, off where it is drawn");
+         T := See_T (Off + (0.3, 0.2, 14.0), Off + (0.0, 0.0, 1.0));
+         Check (T.Kind = A_Zone and then T.Index = Stable and then T.Turned and then T.Point.Z > Ground_M + 1.5,
+                "pointing down at it where it is drawn, off where its blocks stand: the stable, on its thatch ("
+                & Said (T) & ", " & Img (T.Point.Z - Ground_M, 2) & " m up)");
+         T := See_T (Bare + (0.3, 0.2, 14.0), Bare + (0.0, 0.0, 1.0));
+         Check (T.Kind = A_Zone and then T.Index = Stable and then T.Turned and then abs (T.Point.Z - Ground_M) < 0.3,
+                "and down at where its blocks stand, off where it is drawn: its pen's ground at its level, not a block"
+                & " of it (" & Said (T) & ", " & Img (T.Point.Z - Ground_M, 2) & " m up)");
+      end;
+   end;
+   Set_Stable_Turn (False);
 
    New_Line;
    if Fails = 0 then

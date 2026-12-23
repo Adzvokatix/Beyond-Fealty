@@ -20,7 +20,7 @@ begin
                 Step_B => (if Flat_On then Flat_Most_B else Integer (Zone_Step_M * 4.0)), Places => True,
                 Ia0 => Ia0, Ia1 => Ia1, Ib0 => Ib0, Ib1 => Ib1,
                 Least => Least_M, Overflow => (if Overflow_On then Overflow_Places else 0), One_Level => Flat_On,
-                Steep_B => (if Steep_On and then not Flat_On then Steep_Rise_B else 0));
+                Steep_B => (if Steep_On then Steep_Rise_B else 0));     --  (asked of one to be one level too: 2026-12-11)
       if Plan_Refused = Too_Large then
          return;
       end if;

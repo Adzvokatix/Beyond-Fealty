@@ -66,23 +66,42 @@ package Castle.Chunks is
    type Flow_Grid is array (0 .. Chunk_B - 1, 0 .. Chunk_B - 1) of Boolean;
    type Level_Grid is array (0 .. Chunk_B - 1, 0 .. Chunk_B - 1) of Float;
 
+   --  Drawn ridge relief at shared vertices, outside the packed blocks.
+   type Ridge_Grid is array (0 .. Chunk_B, 0 .. Chunk_B) of Interfaces.Unsigned_8;
    type Stack_Work is record
+      Ridges : aliased Ridge_Grid := [others => [others => 0]];
       G      : Stack_Grid;      --  full resolution scratch (skin + features)
       Coarse : Column_Bricks;   --  bricks clipped by the ground
       Rock   : Column_Bricks;   --  rock ignoring the ground
       Skin   : Skin_Grid;       --  lowest fine brick (1 m index) per brick column
       Air_From : Integer := 0;  --  every block row from here up is Air in G
+      Forest   : Boolean := False;  --  the mesh may need larger trees
       Flowing  : Flow_Grid := (others => (others => False));   --  river or stream water in the column
       Rest     : Level_Grid := (others => (others => 0.0));    --  its level as generated, in rows (Geology.Water_Level)
    end record;
    type Stack_Work_Access is access Stack_Work;
 
+   subtype Local_Block is Natural range 0 .. Chunk_B - 1;
+   type Stack_Region is record
+      X_Lo, X_Hi, Y_Lo, Y_Hi : Local_Block;
+   end record;
+   Whole_Stack : constant Stack_Region := (0, Chunk_B - 1, 0, Chunk_B - 1);
+
    procedure Generate
      (W     : World;
       CX, CY : Integer;
       Work  : in out Stack_Work;
-      Clear : access function (Bx, By : Integer) return Boolean := null);
+      Clear : access function (Bx, By : Integer) return Boolean := null;
+      Region : Stack_Region := Whole_Stack;
+      Grow   : access function (Bx, By, Bz : Integer) return Boolean := null;
+      Picture : Stack_Work_Access := null)
+     with Pre => Picture = null or else (Region = Whole_Stack and then Grow /= null);
    --  Below the skin Work.G and the brick grids hold Deep.
+   --  For a strip beside a distant tile only the named columns are
+   --  valid. Generate the whole stack before applying edits or packing.
+   --  Grow alone produces a mesh-only stack for distant tiles. A near
+   --  worker also gives Picture to keep Work unchanged for packing.
+   --  Only read Picture if Work.Forest. Both use the same ground.
 
    procedure Pack (Work : Stack_Work; S : out Chunk_Stack);
 

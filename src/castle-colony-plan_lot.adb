@@ -14,7 +14,10 @@ procedure Plan_Lot
    Oa, Ob             : Float := 0.0;
    Drawn_Out          : Boolean := True;
    Keep_Feet          : Boolean := False;
-   Fell_Trees         : Boolean := False)
+   Fell_Trees         : Boolean := False;
+   Take_All           : Boolean := False;
+   Take_Standing      : Boolean := True;
+   Clear_Parked       : Boolean := False)
 is
    Half : constant Float := Path_Width_M / 2.0;
 
@@ -129,7 +132,7 @@ is
          return -1;                        --  (a path's, a zone's, or kept for the square's wall)
       end if;
       if Clear_All then                    --  (whatever stands on it is to be cleared: the ground under it)
-         if Cart_On_Block (Bx, By) then
+         if not Clear_Parked and then Cart_On_Block (Bx, By) then
             return -1;
          end if;
          Zr := Top_By (Bx, By, Near);
@@ -138,7 +141,7 @@ is
          end if;
          return (if Zr >= 0 and then Mat (Bx, By, Zr + 1) = Water then -1 else Zr);
       end if;
-      Zr := Ground_Row (Bx, By, Near);
+      Zr := (if Clear_Parked then Site_Soil (Bx, By, Near) else Ground_Row (Bx, By, Near));
       if Fell_Trees and then (Zr < 0 or else Mat (Bx, By, Zr) in Trunk) then
          --  (a tree stands there, to be felled: the ground under its foot; under a bough alone, none)
          Zr := Top_By (Bx, By, Near);
@@ -297,6 +300,57 @@ begin
          end;
       end loop;
    end;
+
+   --  (Take_All) every block column of the lot the fill has left out is its ground whatever stands on
+   --  it, at the row of the ground under what stands there, looked for from the row of the nearest of
+   --  its ground: a bush's or leaves' ground, a boulder's top, ground over a ledge, and under a trunk
+   --  the top of its roots (two rows over the ground under them: where its ground is once the tree or
+   --  its stump is taken out).  Not a path's, a zone's, a kept strip's, a cart's, nor water; nor, with
+   --  Take_Standing off, the foot of a tree that stands.
+   if Take_All and then Tail > 0 then
+      for X in 0 .. W - 1 loop
+         for Y in 0 .. H - 1 loop
+            if G (X, Y) < 0 and then Of_Lot (Gx0 + X, Gy0 + Y) and then not Path_Here (Mid (Gx0 + X, Gy0 + Y))
+              and then Zone_Of_Block (Gx0 + X, Gy0 + Y) = 0 and then not Strip_Kept (Gx0 + X, Gy0 + Y)
+              and then (Clear_Parked or else not Cart_On_Block (Gx0 + X, Gy0 + Y))
+            then
+               declare
+                  Near : Integer := -1;
+                  Zr   : Integer;
+               begin
+                  Rings :
+                  for R in 1 .. Integer'Max (W, H) loop
+                     for Nx in X - R .. X + R loop
+                        for Ny in Y - R .. Y + R loop
+                           if (abs (Nx - X) = R or else abs (Ny - Y) = R)
+                             and then Nx in 0 .. W - 1 and then Ny in 0 .. H - 1 and then G (Nx, Ny) >= 0
+                           then
+                              Near := Integer (G (Nx, Ny));
+                              exit Rings;
+                           end if;
+                        end loop;
+                     end loop;
+                  end loop Rings;
+                  if Near >= 0 then
+                     Zr := (if Clear_Parked then Site_Soil (Gx0 + X, Gy0 + Y, Near)
+                            else Ground_Row (Gx0 + X, Gy0 + Y, Near));
+                     if Zr < 0 or else Mat (Gx0 + X, Gy0 + Y, Zr) in Trunk then
+                        --  (a trunk: the ground under its roots, and whether it stands: more of it than a stump)
+                        Zr := Top_By (Gx0 + X, Gy0 + Y, Near);
+                        if Zr >= 0 and then Mat (Gx0 + X, Gy0 + Y, Zr + 1) in Trunk then
+                           Zr := (if not Take_Standing and then Mat (Gx0 + X, Gy0 + Y, Zr + 4) in Trunk then -1
+                                  else Zr + 2);
+                        end if;
+                     end if;
+                     if Zr >= 0 and then Mat (Gx0 + X, Gy0 + Y, Zr + 1) /= Water then
+                        G (X, Y) := Integer_16 (Zr);
+                     end if;
+                  end if;
+               end;
+            end if;
+         end loop;
+      end loop;
+   end if;
 
    --  its ground as strips: rows south to north, west to east in a row
    Rows :

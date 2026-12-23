@@ -13,7 +13,7 @@ begin
       return;
    end if;
    for I in 1 .. N_Members loop
-      if not Band (I).Child and then not Band (I).Is_Dead
+      if Can_Work (I)
         and then (Best = 0 or else Cooking_Of (I) > Cooking_Of (Best))
       then
          Best := I;

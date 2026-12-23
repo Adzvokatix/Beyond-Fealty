@@ -1,3 +1,5 @@
+private with Ada.Finalization;
+private with Interfaces;
 with Castle.Blocks; use Castle.Blocks;
 with Castle.Water;
 with Castle.Math;   use Castle.Math;
@@ -39,13 +41,22 @@ package Test_World is
    --  The first block of this world along a ray, as Castle.World_Blocks.Cast
    --  finds it in the game's.
 
-   type Snapshot is private;
-   procedure Take (S : out Snapshot);
+   --  Restore both halves of a block. A log may be an uncut tree or
+   --  a fitted rail depending on its state.
+   type Snapshot is limited private;
+   procedure Take (S : in out Snapshot);
    procedure Give_Back (S : Snapshot);   --  the blocks as they were (versions move on)
 
 private
 
    type Grid is array (0 .. W_B - 1, 0 .. W_B - 1, 0 .. H_B - 1) of Material;
-   type Snapshot is access Grid;
+   type State_Grid is array (Grid'Range (1), Grid'Range (2), Grid'Range (3)) of Interfaces.Unsigned_8;
+   type Grid_Access is access Grid;
+   type State_Access is access State_Grid;
+   type Snapshot is new Ada.Finalization.Limited_Controlled with record
+      Materials : Grid_Access;
+      States    : State_Access;
+   end record;
 
+   overriding procedure Finalize (S : in out Snapshot);
 end Test_World;

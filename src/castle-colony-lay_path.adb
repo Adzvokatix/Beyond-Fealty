@@ -1,5 +1,6 @@
 separate (Castle.Colony)
-procedure Lay_Path (From, To : Vec3; Laid : out Natural) is
+procedure Lay_Path (From, To : Vec3; Laid : out Natural; Planned : Cart_Moves) is
+   Moves : Cart_Moves := Planned;
    S    : constant Path_Seg := (A => From, B => To, others => <>);
    Half : constant Float := Path_Width_M / 2.0;
    X0   : constant Integer := B (Float'Min (From.X, To.X) - Half);
@@ -32,8 +33,13 @@ begin
          end;
       end loop;
    end if;
-   --  nor through the lord's cart
-   if Cart_Set then
+   --  A box or a housing row has already found a place clear of
+   --  its whole plot. A path on its own needs room for both lanes.
+   if not Keep_Stands (From, To, Lane_Margin, Moves, Back => Lane_Margin) then
+      Path_Refused_For := Through_Cart;
+      return;
+   end if;
+   if Any_Cart_Set then
       for K in 0 .. Integer (Float'Ceiling (L * 8.0)) loop
          declare
             T  : constant Float := Float'Min (1.0, Float (K) / (L * 8.0));
@@ -41,8 +47,10 @@ begin
             Py : constant Float := From.Y + (To.Y - From.Y) * T;
          begin
             if Cart_On_Block (B (Px), B (Py), Margin => Integer (Half * 4.0)) then
-               Path_Refused_For := Through_Cart;
-               return;
+               if not Park_Clear (Cart_In_Way, From, To, Lane_Margin, Moves, Back => Lane_Margin) then
+                  Path_Refused_For := Through_Cart;
+                  return;
+               end if;
             end if;
          end;
       end loop;
@@ -75,6 +83,8 @@ begin
             Refresh_Path (K);
          end loop;
          Count_Paths;
+         Loose_Timber.Mark (S);
+         Reserve_Parking (Moves);
          Path_Refused_For := Laid_Some;
       end;
       return;
@@ -93,8 +103,7 @@ begin
                                                       + (C.Y - From.Y) * (To.Y - From.Y)) / (L * L)));
                   Zr : constant Integer := Ground_Row (X, Y, B (From.Z + (To.Z - From.Z) * T));
                begin
-                  if Zr >= 0 and then Mat (X, Y, Zr) in Grass | Dirt | Sand | Gravel | Clay | Placer_Gravel | Bog_Iron
-                  then
+                  if Lays (Path_Ground (X, Y, Zr)) then
                      Write_Src (X, Y, Zr, (Mat => Footpath, State => 0));
                      Laid := Laid + 1;
                      Cut_Plants (X, Y, Zr);       --  (the whole of a plant: none left in the air)
@@ -106,7 +115,7 @@ begin
    end loop;
    if Laid > 0 then
       N_Paths := N_Paths + 1;
-      Path_List (N_Paths) := (A => From, B => To, Todo => 0, Known => True);
+      Path_List (N_Paths) := (A => From, B => To, Todo => 0, Known => True, others => <>);
       Path_Refused_For := Laid_Some;
    end if;
    if N_Paths > Paths_Were and then N_Housing > 0 then

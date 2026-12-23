@@ -8,7 +8,8 @@ procedure Plan_Camp_Lot (Centre : Vec3; Cx, Cy, Zc : out Integer) is
 begin
    Cx := Integer (Float'Floor (Centre.X * 4.0 + 0.5));   --  the fire on a block corner
    Cy := Integer (Float'Floor (Centre.Y * 4.0 + 0.5));
-   Zc := Ground_Row (Cx, Cy, B (Centre.Z) - 1);
+   Camp_Moves := [others => <>];
+   Zc := Site_Soil (Cx, Cy, B (Centre.Z) - 1);
    Fire := (Float (Cx) * 0.25, Float (Cy) * 0.25, 0.0);
    Plan_N := 0;
    Plan_Blocks := 0;
@@ -37,6 +38,8 @@ begin
       Y0 : constant Integer := B (Fire.Y - R);
       Y1 : constant Integer := B (Fire.Y + R) + 1;
 
+      Span : constant Vec3 := (Half_M * Ex, Half_M * Ey, 0.0);
+
       --  a block column of its square
       function Inside (X, Y : Integer) return Boolean is
          Px : constant Float := (Float (X) + 0.5) * 0.25;
@@ -45,11 +48,16 @@ begin
          return abs (Px * Ex + Py * Ey - Fa) < Half_M and then abs (Py * Ex - Px * Ey - Fb) < Half_M;
       end Inside;
    begin
-      --  not over the lord's cart
-      if Cart_Set then
+      if not Keep_Stands (Fire - Span, Fire + Span, Half_M, Camp_Moves, Back => Half_M) then
+         Refused_For := Over_Cart;
+         return;
+      end if;
+      if Any_Cart_Set then
          for X in X0 .. X1 loop
             for Y in Y0 .. Y1 loop
-               if Inside (X, Y) and then Cart_On_Block (X, Y, Margin => 2) then
+               if Inside (X, Y) and then Cart_On_Block (X, Y, Margin => 2)
+                 and then not Park_Clear (Cart_In_Way, Fire - Span, Fire + Span, Half_M, Camp_Moves, Back => Half_M)
+               then
                   Refused_For := Over_Cart;
                   return;
                end if;
@@ -62,7 +70,7 @@ begin
          for Y in Y0 .. Y1 loop
             if Inside (X, Y) then
                declare
-                  Zr : constant Integer := Ground_Row (X, Y, Zc);
+                  Zr : constant Integer := Site_Soil (X, Y, Zc);
                begin
                   if Zr >= 0 then
                      Fall_Cm := Natural'Max (Fall_Cm, 25 * abs (Zr - Zc));
@@ -79,7 +87,7 @@ begin
          for Y in Y0 .. Y1 loop
             if Inside (X, Y) then
                declare
-                  Zr : constant Integer := Ground_Row (X, Y, Zc);
+                  Zr : constant Integer := Site_Soil (X, Y, Zc);
                begin
                   if Zr < 0 then
                      Refused_For := Too_Steep;
@@ -116,7 +124,8 @@ begin
          end loop;
       end;
       Plan_Lot (Ex, Ey, Fa - Half_M, Fa + Half_M, Fb - Half_M, Fb + Half_M,
-                Seed => Fire, Step_B => Integer (Camp_Step_M * 4.0), Places => False);
+                Seed => Fire, Step_B => Integer (Camp_Step_M * 4.0), Places => False,
+                Clear_Parked => Clear_Carts_On and then Labour_On);
       Refused_For := (case Plan_Refused is
                          when Lot_Ok => Taken_None,
                          when No_Room | Too_Large => Out_Of_Room,

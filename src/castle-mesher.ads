@@ -14,8 +14,8 @@ use type Castle.Water.View_Access;
 --  Quad layout (two words, decoded in the vertex shader):
 --    W0: x 0..4, y 5..9, z 10..19 (block in the stack), w-1 20..24, face 25..27,
 --        28 a cell of open water (the renderer's own), 29 soft (below),
---        30 a tuft (below), 31 a dressed roof's face (below; with 29)
---    W1: h-1 0..7, material 8..15, corner occlusion 16..23, fringe 24..31
+--        30 a tuft (below), 31 a dressed roof with 29 or a half block without it
+--    W1: h-1 0..7, material 8..14, detached frame 15, corner occlusion 16..23, fringe 24..31
 --  Corner occlusion is two bits per corner of each block face (3 open .. 0
 --  boxed in), in the order (u-, v-), (u+, v-), (u+, v+), (u-, v+); faces
 --  only merge with faces that share it, so it repeats block by block.
@@ -53,7 +53,9 @@ use type Castle.Water.View_Access;
 --  are, a face of its own to each of its faces that shows, and marked with
 --  bit 31 as well.  Its corners' six bits then say exactly how far each is
 --  moved (Castle.Render): on the two flat axes 1 is a quarter of a block up
---  the axis and 2 a quarter down it; on z, 2 is a whole block down, 3 half
+--  the axis and 2 a quarter down it. At a bay, 3 on the fall axis extends
+--  the corner one block opposite its pull along the other horizontal axis.
+--  On z, 2 is a whole block down, 3 half
 --  a block down and 1 a whole block up (the underside of the lower block
 --  where a roof hangs out past its gable or lies on it, and the top of the
 --  gable's daub under that, which is dressed with it).  The top edge on the side its slope falls to is brought
@@ -79,9 +81,35 @@ use type Castle.Water.View_Access;
 --  drawn without them.
 package Castle.Mesher is
 
+   --  Set before starting the workers. Tree size here is for drawing
+   --  only. The original blocks still govern cutting, yield and saves.
+   Full_Trees : Boolean := True;
+   function Grow_Tree (Bx, By, Bz : Integer) return Boolean;
+   --  Felling records edits to the original shape. Use that shape on
+   --  every stack the tree reaches as soon as its first cut is present.
+
    Soft_Bit : constant Unsigned_32 := 2 ** 29;
    Tuft_Bit : constant Unsigned_32 := 2 ** 30;
    Slope_Bit : constant Unsigned_32 := 2 ** 31;
+
+   --  A half block fills the notch between two courses running at
+   --  45 degrees. W0 bits 20 and 21 locate its right angle within the
+   --  open cell (east, north). Face 0 spans the diagonal, 4 caps it.
+   --  Both faces are drawn only. The saved ground is unchanged.
+   Half_Blocks : Boolean := True;
+   --  Worked slopes carry bit 24. W1 packs four six-bit offsets
+   --  biased by 32 (SW, SE, NE, NW), skipping the material byte.
+   --  The mean of four block levels is a multiple of four. So the
+   --  low two bits of each offset and one more from W0 20..23 give
+   --  the rise of the soil above that mean, for shading the furrow.
+   Grade_Bit : constant Unsigned_32 := 2 ** 24;
+   function Is_Grade (W0 : Unsigned_32) return Boolean is
+     ((W0 and (Soft_Bit or Slope_Bit or Grade_Bit)) = (Slope_Bit or Grade_Bit));
+   function Is_Half_Block (W0 : Unsigned_32) return Boolean is
+     ((W0 and (Soft_Bit or Slope_Bit or Grade_Bit)) = Slope_Bit);
+   Frame_Bit : constant Unsigned_32 := 2 ** 15;  --  W1, distinguishes timber from living oak
+   pragma Compile_Time_Error (Castle.Blocks.Material'Pos (Castle.Blocks.Material'Last) >= 127,
+                              "reserve one material bit for frame faces and one code for the empty LOD mask");
 
    subtype Tuft is Castle.Blocks.Material
      with Static_Predicate =>
@@ -123,6 +151,9 @@ package Castle.Mesher is
    --  False (--no-full-thatch): as it was drawn before 2026-11-19.  Set
    --  before anything is meshed.
    Full_Thatch : Boolean := True;
+   --  Dress a stepped bay as a diagonal edge. Off keeps the steps for comparison.
+   Bay_Verges : Boolean := True;
+   Fitted_Rafters : Boolean := True;
    Thatch_Rag_Drop : constant := 0.4;    --  a ragged corner hangs up to this far (blocks),
    Thatch_Rag_Out  : constant := 1.6;    --  and is drawn in or out 0.2 to 0.2 + this of its quarter block
    --  And the whole of the roof's top (John, 2026-11-19, of the edges: "can
@@ -161,6 +192,18 @@ package Castle.Mesher is
       W1 at 4 range 0 .. 31;
    end record;
 
+   --  Use the same contour test at full size and on each coarse tile.
+   --  The open column owns the wedge. Each layer adds a diagonal side,
+   --  the final layer a single triangular cap.
+   generic
+      with function Cell (X, Y, Z : Integer) return Castle.Blocks.Material;
+      with procedure Emit_Half (X, Y, Face, Row, Corner : Natural; Kind : Castle.Blocks.Material);
+   procedure Fill_Bank
+     (X, Y, Base : Integer; High : in out Integer;
+      Grade_At : access function (I, J, Z : Integer) return Integer := null);
+
+   function Half_Face (X, Y, Face, Row, Corner : Natural; Kind : Castle.Blocks.Material) return Quad;
+
    type Quad_Array is array (Positive range <>) of aliased Quad;
    type Quad_Access is access Quad_Array;
 
@@ -174,7 +217,8 @@ package Castle.Mesher is
 
    procedure Build (W : World; CX, CY : Integer; Work : Stack_Work; M : out Mesh;
                     Rim  : Castle.Edits.Rim_Access := null;
-                    View : Castle.Water.View_Access := null);
+                    View : Castle.Water.View_Access := null;
+                    Frame_Only : Boolean := False);
    --  View: the live water round the stack, which wins over the generator's.
    --  Neighbour columns across the stack edge come from the column
    --  functions, so ground and water faces between stacks are culled
@@ -182,8 +226,11 @@ package Castle.Mesher is
    --  as air there, which only adds a few hidden faces.  Rim carries the
    --  player's edits in those neighbouring columns, which win over the
    --  generator.  Blocks below the skin (Deep) that an edit has laid open are
-   --  drawn as their real rock or ore.
+   --  drawn as their real rock or ore. Half blocks compare the actual
+   --  rock along the rim and use all four diagonal columns for backing.
 
+   --  Once terrain has been packed, reuse Work for the independent frame.
+   procedure Add_Frame (W : World; CX, CY : Integer; Work : Stack_Work_Access; M : in out Mesh);
    procedure Free (M : in out Mesh);
    function Count (Q : Quad_Access) return Natural is (if Q = null then 0 else Q'Length);
 

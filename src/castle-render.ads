@@ -1,4 +1,5 @@
 with Castle.Blocks;
+with Castle.Buildings;
 with Castle.Maps;
 with Castle.Math;   use Castle.Math;
 with Castle.Mesher; use Castle.Mesher;
@@ -217,9 +218,10 @@ package Castle.Render is
    --  Add_Light for each (a fire's place and strength 0 .. 1, flickering and
    --  wandering as the caller likes: Castle.Fire gives both).  Of those
    --  whose reach comes into the view the Max_Lights nearest the focus
-   --  light the world.
+   --  light the world. Secondary lights use only the slots left over by
+   --  fires and never cast shadows.
    --
-   --  One of them casts shadows, the nearest to the focus (first values):
+   --  The nearest primary light to the focus casts shadows (first values):
    --  the land round it and every figure are drawn into the six faces of a
    --  cube of depth maps about the light, every frame, by the same routine
    --  as the sun's (so whatever casts from the sun casts from the fire).
@@ -248,18 +250,40 @@ package Castle.Render is
    --  view draws them there, and what is drawn from a house's place (its
    --  door's leaf, its people) is not turned by this.  With no turns set
    --  (the default) nothing is drawn otherwise than before.
-   Max_Turns : constant := 48;
+   Max_Turns : constant := 50;            --  48 houses and both stable sites
+   --  One entry and all stalls, a block of eave at each end. Rows of
+   --  single-byte texels must still be a multiple of four bytes.
+   Turn_Foot_B : constant := 4 * (((Castle.Buildings.Max_Stalls + 1) * Castle.Buildings.Stall_B + 2 + 3) / 4);
+   type Bay_Edge is (No_Edge, Low_X, Low_Y, High_X, High_Y);
    type Turn is record
       X0, Y0, X1, Y1 : Float := 0.0;      --  the box of its blocks (metres; X1, Y1 not in it)
       Z0             : Float := 0.0;      --  blocks from this height up
       Pivot          : Vec3 := (0.0, 0.0, 0.0);
       Radians        : Float := 0.0;
       Margin         : Float := 0.5;      --  the box is its walls' outer faces and this much round them
+      Bay            : Bay_Edge := No_Edge;  --  bevel the two floor corners at this end
+      Fitted         : Boolean := False;
       Floor          : Castle.Blocks.Material := Castle.Blocks.Footpath;
                                           --  what its floor is of (the texels within its walls as drawn)
+      Laid           : Boolean := True;   --  and its floor is laid, all of it (not: only the floor's own
+                                          --  blocks that are laid are drawn as floor; Turn_Floor_Laid)
    end record;
    type Turn_List is array (Positive range <>) of Turn;
+   --  World XY bounds of each source stack, including its turned
+   --  geometry. Z is supplied by the mesh. Updated with Set_Turns.
+   procedure Set_Turn_Bounds (T : Turn_List);
+   procedure Stack_Bounds (CX, CY : Natural; Lo, Hi : out Vec3);
    procedure Set_Turns (T : Turn_List);
+   type Turn_Cache is record
+      Count : Integer range -1 .. Max_Turns := -1;
+      Items : Turn_List (1 .. Max_Turns);
+   end record;
+   --  Send a complete snapshot on first use and when any footprint,
+   --  pivot, height or floor changes. Clear the cache on world load.
+   procedure Update_Turns
+     (Previous : in out Turn_Cache; T : Turn_List;
+      Send : not null access procedure (Frame : Turn_List) := Set_Turns'Access)
+     with Pre => T'Length <= Max_Turns;
    --  **The floor of a house drawn turned is stepped by the texel** (John,
    --  2026-11-19: "The textures are 5x5 on the face of each block right,
    --  can't we step the texture so it falls under the wall of the house?").
@@ -274,9 +298,40 @@ package Castle.Render is
    --  Drawing only: the blocks are what they were.  Set_Turn_Floor (False),
    --  the game's --no-turn-floor: the blocks as they lie.  Before Set_Turns.
    procedure Set_Turn_Floor (On : Boolean);
+   --  **Three things of a turned house's floor** (John, 2026-12-06, of a storehouse at 45 degrees: "they
+   --  appear as small squares when the storehouse is being built, and then lines when it is built.  Also
+   --  the wood floor at the 45 degree build shows up before the boards are laid, and then they do the
+   --  board laying animation over the top of it"), each read at Set_Turns, each the game as it was when
+   --  False.  Turn_Floor_Clear (--no-floor-clear): a floor of plank is cleared, as every other ground a
+   --  turned house stands on always was, of the darkening the mesher gave it along the posts and walls
+   --  that stand on it where its blocks stand (they are drawn elsewhere: it lay as a lattice of small
+   --  squares under a frame, of lines under walls, aslant across the floor as drawn).  Turn_Floor_Laid
+   --  (--no-floor-laid): until a house's floor is laid (Turn.Laid), a texel within its walls is floor only
+   --  if its own block is: the floor is seen to be laid, block by block.  Turn_Floor_Grain
+   --  (--no-floor-grain): a floor of plank is drawn with its boards as the house lies, not as the grid
+   --  does.  Drawing only.
+   Turn_Floor_Clear : Boolean := True;
+   Turn_Floor_Laid  : Boolean := True;
+   Turn_Floor_Grain : Boolean := False;
+   --  (**off by default since the afternoon of 2026-12-06**: John, of the report that put the boards'
+   --  direction to him first, "the boards direction isn't the problem".  It was mine, not a fault he had
+   --  named: the boards lie as they did, as the grid does, aslant under a storehouse at 45 degrees.  The
+   --  game's --floor-grain turns them with the building; --no-floor-grain is still read.)
+   --  **And the darkening at its feet, where it is drawn** (John, 2026-12-06, the afternoon: "it's the
+   --  shadows on the ground that don't align with the footers of the timbers and walls, they go the wrong
+   --  direction").  Clearing took the darkening off the ground a turned house stands on: a house square
+   --  to the grid has it along its posts and walls, a turned one had none.  With Turn_Floor_Shade (the
+   --  default; --no-floor-shade: none, as on the morning of that day) the ground at a turned house's pad
+   --  is darkened by the mesher's own rule from where the house's blocks stand on its pad's row, asked
+   --  at each place taken back through the turn: along its posts and walls as they are drawn.  The game
+   --  says where they stand: Refresh_Turn_Feet, once a frame (every house whose box is new, and one of
+   --  the others in turn, so a block laid shows within Max_Turns frames; Stands: a block of timber, daub,
+   --  thatch or plank at that place).  Drawing only.  Read at Set_Turns.
+   Turn_Floor_Shade : Boolean := True;
+   procedure Refresh_Turn_Feet (Stands : not null access function (Bx, By, Bz : Integer; Fitted : Boolean) return Boolean);
    procedure Clear_Lights;
    procedure Add_Light (At_P : Vec3; Strength : Float; Reach_M : Float := Fire_Reach_M;
-                        Colour : Vec3 := (1.0, 0.55, 0.22));
+                        Colour : Vec3 := (1.0, 0.55, 0.22); Secondary : Boolean := False);
    function Lights_In_View return Natural;   --  as last drawn
 
    Marks_By_Night : constant := 0.22;

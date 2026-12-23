@@ -81,7 +81,8 @@ package body Castle.Bodies is
 
    ----------------------------------------------------------------- genome
 
-   function Random_Genome (Seed : U64; Child : Boolean := False; Elder : Boolean := False) return Genome is
+   function Random_Genome (Seed : U64; Child : Boolean := False; Elder : Boolean := False;
+                           At_Age : Float := -1.0) return Genome is
       G : Genome;
       function R (K : Natural) return Float is (Unit (Hash_2 (Seed, K, 17)));
       function Normal (K : Natural) return Float is   --  about N (0, 1)
@@ -89,7 +90,8 @@ package body Castle.Bodies is
    begin
       G.Seed := Seed;
       G.Sex  := (if R (1) < 0.5 then Female else Male);
-      G.Age  := (if Child then 6.0 + 8.0 * R (2)
+      G.Age  := (if At_Age >= 0.0 then At_Age
+                 elsif Child then 6.0 + 8.0 * R (2)
                  elsif Elder then 60.0 + 15.0 * R (2)
                  else 16.0 + 44.0 * R (2) ** 1.4);
       declare
@@ -162,7 +164,7 @@ package body Castle.Bodies is
          G.Beard := None;
          G.Coif := G.Age > 18.0 and then R (13) < 0.45;
       end if;
-      if Child then
+      if G.Age < Working_Age then
          G.Hair_Style := (if G.Sex = Male then (if R (11) < 0.5 then Cropped else Short)
                           else (if R (11) < 0.5 then Braids else Long));
       end if;
@@ -244,11 +246,11 @@ package body Castle.Bodies is
 
    ------------------------------------------------------------------ build
 
-   procedure Build (G : Genome; O : Outfit; B : out Rig; Skin : out Skin_Pixels) is
+   procedure Build (G : Genome; O : Outfit; B : out Rig; Skin : out Skin_Pixels; Sword : Boolean := True) is
 
       function R (K : Natural) return Float is (Unit (Hash_2 (G.Seed, K, 29)));
 
-      Child  : constant Boolean := G.Age < 15.0;
+      Child  : constant Boolean := G.Age < Working_Age;
       Is_Man : constant Boolean := G.Sex = Male;
       Ref    : constant Boolean := Reference_Body;
       Hp     : constant Integer := Integer (G.Height / Px);
@@ -294,14 +296,21 @@ package body Castle.Bodies is
       --  hand's end, hanging, at Ref_Hand_Share of the height; the hand is two pixels below the wrist)
       Reach_P : constant Integer :=
         Integer'Max (2, Leg_P + Pelvis_P + Chest_P - Shoulder_Down - Integer (Float (Hp) * Ref_Hand_Share) - 2);
+      --  (Long_Forearm: the upper arm, seen from the chest's top, Shoulder_Down over its joint, as long as
+      --  the forearm or a pixel longer)
       Upper_P : constant Integer :=
-        (if Ref then Integer'Max (1, Integer (Float (Reach_P) * Ref_Upper_Of_Arm)) else Integer (Float (Hp) * 0.17));
+        (if Ref and then Long_Forearm then Integer'Max (1, (Reach_P - Shoulder_Down + 1) / 2)
+         elsif Ref then Integer'Max (1, Integer (Float (Reach_P) * Ref_Upper_Of_Arm))
+         else Integer (Float (Hp) * 0.17));
       Fore_P : constant Integer :=
         (if Ref then Integer'Max (1, Reach_P - Upper_P) else Integer (Float (Hp) * 0.15));
 
       Chest_W : constant Integer :=
         (if Child then (if Hp < 26 then 5 else 6)
          else (if Is_Man then 8 else 7) + (if G.Build > 0.45 then 1 elsif G.Build < -0.55 then -1 else 0));
+      --  On the narrowest tunics the head is wider than the chest.
+      --  Lower the seam one voxel and bring it out to the shoulder.
+      Seam : constant Float := (if Ref and then Serf_Detail and then Child and then Chest_W = 5 then 0.5 else 0.0);
       Pelvis_W : constant Integer :=
         (if Child then (if Hp < 26 then 5 else 6)
          else (if Is_Man then 7 else 8) + (if G.Build > 0.6 then 1 elsif G.Build < -0.6 then -1 else 0));
@@ -315,6 +324,17 @@ package body Castle.Bodies is
       Arm_F    : constant Float := (if Ref and then not Child then Ref_Arm_W else Float (Arm_W));
       Arm_In   : constant Float := (if Ref and then not Child then 0.25 else 0.0);
       Wrist_In : constant Float := (if Ref then 0.5 else 0.0);
+      --  Put the overlap on the sleeve. Extra length on the forearm
+      --  swings out behind the joint whenever the hand comes up.
+      Capped : constant Boolean := Ref and then Elbow_Out and then Serf_Detail;
+      Sleeve_Lap : constant Float := (if Capped then 0.5 else 0.0);
+      Elbow_Lap : constant Float := (if Capped then 0.0 elsif Ref and then Elbow_Out then 0.5 else Ref_Elbow_Lap);
+      --  (the forearm: a little narrower than the upper arm and narrowing to the wrist; on the reference
+      --  body one size all the way, Straight_Forearm, three voxels, a child's set off its joint as a
+      --  grown serf's arm is so that it is three and not two or four)
+      Fore_Str : constant Boolean := Ref and then Straight_Forearm;
+      Fore_W   : constant Float := (if Fore_Str then Ref_Fore_W else Arm_F - 0.2);
+      Fore_In  : constant Float := (if Fore_Str then 0.25 else Arm_In);
       Leg_W    : constant Integer := (if Child then 2 else 3);
       Hip_Off  : constant Float := Float (Pelvis_W) / 2.0 - Float (Leg_W) / 2.0 - 0.1;
       --  how far the chest and the hips draw in to the waist between them
@@ -322,10 +342,12 @@ package body Castle.Bodies is
         (if Child then 0.5 else 1.0)
         * (if Ref then Ref_Waist_Taper elsif More_Form then Form_Waist_Taper else Waist_Taper);
       Limb_T   : constant Float := (if More_Form then Form_Limb_Taper else Limb_Taper);
-      Fore_T   : constant Float := (if Ref then Ref_Fore_Taper else Limb_T);   --  (the forearm's, to the wrist)
+      Fore_T   : constant Float :=       --  (the forearm's, to the wrist)
+        (if Ref and then Straight_Forearm then 0.0 elsif Ref then Ref_Fore_Taper else Limb_T);
       Jaw_T    : constant Float := (if More_Form then Form_Jaw_Taper else Jaw_Taper);
       Skirt_Bottom : constant Integer :=    --  how far below the hip joint the tunic or dress reaches
-        (if Is_Man then Thigh_P - 1 else (if Child then Thigh_P + 1 else Thigh_P + Shin_P - 3));
+        (if O.Job = Cleric and then Is_Man and then not Child then Thigh_P + 2
+         elsif Is_Man then Thigh_P - 1 elsif Child then Thigh_P + 1 else Thigh_P + Shin_P - 3);
 
       --  Clothes.
       Tunic : RGB;
@@ -335,9 +357,9 @@ package body Castle.Bodies is
       Shoe  : constant RGB := Dark_Leather;
       Belt  : constant RGB := Leather;
       Trim  : RGB;                         --  hems; gold for the lord
-      Long_Sleeves : constant Boolean := O.Winter or else R (1) < 0.6;
+      Long_Sleeves : constant Boolean := O.Job = Cleric or else O.Winter or else R (1) < 0.6;
       Rolled : constant Side := (if R (2) < 0.5 then Left else Right);   --  one sleeve pushed up, sometimes
-      Roll_One : constant Boolean := Long_Sleeves and then not O.Winter and then R (3) < 0.3;
+      Roll_One : constant Boolean := Long_Sleeves and then O.Job /= Cleric and then not O.Winter and then R (3) < 0.3;
 
       ---------------------------------------------------------- boxes
 
@@ -460,6 +482,22 @@ package body Castle.Bodies is
          Band (Bi, B.Boxes (Bi).H - From_Bottom - Rows, Rows, C, Amp);
       end Band_Up;
 
+      --  The upper arm's colour, the shirt's sleeve (a grown hunter's a shade darker, by its jerkin).
+      function Sleeve return RGB is (if O.Job = Hunter and then not Child then Times (Tunic, 0.9) else Tunic);
+
+      --  A bare forearm's top: the sleeve's end, a row a shade darker over its skin; on the reference body
+      --  (Elbow_Shirt) the forearm's end, which a bent elbow turns out of the sleeve, and its top
+      --  Elbow_Shirt_Rows rows, the sleeve's own colour.
+      procedure Sleeve_End (Bi : Positive) is
+      begin
+         if Ref and then Elbow_Shirt then
+            Band (Bi, 0, Elbow_Shirt_Rows, Sleeve, 0.08);
+            Fill_Face (Bi, Pos_Z, Sleeve, 0.08);
+         else
+            Band (Bi, 0, 1, Times (Tunic, 0.85), 0.06);
+         end if;
+      end Sleeve_End;
+
       --  Woven or plaited: two colours in a checker.
       procedure Weave (Bi : Positive; A, C : RGB) is
          U0, V0, Wf, Hf : Natural;
@@ -551,10 +589,21 @@ package body Castle.Bodies is
             end loop;
             for T in F2 + 5 .. F2 + 6 loop
                Texel (Head_B, Pos_Y, Re - 1, T, White);
-               Texel (Head_B, Pos_Y, Re, T, Iris);
-               Texel (Head_B, Pos_Y, Le + 1, T, Iris);
+               Texel (Head_B, Pos_Y, Re, T, (if Serf_Detail and then T = F2 + 5 then Times (Iris, 0.55) else Iris));
+               Texel (Head_B, Pos_Y, Le + 1, T, (if Serf_Detail and then T = F2 + 5 then Times (Iris, 0.55) else Iris));
                Texel (Head_B, Pos_Y, Le + 2, T, White);
             end loop;
+            --  A warmer cheek under the eye, a shadow under the lower lid.
+            if Serf_Detail then
+               for Sd in Side loop
+                  declare
+                     S : constant Natural := (if Sd = Right then Re else Le + 1);
+                  begin
+                     Texel (Head_B, Pos_Y, S, F2 + 7, Times (G.Skin, 0.91));
+                     Texel (Head_B, Pos_Y, S, F2 + 8, Mix (G.Skin, Lip, 0.17));
+                  end;
+               end loop;
+            end if;
             Texel (Head_B, Pos_Y, Mid_L, F2 + 8, Times (G.Skin, 0.86));
             Texel (Head_B, Pos_Y, Mid_R, F2 + 8, Times (G.Skin, 0.86));
             for T in F2 + 10 .. F2 + 11 loop
@@ -695,6 +744,7 @@ package body Castle.Bodies is
       end Paint_Head;
 
       Hood_B, Cloak_B, Coif_B : Natural := 0;
+      Yoke_B : Natural := 0;
       Neck_B, Nose_B, Cap_B : Natural := 0;   --  (More_Form)
       Ear_L_B, Ear_R_B : Natural := 0;        --  (the reference body with Head_Shape)
       Thumb_L_B, Thumb_R_B : Natural := 0;    --  (the reference body)
@@ -712,6 +762,7 @@ package body Castle.Bodies is
                       when Hunter   => Pick ([Brown, Russet, Grey_Wool], R (10)),
                       when Gatherer => Pick ([Undyed, Weld, Oat], R (10)),
                       when Porter   => Pick ([Brown, Grey_Wool, Oat, Russet], R (10)),
+                      when Cleric   => Dark_Wool,
                       when Lord     => Pick ([Rich_Blue, Rich_Red, Rich_Green], R (10)));
       else
          Tunic := (case O.Job is
@@ -720,11 +771,16 @@ package body Castle.Bodies is
                       when Hunter   => Pick ([Brown, Russet], R (10)),
                       when Gatherer => Pick ([Undyed, Weld, Madder, Woad], R (10)),
                       when Porter   => Pick ([Brown, Grey_Wool, Russet], R (10)),
+                      when Cleric   => Dark_Wool,
                       when Lord     => Pick ([Rich_Blue, Rich_Red, Rich_Green], R (10)));
       end if;
       Tunic := Times (Tunic, 0.92 + 0.16 * R (11));
-      Hose := Times (Pick ([Brown, Grey_Wool, Dark_Wool, Russet], R (12)), 0.9 + 0.15 * R (13));
-      Cloak_C := (if O.Job = Lord then Times (Tunic, 0.6) else Pick ([Dark_Wool, Brown, Moss, Grey_Wool], R (14)));
+      Hose := (if O.Job = Cleric then Times (Tunic, 0.84)
+               else Times (Pick ([Brown, Grey_Wool, Dark_Wool, Russet], R (12)), 0.9 + 0.15 * R (13)));
+      Cloak_C := (case O.Job is
+                     when Lord   => Times (Tunic, 0.6),
+                     when Cleric => Times (Grey_Wool, 0.72),
+                     when others => Pick ([Dark_Wool, Brown, Moss, Grey_Wool], R (14)));
       Hood_C := (if O.Job = Forester then Moss else Times (Cloak_C, 1.1));
       B.Cloak := Cloak_C;
       Trim := (if O.Job = Lord then Gold else Times (Tunic, 0.78));
@@ -737,9 +793,9 @@ package body Castle.Bodies is
       --  seam shows at the shoulder (John, 2026-11-24: "clip the arms at the sholders into the main body to
       --  remove the gap at the connection"); as it was, a twentieth of a pixel out from it)
       B.Joint (Upper_Arm_L) :=
-        ((if Ref then -(Float (Chest_W) / 2.0 - Ref_Shoulder_In + Arm_F / 2.0 + Arm_In) * Px
+        ((if Ref then -(Float (Chest_W) / 2.0 - Ref_Shoulder_In + Seam + Arm_F / 2.0 + Arm_In) * Px
           else -(Float (Chest_W) / 2.0 + Float (Arm_W) / 2.0 + 0.05) * Px),
-         0.0, Float (Chest_P - Shoulder_Down) * Px);
+         0.0, (Float (Chest_P - Shoulder_Down) - Seam) * Px);
       B.Joint (Forearm_L) := (0.0, 0.0, -Float (Upper_P) * Px);
       B.Joint (Hand_L)    := (0.0, 0.0, -Float (Fore_P) * Px);
       B.Joint (Thigh_L)   := (-Hip_Off * Px, 0.0, 0.0);
@@ -758,6 +814,10 @@ package body Castle.Bodies is
       B.Shin      := Float (Shin_P) * Px;
       B.Upper_Arm := Float (Upper_P) * Px;
       B.Forearm   := Float (Fore_P) * Px;
+      --  (the forearm's outer face, off its bone's line: its box is set Fore_In toward the chest and the
+      --  front, so its back and its outer side, the outside of every bend but a backward one, are that
+      --  much nearer the line than half its width)
+      B.Elbow_Out := (if Ref and then Elbow_Out then (0.5 * Fore_W - Fore_In) * Px else 0.0);
 
       --  The body.  A lower segment reaches a pixel up into the one above
       --  and is 0.2 px thinner, so bending opens no gap and no faces lie
@@ -786,12 +846,12 @@ package body Castle.Bodies is
       end if;
       --  (on the reference body the arm reaches as far over its joint as the joint is under the
       --  chest's top)
-      Upper_L := Add (Upper_Arm_L, (-Arm_F / 2.0 + Arm_In, -Arm_F / 2.0 + Arm_In, -Float (Upper_P)),
-                      (Arm_F, Arm_F, Float (Upper_P + Shoulder_Down)), Taper => 0.5 * Limb_T);
+      Upper_L := Add (Upper_Arm_L, (-Arm_F / 2.0 + Arm_In, -Arm_F / 2.0 + Arm_In, -Float (Upper_P) - Sleeve_Lap),
+                      (Arm_F, Arm_F, Float (Upper_P + Shoulder_Down) + Sleeve_Lap), Taper => 0.5 * Limb_T);
       --  (the reference body: half a pixel down into the hand, so that the wrist, narrowed, is not seen as
       --  a bone between the sleeve and the hand (John, 2026-11-24: "the wrist exposes the bone"))
-      Fore_L := Add (Forearm_L, (-(Arm_F - 0.2) / 2.0 + Arm_In, -(Arm_F - 0.2) / 2.0 + Arm_In, -Float (Fore_P) - Wrist_In),
-                     (Arm_F - 0.2, Arm_F - 0.2, Float (Fore_P) + 1.0 + Wrist_In), Taper => Fore_T);
+      Fore_L := Add (Forearm_L, (-Fore_W / 2.0 + Fore_In, -Fore_W / 2.0 + Fore_In, -Float (Fore_P) - Wrist_In),
+                     (Fore_W, Fore_W, Float (Fore_P) + Elbow_Lap + Wrist_In), Taper => Fore_T);
       Hand_L_B := Add (Hand_L, (-1.0, -1.0, -2.0), (2.0, 2.0, 2.0));
       Thigh_L_B := Add (Thigh_L, (-Float (Leg_W) / 2.0, -Float (Leg_W) / 2.0, -Float (Thigh_P)),
                         (Float (Leg_W), Float (Leg_W), Float (Thigh_P) + 1.0), Taper => 0.5 * Limb_T);
@@ -821,6 +881,18 @@ package body Castle.Bodies is
       end if;
       Thigh_R_B := Mirror_Box (Thigh_L_B);
       Shin_R_B := Mirror_Box (Shin_L_B);
+      if Ref and then Serf_Detail then
+         --  Continue the hose into the knee and the boot into the heel.
+         --  One extra voxel of overlap, with the same woven texture.
+         declare
+            Legs : constant array (1 .. 4) of Positive := [Thigh_L_B, Shin_L_B, Thigh_R_B, Shin_R_B];
+         begin
+            for K of Legs loop
+               B.Boxes (K).Lo.Z := B.Boxes (K).Lo.Z - 0.5;
+               B.Boxes (K).Size.Z := B.Boxes (K).Size.Z + 0.5;
+            end loop;
+         end;
+      end if;
       Foot_R_B := Mirror_Box (Foot_L_B);
       declare                                                     --  (a mirrored box is rounded as its twin)
          Twins : constant array (1 .. 4, 1 .. 2) of Positive :=
@@ -920,7 +992,22 @@ package body Castle.Bodies is
       end if;
 
       --  More form: the neck, the nose, the hair's cap.
-      if More_Form and then not Ref then
+      if Ref and then Serf_Detail then
+         --  Sink the neck into the shirt and well into the skull so it
+         --  stays covered even with the head turned and looking down.
+         declare
+            Width : constant Float := (if Child then 2.0 else 2.5);
+         begin
+            Neck_B := Add (Chest, (-Width / 2.0, -Width / 2.0, Float (Chest_P) - 0.5),
+                           (Width, Width, 2.0));
+            B.Boxes (Neck_B).Round := 0.4 * Width;
+            --  The seam stays on the tunic as the sleeve turns. Reach
+            --  one voxel into each rounded shoulder at the pivot.
+            Yoke_B := Add (Chest, (-Float (Chest_W + 1) / 2.0, -0.75, Float (Chest_P) - 1.8),
+                           (Float (Chest_W + 1), 1.5, 1.5));
+            B.Boxes (Yoke_B).Round := 0.25;
+         end;
+      elsif More_Form and then not Ref then
          declare
             Neck_W : constant Float := (if Child then 2.4 else 3.2);
          begin
@@ -1059,11 +1146,13 @@ package body Castle.Bodies is
                   Sack_B := Add (Chest, (-2.5, -Float (Chest_D) / 2.0 - (if O.Winter then 4.5 else 3.5),
                                          Float (Chest_P) - 7.0), (5.0, 3.0, 6.0));     --  sack on the back
                when Lord =>
-                  Scabbard_B := Add (Pelvis, (Sx * (Float (Pelvis_W) / 2.0 + 1.0) - 0.5, -0.5, -11.0),
-                                     (1.0, 1.0, 12.0));
-                  Guard_B := Add (Pelvis, (Sx * (Float (Pelvis_W) / 2.0 + 1.0) - 0.5, -1.5, 1.0),
-                                  (1.0, 3.0, 1.0));
-               when Idle | Forester | Hunter => null;
+                  if Sword then
+                     Scabbard_B := Add (Pelvis, (Sx * (Float (Pelvis_W) / 2.0 + 1.0) - 0.5, -0.5, -11.0),
+                                        (1.0, 1.0, 12.0));
+                     Guard_B := Add (Pelvis, (Sx * (Float (Pelvis_W) / 2.0 + 1.0) - 0.5, -1.5, 1.0),
+                                     (1.0, 3.0, 1.0));
+                  end if;
+               when Idle | Forester | Hunter | Cleric => null;
             end case;
          end if;
       end;
@@ -1097,8 +1186,12 @@ package body Castle.Bodies is
       declare
          W : constant Natural := B.Boxes (Chest_B).W;
       begin
-         --  the neckline: a V for men, round for women
-         if Is_Man then
+         --  A closed wool neck for the priest, a V for men, round for women.
+         if O.Job = Cleric then
+            for Sd in Side loop
+               Texel (Chest_B, Pos_Y, Side_Col (W, Sd, 0), 1, Trim);
+            end loop;
+         elsif Is_Man then
             for Sd in Side loop
                Texel (Chest_B, Pos_Y, Side_Col (W, Sd, 0), 1, G.Skin, 0.03);
                Texel (Chest_B, Pos_Y, Side_Col (W, Sd, 0), 2, G.Skin, 0.03);
@@ -1123,12 +1216,21 @@ package body Castle.Bodies is
       end;
       Fill (Pelvis_B, Tunic, 0.08);
       Fill (Skirt_B, Tunic, 0.08);
-      Band (Skirt_B, 0, 1, Belt, 0.1);
+      Band (Skirt_B, 0, 1, (if O.Job = Cleric then Oat else Belt), 0.1);
       Band_Up (Skirt_B, 0, 1, Trim, 0.06);
       declare
          W : constant Natural := B.Boxes (Skirt_B).W;
       begin
-         Texel (Skirt_B, Pos_Y, W / 2, 0, (if O.Job = Lord then Gold else C8 (170, 160, 130)));   --  buckle
+         if O.Job = Cleric then
+            --  Woven girdle tied to one side, its ends of unequal length.
+            for T in 0 .. 3 loop
+               Texel (Skirt_B, Pos_Y, W / 2 + 1, T, Oat, 0.1);
+            end loop;
+            Texel (Skirt_B, Pos_Y, W / 2, 1, Undyed);
+            Texel (Skirt_B, Pos_Y, W / 2, 2, Undyed);
+         else
+            Texel (Skirt_B, Pos_Y, W / 2, 0, (if O.Job = Lord then Gold else C8 (170, 160, 130)));   --  buckle
+         end if;
          if O.Job = Gatherer and then not Child then
             for T in 1 .. B.Boxes (Skirt_B).H - 2 loop
                for S in 1 .. W - 2 loop
@@ -1139,13 +1241,16 @@ package body Castle.Bodies is
       end;
 
       --  the left limbs; the right are their mirror images
-      Fill (Upper_L, (if O.Job = Hunter and then not Child then Times (Tunic, 0.9) else Tunic), 0.08);
+      if Yoke_B > 0 then
+         Fill (Yoke_B, Sleeve, 0.08);
+      end if;
+      Fill (Upper_L, Sleeve, 0.08);
       if Long_Sleeves then
          Fill (Fore_L, Tunic, 0.08);
          Band_Up (Fore_L, 0, 1, Times (Tunic, 0.8), 0.06);         --  cuff
       else
          Fill (Fore_L, G.Skin, 0.03);
-         Band (Fore_L, 0, 1, Times (Tunic, 0.85), 0.06);           --  the sleeve's end
+         Sleeve_End (Fore_L);
       end if;
       Fill (Hand_L_B, G.Skin, 0.03);
       if Thumb_L_B > 0 then
@@ -1176,7 +1281,7 @@ package body Castle.Bodies is
             F : constant Positive := (if Rolled = Left then Fore_L else Fore_R);
          begin
             Fill (F, G.Skin, 0.03);
-            Band (F, 0, 1, Times (Tunic, 0.85), 0.06);
+            Sleeve_End (F);
          end;
       end if;
 
@@ -1235,7 +1340,7 @@ package body Castle.Bodies is
 
    function Describe (G : Genome; O : Outfit) return String is
       Who : constant String :=
-        (if G.Age < 15.0 then (if G.Sex = Male then "boy" else "girl")
+        (if G.Age < Working_Age then (if G.Sex = Male then "boy" else "girl")
          else (if G.Sex = Male then "man" else "woman"));
       Job : constant String := Ada.Characters.Handling.To_Lower (Job_Kind'Image (O.Job));
       Cm  : constant Natural := Natural (G.Height * 100.0);

@@ -10,7 +10,7 @@ function Go_Forage (I : Positive; Only : Item_Kind := Nothing; Asked_Only : Bool
               else Float'Max (0.0, Float'Min (1.0, (Float (G.High) - Float (G.Have)) / Float (G.High - G.Low))));
    end Food_Short;
    Demand   : constant Float :=
-     (if Demand_Chain then Food_Short else Float'Max (0.0, Float'Min (1.0, 2.0 - (Food_Days - Held_Days))));
+     (if Demand_Chain then Food_Short else Float'Max (0.0, Float'Min (1.0, 2.0 - (Food_Days - Store_Held_Days))));
    Veg_Have : constant Natural := Have (Vegetables);
    Short    : constant Float :=
      (if Reserves (Vegetables) = 0 then 0.0

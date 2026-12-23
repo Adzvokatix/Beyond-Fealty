@@ -15,8 +15,9 @@ with Castle.Worldgen;
 --  without), and what a worker spends making one (generating its stacks,
 --  reducing them, meshing).  Then what whole rings of tiles come to round
 --  a place: level 0 (the stacks themselves) to --view metres, each level
---  after to twice as far, the last to the map's edge.
---    lod_stats [--at X Y] [--view M] [--every N]
+--  after to twice as far, the last to the map's edge. With --long-lod
+--  the first distant level reaches 2.5 times the full-detail radius.
+--    lod_stats [--at X Y] [--view M] [--every N] [--long-lod] [--no-full-trees]
 --  A measurement, not a check.
 procedure Lod_Stats is
    W     : World;
@@ -70,10 +71,14 @@ begin
          At_X := Float'Value (Argument (I + 1)); At_Y := Float'Value (Argument (I + 2)); I := I + 3;
       elsif Argument (I) = "--view" then
          View := Float'Value (Argument (I + 1)); I := I + 2;
+      elsif Argument (I) = "--long-lod" then
+         Long_Lod := True; I := I + 1;
+      elsif Argument (I) = "--no-full-trees" then
+         Castle.Mesher.Full_Trees := False; I := I + 1;
       elsif Argument (I) = "--every" then
          Every := Positive'Value (Argument (I + 1)); I := I + 2;
       else
-         Put_Line ("lod_stats [--at X Y] [--view M] [--every N]"); return;
+         Put_Line ("lod_stats [--at X Y] [--view M] [--every N] [--long-lod] [--no-full-trees]"); return;
       end if;
    end loop;
    Castle.Worldgen.Create (Castle.Hash.U64 (1), W, Report => False);
@@ -118,14 +123,16 @@ begin
    end loop;
    New_Line;
    Put_Line ("rings round " & Img (At_X, 0) & ", " & Img (At_Y, 0) & ", the stacks themselves to " & Img (View, 0)
-             & " m and each level to twice as far as the one before (the last to the map's edge):");
+             & " m" & (if Long_Lod then ", the first level to 2.5 times that and each following level"
+                       else " and each level")
+             & " to twice as far as the one before (the last to the map's edge):");
    declare
       R0 : Float := View;
       All_Quads, All_Ms : Float := 0.0;
    begin
       for L in Level loop
          declare
-            R1 : constant Float := (if L = Level'Last then 1.0E9 else View * Float (2 ** L));
+            R1 : constant Float := (if L = Level'Last then 1.0E9 else Ring_Radius (View, L));
             N  : constant Natural := In_Ring (L, R0, R1);
             B  : Sums renames By (L);
             Q  : constant Float := Float (N) * Float (B.Quads) / Float (Integer'Max (1, B.Tiles));

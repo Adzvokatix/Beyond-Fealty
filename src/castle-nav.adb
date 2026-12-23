@@ -12,6 +12,7 @@ package body Castle.Nav is
    Blocks_Src  : Block_Reader;
    Version_Src : Version_Reader;
    Changes_Src : Changes_Reader;
+   Shut_Src    : Shut_Reader;
 
    ---------------------------------------------------------------- the map
 
@@ -239,7 +240,7 @@ package body Castle.Nav is
                end loop;
                for W in 1 .. D.Walls loop
                   if Overlap (Sq, D.Wall (W)) then
-                     if D.Slow then
+                     if D.Slow and then W < D.Solid_From then
                         Slow := True;
                      else
                         Walled := True;
@@ -261,7 +262,7 @@ package body Castle.Nav is
                declare
                   B : Kept_Box renames Drawn (K).Box;
                begin
-                  if (if Drawn (K).Whole
+                  if not Drawn (K).Ground_Kept and then (if Drawn (K).Whole
                       then Pass = 1 and then X0 >= B.X0 - 0.001 and then X1 <= B.X1 + 0.001
                            and then Y0 >= B.Y0 - 0.001 and then Y1 <= B.Y1 + 0.001
                       else (Pass = 1 and then Xm >= B.X0 and then Xm < B.X1 and then Ym >= B.Y0 and then Ym < B.Y1)
@@ -294,6 +295,9 @@ package body Castle.Nav is
       Slowed : Boolean := False;       --  (a hovel's wall as drawn: its floors are Wall_Speed)
    begin
       C := Empty;
+      if Shut_Src /= null and then Shut_Src (Cx, Cy) then
+         return;
+      end if;
       if Drawn_N > 0 then
          declare
             Says  : Drawn_Says;
@@ -621,6 +625,11 @@ package body Castle.Nav is
       end if;
    end Forget_Stack;
 
+   procedure Set_Shut (Shut : Shut_Reader) is
+   begin
+      Shut_Src := Shut;
+   end Set_Shut;
+
    function Kept_Count return Natural is (Kept_N);
    function Kept_At (X, Y : Float) return Boolean is
      (Kept_N > 0 and then Kept_Cell (Integer (Float'Floor (X / Cell_M)), Integer (Float'Floor (Y / Cell_M))));
@@ -777,12 +786,65 @@ package body Castle.Nav is
       return 0.0;
    end Rise_Time;
 
+   --  **A laid path's pull** (the spec, Set_Path_Pull): what a way is chosen by is its time with a
+   --  footpath's or a plank's going reckoned Pull_Now times as fast as it is walked (1: its time, as it
+   --  was).  Pull_Now is the plan's in hand: Path_Pull, or 1 for one that keeps dry and for Plan_Unpulled's
+   --  (a herd's).  The times a route's points carry are its true times: nobody walks faster for it.
+   Path_Bends : Boolean := True;
+   procedure Set_Path_Bends (On : Boolean) is
+   begin
+      if Path_Bends /= On then
+         Forget_Memos;
+         Path_Bends := On;
+      end if;
+   end Set_Path_Bends;
+
+   Path_Pull : Float := 1.0;
+   Pull_Now  : Float := 1.0;
+   No_Pull   : Boolean := False;       --  (Plan_Unpulled's plan in hand)
+   procedure Set_Path_Pull (Pull : Float) is
+   begin
+      Path_Pull := Float'Max (1.0, Pull);
+   end Set_Path_Pull;
+   function Pulled_Weight return Float is (Heuristic_Weight * (1.0 + Pull_Weight * (Pull_Now - 1.0)));
+
+   --  A path or boarded floor is the only ground faster than turf.
+   --  Include mixed edges and a metre from the door to the street.
+   --  A path on the other side of a high bank is on a different level.
+   function By_Path (X, Y, Floor : Integer) return Boolean is
+      Here : constant Packed_Floor := Cell_At (X, Y).F (Floor);
+   begin
+      if Here.Speed > 1.0 then
+         return True;
+      end if;
+      for Dx in -2 .. 2 loop
+         for Dy in -(2 - abs Dx) .. 2 - abs Dx loop
+            if Dx /= 0 or else Dy /= 0 then
+               declare
+                  C : constant Cell := Cell_At (X + Dx, Y + Dy);
+               begin
+                  for I in 1 .. C.N loop
+                     if C.F (I).Speed > 1.0 and then abs (Integer (C.F (I).Z) - Integer (Here.Z)) <= Climb_B then
+                        return True;
+                     end if;
+                  end loop;
+               end;
+            end if;
+         end loop;
+      end loop;
+      return False;
+   end By_Path;
+
+   function Pulled (Speed : Float) return Float is
+     (if Pull_Now > 1.0 and then Speed >= Best_Speed - 0.01 then Speed * Pull_Now else Speed);
    --  (a step onto or off a hovel's wall as drawn is reckoned at Wall_Pace)
-   function Step_Time (A, B : Packed_Floor; Diagonal : Boolean) return Float is
+   function Step_Cost (A, B : Packed_Floor; Diagonal : Boolean) return Float is
      ((if Diagonal then 0.707_106_78 else 0.5)
       / (Walk_Speed * (if A.Speed <= Wall_Speed or else B.Speed <= Wall_Speed then Wall_Pace
-                       else Float'Max (0.05, 0.5 * (A.Speed + B.Speed))))
+                       else Float'Max (0.05, 0.5 * (Pulled (A.Speed) + Pulled (B.Speed)))))
       + Rise_Time (A, B));
+   --  (what the last Line cost, as a plan reckons it: its time with the pull)
+   Line_Cost : Float := 0.0;
 
    --  The corner cell (X, Y) beside a diagonal step from A to B: the step
    --  is allowed only if the way round through it could be walked too.
@@ -1399,6 +1461,7 @@ package body Castle.Nav is
    begin
       Ok := False;
       Time := 0.0;
+      Line_Cost := 0.0;
       if Emit then
          Note_Stack (X, Y);
       end if;
@@ -1430,6 +1493,7 @@ package body Castle.Nav is
                      return;
                   end if;
                   Time := Time + Rise_Time (Cur, C.F (Pick));
+                  Line_Cost := Line_Cost + Rise_Time (Cur, C.F (Pick));
                   if Emit then
                      Note_Stack (Qx, Qy);
                      --  a point where the height changes, or the pace by more
@@ -1446,6 +1510,7 @@ package body Castle.Nav is
                end;
             end if;
             Time := Time + Step / (Walk_Speed * Pace (Cur));
+            Line_Cost := Line_Cost + Step / (Walk_Speed * Pulled (Pace (Cur)));
          end;
       end loop;
       if Cur.Z /= F1.Z or else X /= Cell_Of (P1.X) or else Y /= Cell_Of (P1.Y) then
@@ -1490,15 +1555,43 @@ package body Castle.Nav is
    Dirs : constant array (1 .. 8, 1 .. 2) of Integer :=
      [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
+   --  Project the segment and rectangle onto the two sides of the
+   --  rectangle and the segment normal. One gap suffices (also for a
+   --  point). The footprint moves with the parked object between plans.
+   function Clear_Of (A, B : Vec3; Area : Footprint) return Boolean is
+      D : Vec3 renames Area.Along;
+      U : constant Vec3 := A - Area.Middle;
+      V : constant Vec3 := B - Area.Middle;
+      Ax : constant Float := U.X * D.X + U.Y * D.Y;
+      Ay : constant Float := U.Y * D.X - U.X * D.Y;
+      Bx : constant Float := V.X * D.X + V.Y * D.Y;
+      By : constant Float := V.Y * D.X - V.X * D.Y;
+   begin
+      return Area.Half_Width <= 0.0
+        or else Float'Min (Ax, Bx) > Area.Half_Length or else Float'Max (Ax, Bx) < -Area.Half_Length
+        or else Float'Min (Ay, By) > Area.Half_Width or else Float'Max (Ay, By) < -Area.Half_Width
+        or else abs (Ax * By - Ay * Bx) > Area.Half_Length * abs (By - Ay) + Area.Half_Width * abs (Bx - Ax);
+   end Clear_Of;
+
    function Plan_It (From, To : Vec3; Budget : Positive; Weight : Float;
-                     Wade : Natural; Within : Region; Refuse : Boolean)
+                     Wade : Natural; Within : Region; Refuse : Boolean; Avoid, Also_Avoid, Third_Avoid : Footprint;
+                     Obstacles : Footprints)
                      return Route is
       use Ada.Real_Time;
       Began  : constant Time := Clock;
+      Detour : constant Boolean :=
+        Avoid.Half_Width > 0.0 or else Also_Avoid.Half_Width > 0.0 or else Third_Avoid.Half_Width > 0.0
+        or else Obstacles'Length > 0;
+      function Clear (A, B : Vec3) return Boolean is
+        ((Avoid.Half_Width <= 0.0 or else Clear_Of (A, B, Avoid))
+         and then (Also_Avoid.Half_Width <= 0.0 or else Clear_Of (A, B, Also_Avoid))
+         and then (Third_Avoid.Half_Width <= 0.0 or else Clear_Of (A, B, Third_Avoid))
+         and then (for all Area of Obstacles => Clear_Of (A, B, Area)));
       Sx, Sy, Sf, Gx, Gy, Gf : Integer;
       Have_S, Have_G : Boolean;
       Start, Goal, Best : Node;
       Goal_Z  : Integer := 0;
+      Search_Weight : Float := Weight;
       Best_H  : Float;
       Reached : Boolean := False;
       Looked  : Natural := 0;
@@ -1509,16 +1602,103 @@ package body Castle.Nav is
       CPS : constant := Cells_Per_Stack;
       Lv  : constant Natural := Natural'Min (Wade, Wade_B);   --  whose pieces are asked: its own going's
 
+      --  A raw edge and a shortcut must pass the very same test.
+      --  Use the exact ends where the first or last cell is off centre.
+      function Point (X, Y : Integer) return Vec3 is
+        (if X = Sx and then Y = Sy and then Cell_Of (From.X) = Sx and then Cell_Of (From.Y) = Sy then From
+         elsif X = Gx and then Y = Gy and then Cell_Of (To.X) = Gx and then Cell_Of (To.Y) = Gy then To
+         else ((Float (X) + 0.5) * Cell_M, (Float (Y) + 0.5) * Cell_M, 0.0));
+
       function H (Cx, Cy, Z : Integer) return Float is
          Dx  : constant Float := Float (abs (Cx - Gx));
          Dy  : constant Float := Float (abs (Cy - Gy));
          Oct : constant Float := Float'Max (Dx, Dy) + 0.414_213_56 * Float'Min (Dx, Dy);
          Dz  : constant Integer := Goal_Z - Z;
       begin
-         return Weight * (Oct * Cell_M / (Walk_Speed * Best_Speed)
+         return Search_Weight * (Oct * Cell_M / (Walk_Speed * Best_Speed * Pull_Now)
            + (if not Have_G then 0.0
               elsif Dz > 0 then Float (Dz) * 0.25 * Climb_S else Float (-Dz) * 0.25 * Descend_S));
       end H;
+
+      --  The permanent map ignores temporary obstacles such as a cart
+      --  across the last doorway. Work backwards from every unvisited
+      --  floor as close as Best or closer. If none connects to the open
+      --  list there is no better finish. An inconclusive check leaves
+      --  the forward search alone, including long ways round a wall.
+      function Sealed_Approach return Boolean is
+         Limit : constant Float := H (Cx_Of (Best), Cy_Of (Best), Integer (Floor_Of (Best).Z)) + 0.0001;
+         Radius : constant := Cells_Per_Stack;
+         Pending : array (1 .. 64) of Node;
+         First : Positive := 1;
+         Last : Natural := 0;
+
+         function Visit (N : Node) return Boolean is
+            K : constant Integer := Find (N, False);
+         begin
+            if K >= 0 then
+               --  Closed floors have already offered every legal next
+               --  step. An open floor may still improve the route.
+               return Table (K).Closed;
+            elsif (for some I in 1 .. Last => Pending (I) = N) then
+               return True;
+            elsif Last = Pending'Last then
+               return False;
+            end if;
+            Last := Last + 1;
+            Pending (Last) := N;
+            return True;
+         end Visit;
+      begin
+         --  Level octile distance is a lower bound on the estimate.
+         if H (Gx + Radius, Gy, Goal_Z) <= Limit then
+            return False;
+         end if;
+         for X in Gx - Radius + 1 .. Gx + Radius - 1 loop
+            for Y in Gy - Radius + 1 .. Gy + Radius - 1 loop
+               if H (X, Y, Goal_Z) <= Limit and then Clear (Point (X, Y), Point (X, Y)) then
+                  declare
+                     C : constant Cell := Cell_At (X, Y);
+                  begin
+                     for I in 1 .. C.N loop
+                        if Of_Going (C.F (I), Lv) and then H (X, Y, Integer (C.F (I).Z)) <= Limit
+                          and then not Visit (Make (X, Y, I))
+                        then
+                           return False;
+                        end if;
+                     end loop;
+                  end;
+               end if;
+            end loop;
+         end loop;
+         while First <= Last loop
+            declare
+               N : constant Node := Pending (First);
+               X : constant Integer := Cx_Of (N);
+               Y : constant Integer := Cy_Of (N);
+               Dest : constant Packed_Floor := Floor_Of (N);
+            begin
+               First := First + 1;
+               for D in Dirs'Range (1) loop
+                  declare
+                     U : constant Integer := X + Dirs (D, 1);
+                     V : constant Integer := Y + Dirs (D, 2);
+                     C : constant Cell := Cell_At (U, V);
+                  begin
+                     for I in 1 .. C.N loop
+                        if Of_Going (C.F (I), Lv) and then Step_Ok (C.F (I), Dest)
+                          and then Clear (Point (U, V), Point (X, Y))
+                          and then (D <= 4 or else (Side_Ok (U, Y, C.F (I), Dest) and then Side_Ok (X, V, C.F (I), Dest)))
+                          and then not Visit (Make (U, V, I))
+                        then
+                           return False;
+                        end if;
+                     end loop;
+                  end;
+               end loop;
+            end;
+         end loop;
+         return True;
+      end Sealed_Approach;
 
       procedure Done is
       begin
@@ -1551,7 +1731,7 @@ package body Castle.Nav is
             end if;
             --  remembered, by the ground it read (not one the pieces called out of reach: the
             --  floor it then made for was picked from stacks far round its goal, read apart)
-            if Memos_On and then Answer /= Castle.Nav.Out_Of_Reach and then Box_X0 <= Box_X1
+            if Memos_On and then not Detour and then Answer /= Castle.Nav.Out_Of_Reach and then Box_X0 <= Box_X1
               and then Box_X1 - Box_X0 + 3 <= Max_Box and then Box_Y1 - Box_Y0 + 3 <= Max_Box
             then
                if Memos (Memo_Next) = null then
@@ -1658,7 +1838,8 @@ package body Castle.Nav is
             end loop;
          end if;
          for R in 0 .. 64 loop
-            exit when Got and then Weight * Float (R - 1) * Float (CPS) * Cell_M / (Walk_Speed * Best_Speed) > Best_S;
+            exit when Got
+              and then Weight * Float (R - 1) * Float (CPS) * Cell_M / (Walk_Speed * Best_Speed * Pull_Now) > Best_S;
             for DX in -R .. R loop
                for DY in -R .. R loop
                   if (abs DX = R or else abs DY = R) and then Current (GSX + DX, GSY + DY)
@@ -1710,12 +1891,12 @@ package body Castle.Nav is
       Work.N_Stamps := 0;
       Work.Overflow := False;
       Wade_Now := Natural'Min (Wade, Wade_B);
-      if Version_Src = null then
+      if Version_Src = null or else not Clear (From, From) or else not Clear (To, To) then
          Done;
          return Work;
       end if;
       --  one that ran out of budget, asked again of the same ground: from memory
-      if Memos_On then
+      if Memos_On and then not Detour then
          for M of Memos loop
             if M /= null and then M.From = From and then M.To = To and then M.Budget = Budget
               and then M.Weight = Weight and then M.Wade = Wade and then M.Labels = Labels_On
@@ -1799,6 +1980,16 @@ package body Castle.Nav is
          end;
       end if;
 
+      --  On a street the remaining climb is paid on either route. With
+      --  an inflated estimate the search closes the uphill shortcut
+      --  before it reaches the turn. A mixed verge can contain grass.
+      if Path_Bends and then Pull_Now > 1.0 and then Weight = Pulled_Weight
+        and then Have_G and then not Out_Of_Reach and then Start /= Goal
+        and then By_Path (Sx, Sy, Sf) and then By_Path (Gx, Gy, Gf)
+      then
+         Search_Weight := 1.0;
+      end if;
+
       Gen := Gen + 1;
       Entries := 0;
       Heap_N := 0;
@@ -1847,12 +2038,13 @@ package body Castle.Nav is
                      begin
                         for I in 1 .. C.N loop
                            if Step_Ok (A, C.F (I))
+                             and then Clear (Point (Cx, Cy), Point (Nx, Ny))
                              and then (not Diag
                                        or else (Side_Ok (Nx, Cy, A, C.F (I)) and then Side_Ok (Cx, Ny, A, C.F (I))))
                            then
                               declare
                                  K  : constant Node := Make (Nx, Ny, I);
-                                 Ng : constant Float := It.G + Step_Time (A, C.F (I), Diag);
+                                 Ng : constant Float := It.G + Step_Cost (A, C.F (I), Diag);
                                  T  : constant Integer := Find (K, True);
                               begin
                                  if not Table (T).Closed and then Ng < Table (T).G then
@@ -1866,6 +2058,11 @@ package body Castle.Nav is
                      end;
                   end loop;
                end;
+               --  Only check a stalled detour. Ordinary short walks
+               --  and searches in open country pay no extra scan.
+               exit Search when Looked in 1_024 | 4_096 and then Detour and then Have_G
+                 and then not Out_Of_Reach and then Path_Bends and then Pull_Now > 1.0
+                 and then Sealed_Approach;
             end if;
          end;
       end loop Search;
@@ -1933,7 +2130,9 @@ package body Castle.Nav is
                      Pj : constant Vec3 := (if J = N_Raw then End_P else Centre (Raw (J).N));
                   begin
                      Line (Ways (NW).P, Ways (NW).F, Pj, Floor_Of (Raw (J).N), Ok, Tm);
-                     if Ok and then Tm <= (Raw (J).G - Raw (Cur_I).G) * 1.02 + 0.01 then
+                     if Ok and then Line_Cost <= (Raw (J).G - Raw (Cur_I).G) * 1.02 + 0.01
+                       and then Clear (Ways (NW).P, Pj)
+                     then
                         Pick := J;
                         Fails := 0;
                      else
@@ -1963,7 +2162,9 @@ package body Castle.Nav is
                   for J in I + 2 .. Integer'Min (NW, I + 8) loop
                      exit when abs (Ways (J).P.X - Ways (I).P.X) + abs (Ways (J).P.Y - Ways (I).P.Y) > 90.0;
                      Line (Ways (I).P, Ways (I).F, Ways (J).P, Ways (J).F, Ok, Tm);
-                     if Ok and then Tm <= (Ways (J).T - Ways (I).T) * 1.02 + 0.01 then
+                     if Ok and then Line_Cost <= (Ways (J).T - Ways (I).T) * 1.02 + 0.01
+                       and then Clear (Ways (I).P, Ways (J).P)
+                     then
                         Pick := J;
                      end if;
                   end loop;
@@ -1997,16 +2198,24 @@ package body Castle.Nav is
    end Plan_It;
 
    function Plan (From, To : Vec3; Budget : Positive := 300_000; Weight : Float := Heuristic_Weight;
-                  Wade : Natural := Wade_B; Within : Region := Everywhere; Refuse : Boolean := False)
+                  Wade : Natural := Wade_B; Within : Region := Everywhere; Refuse : Boolean := False;
+                  Avoid, Also_Avoid, Third_Avoid : Footprint := No_Footprint;
+                  Obstacles : Footprints := [])
                   return Route is
    begin
+      Pull_Now := (if No_Pull or else Wade < Wade_B then 1.0 else Path_Pull);
+      --  (with the pull the estimate is of a way all along a path, lower by that much: the search's own
+      --  weight is raised by Pull_Weight of the pull's excess, when it is the one a plan has unless told)
+      if Pull_Now > 1.0 and then Weight = Heuristic_Weight then
+         return Plan (From, To, Budget, Pulled_Weight, Wade, Within, Refuse, Avoid, Also_Avoid, Third_Avoid, Obstacles);
+      end if;
       if not (Prove_Dry and then Wade < Wade_B) then
-         return Plan_It (From, To, Budget, Weight, Wade, Within, Refuse);
+         return Plan_It (From, To, Budget, Weight, Wade, Within, Refuse, Avoid, Also_Avoid, Third_Avoid, Obstacles);
       end if;
       --  proving (checks and measuring only): an answer of out of reach is
       --  searched for with the pieces off and no budget, on the same ground
       declare
-         R    : constant Route := Plan_It (From, To, Budget, Weight, Wade, Within, Refuse);
+         R    : constant Route := Plan_It (From, To, Budget, Weight, Wade, Within, Refuse, Avoid, Also_Avoid, Third_Avoid, Obstacles);
          Mine : constant Stats := Last;
       begin
          if Mine.Out_Of_Reach then
@@ -2022,7 +2231,7 @@ package body Castle.Nav is
                Labels_On := False;
                Memos_On := False;
                Spent_Call := null;
-               Got := Plan_It (From, To, Positive'Last, Weight, Wade, Within, False).Result = Found;
+               Got := Plan_It (From, To, Positive'Last, Weight, Wade, Within, False, Avoid, Also_Avoid, Third_Avoid, Obstacles).Result = Found;
                Whole := not Last.Cut_Short;
                Labels_On := Labels_Was;
                Memos_On := Memos_Was;
@@ -2045,6 +2254,20 @@ package body Castle.Nav is
          return R;
       end;
    end Plan;
+
+   function Plan_Unpulled (From, To : Vec3; Budget : Positive := 300_000; Weight : Float := Heuristic_Weight;
+                           Wade : Natural := Wade_B; Within : Region := Everywhere; Refuse : Boolean := False)
+                           return Route is
+   begin
+      No_Pull := True;
+      return R : constant Route := Plan (From, To, Budget, Weight, Wade, Within, Refuse) do
+         No_Pull := False;
+      end return;
+   exception
+      when others =>
+         No_Pull := False;
+         raise;
+   end Plan_Unpulled;
 
    ---------------------------------------------------------------- after edits
 

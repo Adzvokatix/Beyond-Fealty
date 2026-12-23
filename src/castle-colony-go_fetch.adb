@@ -8,6 +8,15 @@ function Go_Fetch (I : Positive; K : Item_Kind; Reach_M : Float := 0.0; Least_M 
    Found : Boolean;
    Stand : Vec3;
 begin
+   if K = Fish then
+      --  The regular source search has no wild fish to pick up.
+      --  Only Lake_Collections can promise a load from a rack.
+      return False;
+   end if;
+   if K = Straw and then not Can_Reap (M) then
+      M.Why := Kit_Short;
+      return False;
+   end if;
    M.Fetch := K;
    for Attempt in 1 .. (if Told_On then Ask_Tries else 3) loop
       Find_Source (K, M.Pos, I, P, Found, Reach, Least_M);
@@ -21,7 +30,8 @@ begin
       end if;
       --  water is only looked for where it can be waded, so the way goes
       --  right to it; stone is got at from the ground beside the boulder
-      if K = Stone and then not Stand_Beside (P, Stand) then
+      --  (and from a place that can be got home from: Set_Stand_Home)
+      if K = Stone and then not (Stand_Beside (P, Stand) and then Stand_Home (Stand)) then
          null;
       elsif (if Told_On
              then Route_Asked (M, (if K = Stone then Stand else Centre_Of (P)), (if K = Stone then 0.3 else 0.6),

@@ -12,7 +12,7 @@ procedure Index_Some (Budget : Natural) is
    --  camp's building is after (boulders, trees), not for its bushes.
    --  (as far as the gatherers look: a stack looked through before that for its trees
    --  alone is looked through again for its bushes)
-   Near  : constant Integer := Integer (Float'Max (Forage_Reach_M, Food_Reach) / 8.0) + 1;
+   Near  : constant Integer := Forage_Rings;
 begin
    if not Stake_Set or else Version_Src = null then
       return;

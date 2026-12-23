@@ -1,3 +1,7 @@
+--  (The pragma: a table by kind that names every kind, Carry_Table and Cell_Table, is an error when it
+--  is one short at its end, which is where a new kind goes; without it this compiler only warns and
+--  the program stops when it starts.  src/castle-rows.ads has the note.)
+pragma Warning_As_Error ("too few elements*");
 with Interfaces;
 with Castle.Blocks;
 with Castle.Math;   use Castle.Math;
@@ -6,6 +10,21 @@ with Castle.Hash;
 with Castle.Nav;
 with Castle.Deer;
 with Castle.Buildings;
+with Castle.Construction;
+with Castle.Equipment;
+with Castle.Workrooms;
+with Castle.Canvas;
+with Castle.Caravan;
+with Castle.Rack_Delivery;
+with Castle.Piles;
+with Castle.Poses;
+with Castle.Arable;
+with Castle.Maps;
+with Castle.Fisher_Huts;
+with Castle.Fishing_Banks.Lake_Shores;
+with Castle.Fishing_Grounds;
+with Castle.Hunting_Grounds;
+with Castle.Angling;
 
 --  The colony: the band, what each of them is doing and carrying, the
 --  homestake, the paths, the stockpiles and the bushes they pick, on a
@@ -37,8 +56,78 @@ package Castle.Colony is
    type Block_Writer is access procedure (Bx, By, Bz : Integer; B : Castle.Blocks.Block);
    type Version_Reader is access function (CX, CY : Integer) return Natural;   --  0: not loaded
 
-   procedure Set_World (Read : Block_Reader; Write : Block_Writer; Version : Version_Reader);
+   procedure Set_World (Read : Block_Reader; Write : Block_Writer; Version : Version_Reader;
+                        Frame : Block_Writer := null; Weather_Seed : Castle.Hash.U64 := 1;
+                        Land : Castle.Maps.World := (others => <>));
+   --  Frame receives the blocks of a detached timber frame for drawing.
+   --  The simulation keeps its progress in the blueprint and its floor in the ground.
    --  The routes come from Castle.Nav, whose source is set apart.
+
+   --  The water map is borrowed from the host. A made-up world
+   --  without a river map cannot offer fishing.
+   package Fishing is
+      subtype Ground_Id is Castle.Fishing_Grounds.Ground_Id;
+      --  The host supplies the current cover from the world's saved
+      --  climate before advancing work. Ice never erases a permission.
+      procedure Set_Ice (Cover : Float);
+      function Frozen (Target : Vec3) return Boolean;
+      type Fallen_Catch is record
+         Place : Vec3;
+         Count : Natural := 0;
+      end record;
+      --  The reserve counts landed fish, even between storage sites.
+      function On_Hand return Natural;
+      function Fallen return Natural;
+      function On_Ground (K : Positive) return Fallen_Catch;
+      --  Uncollected fish from a hand delivery, independent of the
+      --  rod and the life of the porter. K is a view index only.
+      type Rod_View is record
+         State    : Castle.Angling.Loan;
+         Base     : Castle.Poses.Frame;
+         Progress : Float := 0.0;
+         Target   : Vec3 := (0.0, 0.0, 0.0);
+         Catch    : Boolean := False;
+         Lake_Fish : Natural := 0;  --  still on this line, including on the ground
+         Raise_By : Float := 0.0;   --  clearance above the rack, independent of the hand motion
+      end record;
+      function Rod (Which : Castle.Angling.Slot) return Rod_View;
+      function Borrowed (I : Positive) return Natural;
+      function Behind (Base : Vec3) return Boolean;
+      function Marked (Id : Ground_Id) return Castle.Fishing_Grounds.Ground;
+      function At_Bank (X, Y : Float) return Natural;
+      function Survey (X, Y : Float) return Castle.Fishing_Banks.Bank;
+      function Confirm (Id : Ground_Id; Rod : Castle.Fishing_Grounds.Rod_Id)
+                        return Castle.Fishing_Banks.Finding;
+      procedure Permit (X, Y : Float; Id : out Natural);
+      procedure Withdraw (Id : Ground_Id);
+      function Refusal return String;
+   end Fishing;
+
+   package Fisheries is
+      package Shore renames Castle.Fishing_Banks.Lake_Shores;
+      function Nearby (X, Y : Float) return Boolean;
+      function Site_At (Z : Positive) return Shore.Site;
+      function Hut_At (Z : Positive) return Natural;  --  zero while awaiting a building slot
+      function Has_Rack (H : Positive) return Boolean;  --  delivered and assembled in house H
+      function Layout (H : Positive) return Castle.Fisher_Huts.Plan;  --  for a surveyed hut only
+      function Worker (H : Positive) return Natural;
+      function Post_Of (I : Positive) return Natural;
+      function On_Hooks (H : Positive) return Natural;
+      function Collector (H : Positive) return Natural;  --  one porter until the catch leaves the rack
+      function Has_Catch (H : Positive) return Boolean;  --  also a committed catch on its way
+      function Paused (H : Positive) return Boolean;
+      procedure Set_Paused (Z : Positive; Pause : Boolean; Changed : out Boolean);
+      function Preview (X, Y : Float; Way : Shore.Front_Way) return Shore.Site;
+      --  Does the survey and checks the land. Read Refusal for the
+      --  current warning. Full route tests are reserved for the click.
+      function Present return Boolean;
+      function Valid return Boolean;
+      --  An order reserves the exact lot and fishing place. A second
+      --  order can withdraw it only while there is no work in progress.
+      procedure Reserve (X, Y : Float; Way : Shore.Front_Way; Z : out Natural);
+      procedure Withdraw (Z : Positive; Removed : out Boolean);
+      function Refusal return String;
+   end Fisheries;
 
    procedure Set_Ground_Stacks (N : Natural);
    function Ground_Stacks return Natural;
@@ -89,48 +178,61 @@ package Castle.Colony is
    Tick_Hz : constant := 20;
    Tick_S  : constant := 1.0 / Tick_Hz;
 
-   procedure Advance (Seconds : Float; Hours : Long_Float);
+   procedure Advance (Seconds : Float; Hours : Long_Float; After_Tick : access procedure := null);
    --  Seconds of colony time (real seconds times the game's speed) are run
    --  as whole steps, the rest kept for next time.  Hours: the game clock
    --  now, for what grows back by the day.
+   --  After_Tick lets a check inspect each step without changing the
+   --  accumulation of fractional seconds or the schedule of ground updates.
    function Ticks return Natural;
    function Blend return Float;   --  how far into the next step (0 .. 1), to draw between steps
 
    ------------------------------------------------------- things carried and stored
 
    type Item_Kind is (Nothing, Berries, Wood, Stone, Water, Straw, Meat, Hide, Carcass,
-                      Vegetables, Apples, Sticks, Grain, Earth, Salt, Ladder);
+                      Vegetables, Apples, Sticks, Grain, Earth, Salt, Ladder, Ration_Bread, Seed_Grain, Vegetable_Seed, Hay, Honey, Wax, Fish);
    --  Berries are counted in handfuls, wood in logs (a metre long, carried
    --  one at a time on the shoulder), straw in sheaves (a block of tall
    --  grass each), stone in stones (a block of boulder each, carried in the
    --  porter's sack), meat in pounds (in joints, until 2026-11-12, and still
    --  with curing off: "The lord's cart", below) and hides one a deer.
    --  Water is counted in pails: porters draw it into the storehouse's
-   --  water barrels (the stores' fittings, below); nothing uses it yet.  A
+   --  water barrels. Households draw cups from a pail (Set_Drinking). A
    --  carcass is carried (across the shoulders), never stored: it is
    --  butchered at the stockpile, into meat and a hide.  Vegetables are
    --  wild roots and greens, one plant pulled each; apples are picked one by
    --  one.  Sticks are an armful of dead wood picked up under a tree, for the
    --  fire: never stored, carried straight to it.  Grain is counted in
    --  handfuls; nobody gathers it for itself: it comes in with the straw
-   --  (see Grain_Per_Plant).  Earth is counted in blocks (a basketful is
-   --  Carry_Limit of them): what is dug off ground being levelled; it is
-   --  heaped in a stockpile, and nobody asks for it but a hollow to fill.
+   --  (see Grain_Per_Plant).  Earth keeps its old ordinal for reading
+   --  saves. Levelling needs labour but creates no freight.
    --  Salt is counted in pounds: it comes from the lord's cart, a sackful
    --  at a time, and is used up as deer are butchered.  A ladder is a
    --  ladder: made at a stockpile by a builder with a roof to thatch,
    --  carried over the shoulder, stood against the house, and stored again.
+   --  Travel bread comes in portions. Seed sacks have their own places
+   --  so neither cook nor stockhand can mistake seed for pot grain.
+   --  An orchard counts honey by the pot and beeswax by the cake.
    --  (Saved by position: new kinds go on the end.)
+   subtype Cart_Provision is Item_Kind range Ration_Bread .. Vegetable_Seed;
+   subtype Sowing_Seed is Item_Kind range Seed_Grain .. Vegetable_Seed;
+   subtype Hive_Goods is Item_Kind range Honey .. Wax;
+   type Provision_Counts is array (Cart_Provision) of Natural;
+   Portions_Per_Ration : constant := 12;
+   Opening_Stores : constant Provision_Counts :=
+     [Ration_Bread => 60 * Portions_Per_Ration, Seed_Grain => 60, Vegetable_Seed => 20];
 
    function Carry_Limit (K : Item_Kind) return Natural;   --  the most of it carried at once
    function Cell_Limit (K : Item_Kind) return Natural;    --  and the most a stockpile's place holds
    --  (meat's: by the pound, or with curing off by the joint, as below)
    Carry_Table : constant array (Item_Kind) of Natural :=
      [Nothing => 0, Berries => 30, Wood => 1, Stone => 4, Water => 2, Straw => 6, Meat => 4, Hide => 2,
-      Carcass => 1, Vegetables => 12, Apples => 20, Sticks => 1, Grain => 30, Earth => 16, Salt => 20, Ladder => 1];
+      Carcass => 1, Vegetables => 12, Apples => 20, Sticks => 1, Grain => 30, Earth => 16, Salt => 20, Ladder => 1,
+      Ration_Bread => 10 * Portions_Per_Ration, Seed_Grain => 30, Vegetable_Seed => 20, Hay => 6, Honey => 6, Wax => 8, Fish => 2];
    Cell_Table : constant array (Item_Kind) of Natural :=
      [Nothing => 0, Berries => 120, Wood => 20, Stone => 40, Water => 10, Straw => 40, Meat => 20, Hide => 20,
-      Carcass => 0, Vegetables => 60, Apples => 80, Sticks => 0, Grain => 120, Earth => 64, Salt => 240, Ladder => 2];
+      Carcass => 0, Vegetables => 60, Apples => 80, Sticks => 0, Grain => 120, Earth => 64, Salt => 240, Ladder => 2,
+      Ration_Bread => 30 * Portions_Per_Ration, Seed_Grain => 120, Vegetable_Seed => 80, Hay => 40, Honey => 24, Wax => 32, Fish => 12];
 
    function Name (K : Item_Kind) return String;   --  "berries"
 
@@ -144,11 +246,51 @@ package Castle.Colony is
    --  basically the player begins by delegating the tasks, as we have
    --  done").  The reference runs and the stress test say --band 6: the
    --  band every figure before then was measured with.
+   --  The household opening keeps the original thirteen working serfs.
+   --  The other residents share their stores and the one kit cart.
+   Spouses : constant := 5;
+   Children : constant := 7;
+   Retinue_Size : constant := Arrivals + Spouses + Children + 2;
+   Retinue_Day : constant := 19.0;             --  fifth day of summer, spring starts on day zero
+   type Household_Role is (Core_Serf, Working_Spouse, Young_Child, Priest, Lord, Grown_Child);
+   subtype Worker_Role is Household_Role with Static_Predicate =>
+     Worker_Role in Core_Serf | Working_Spouse | Grown_Child;
+   Childhood_Days : constant := 60;  --  one year for the children of the retinue
+   function Role_Of (I : Positive) return Household_Role;
+   function Household_Of (I : Positive) return Natural;   --  0 in the original bands
+   function Household_Start return Boolean;
+   function Can_Work (I : Natural) return Boolean;       --  a living villager of working age
+
+   --  A request sends the priest to hear one household. Only the
+   --  delivered observation is public. A later change of circumstances
+   --  never rewrites what was heard.
+   type Counsel_Stage is (No_Word, On_Rounds, Returning_Word, Word_Ready, No_Contact);
+   type Household_Need is (Empty_Stomach, Bare_Bed, At_Camp_Bed, Under_Roof);
+   type Counsel_View is record
+      Stage   : Counsel_Stage := No_Word;
+      Witness : Natural := 0;
+      Need    : Household_Need := At_Camp_Bed;
+      Day     : Natural := 0;
+   end record;
+   function May_Ask_Counsel (I : Natural) return Boolean;
+   procedure Request_Counsel (I : Positive);
+   function Counsel return Counsel_View;
+
+   --  The physical exchange at either end of the walk. Partner is a
+   --  ground position. An active worker never drops a task to gesture.
+   type Conversation_View is record
+      Active, Speaking : Boolean := False;
+      Partner : Vec3 := (0.0, 0.0, 0.0);
+      Phase : Float := 0.0;
+   end record;
+   function Conversation (I : Positive) return Conversation_View;
+
    procedure Place_Stake (Ground : Vec3; Band_Size : Positive; Seed : Castle.Hash.U64; Post : Boolean := True;
-                          As_Read : Boolean := False);
+                          As_Read : Boolean := False; With_Households : Boolean := False);
    --  Ground: a point on the ground (metres).  Raises the stake there (a
    --  post 1.75 m tall) and the band arrives round it, every one of them
-   --  unassigned.  Once per colony.  Post False (the square's: see "the
+   --  unassigned unless With_Households selects the retinue and its
+   --  opening work in place of Band_Size. Once per colony.  Post False (the square's: see "the
    --  homestake and the campfire one"): no post is raised, and the stake's
    --  place is the corner of blocks nearest Ground.  As_Read (with Post
    --  False): Ground's height is the ground's own there, as whoever asks has
@@ -190,11 +332,264 @@ package Castle.Colony is
    procedure Set_Job (I : Positive; J : Job_Kind; By : Actor := The_Player);
    --  By: who gives it the job (its director from now on; no one, for Unassigned).
    function Director_Of (I : Positive) return Actor;
+   --  Kit_For describes the whole trade. Requested_Kit is the actual
+   --  current errand. Ownership only changes at a rack or hand-off.
+   procedure Set_Task_Tools (On : Boolean);
+   --  Return loans before bed and leave the ladle until cooking.
+   procedure Set_Night_Rack (On : Boolean);
+   function Tools_By_Duty return Boolean;
+   --  A shovel is a crew loan. Older games have only the six trade tools.
+   procedure Set_Site_Tools (On : Boolean);
+   function Site_Tools return Boolean;
+   --  Cut standing grass and wild grain with a borrowed sickle.
+   procedure Set_Sickles (On : Boolean);
+   function Sickles return Boolean;
+   --  Keep a crew errand through the last tick of a tool return.
+   procedure Set_Rack_Orders (On : Boolean);
+   function Rack_Orders return Boolean;
+   procedure Set_Climbing (On : Boolean);
+   function Climbing return Boolean;
+   procedure Set_Ladder_Handling (On : Boolean);
+   function Ladder_Handling return Boolean;
+   --  Keep a freshly cut log at the stockpile during a change of tools.
+   procedure Set_Ladder_Logs (On : Boolean);
+   function Ladder_Logs return Boolean;
+   --  Put shared tools back when the last supply order is filled.
+   procedure Set_Idle_Returns (On : Boolean);
+   function Idle_Returns return Boolean;
+   --  Bring back a spare ladder without borrowing a builder's roll.
+   procedure Set_Ladder_Returns (On : Boolean);
+   function Ladder_Returns return Boolean;
+   --  Step up to a reachable post or joint on the timber frame.
+   procedure Set_Frame_Steps (On : Boolean);
+   function Frame_Steps return Boolean;
+   --  Peg a camp gable on low supports, then lift it as a unit.
+   procedure Set_Gable_Lifts (On : Boolean);
+   function Gable_Lifts return Boolean;
+   --  Housing beside a forest stockpile can precede the lumber designation.
+   procedure Set_Forest_Frontage (On : Boolean);
+   function Forest_Frontage return Boolean;
+   --  Before unhitching, keep the swing and the walk clear of stores and hearths.
+   procedure Set_Clear_Turns (On : Boolean);
+   function Clear_Turns return Boolean;
+   --  The team waits on the road while its handler fetches the camp crock.
+   procedure Set_Wait_For_Crock (On : Boolean);
+   function Wait_For_Crock return Boolean;
+   --  Walk round the parked team and load the crock over the cart side.
+   procedure Set_Crock_Steps (On : Boolean);
+   function Crock_Steps return Boolean;
+   --  Stockhands approach either side of the bed and walk clear of the team with freight.
+   procedure Set_Cargo_Steps (On : Boolean);
+   function Cargo_Steps return Boolean;
+   --  Approach stacks by the end of a log or tie, leaving room to lift.
+   procedure Set_Stack_Steps (On : Boolean);
+   function Stack_Steps return Boolean;
+   --  Compare a work route with the same ground before site stacks
+   --  were considered. Reconstructed from deliveries, no saved flag.
+   procedure Set_Site_Detours (On : Boolean);
+   function Site_Detours return Boolean;
+   --  Set freight directly onto a house stack when a clear end is accessible.
+   procedure Set_Site_Drops (On : Boolean);
+   function Site_Drops return Boolean;
+   --  A stockhand walking from stores can use the same receiving stack.
+   procedure Set_Hand_Drops (On : Boolean);
+   function Hand_Drops return Boolean;
+
+   --  Compare a forester's loose log with available work on a lumber
+   --  camp house. The comparison and observations are not saved.
+   procedure Set_Camp_Choices (On : Boolean);
+   function Camp_Choices return Boolean;
+   type Work_Bid is record
+      Urgency, Fit, Seconds, Habit : Float := 0.0;
+   end record;
+   function Work_Score (Bid : Work_Bid) return Float;
+   type Camp_Choice is record
+      Serial, House, Pile : Natural := 0;
+      Build, Haul : Work_Bid;
+      Chose_House, Routed : Boolean := False;
+   end record;
+   function Last_Choice (I : Positive) return Camp_Choice;
+
+   type Hand_Delivery is record
+      Site, Wanted : Natural := 0;
+      Direct, Lowering : Boolean := False;
+   end record;
+   function Door_Load (I : Positive) return Hand_Delivery;
+   function Ladder_Claim (I : Positive) return Natural;
+   function Making_Ladder (I : Positive) return Boolean;
+   function Kit_For (J : Job_Kind) return Castle.Equipment.Kit;
+   function Requested_Kit (I : Positive) return Castle.Equipment.Kit;
+   function Owned_Kit (I : Positive) return Castle.Equipment.Kit;
+   function Claimed_Kit (I : Positive) return Castle.Equipment.Kit;
+   function Kit_Supply return Castle.Equipment.Counts;
+   function Kit_On_Rack return Castle.Equipment.Counts;
+   --  The units on the belt and hooks travel with the individual tool.
+   --  A delivery in hand is counted separately from the porter's own kit.
+   function Tool_Uses (I : Positive) return Castle.Equipment.Counts;
+   function Hook_Uses (T : Castle.Equipment.Tool; Slot : Positive) return Natural;
+   function Tool_In_Transit (I : Positive) return Castle.Equipment.Kit;
+   function Tool_Services return Natural;
+   function Tool_Deliveries return Natural;
+   function Tools_Made return Castle.Equipment.Counts;
+   function Tools_Short return Castle.Equipment.Counts;
+   function Bench_Built return Boolean;
+   function Bench_Wood return Natural;
+   function Table_Wood (H : Positive) return Natural;
+   --  Designate existing housing as a craft quarter. One carpenter works
+   --  in one croft. Site zero is the outdoor bench at the stockyard.
+   procedure Set_Craft_Quarter (Z : Positive; On : Boolean);
+   function Craft_Quarter (Z : Positive) return Boolean;
+   function Carpenter_House return Natural;
+   function Bench_Site return Natural;
+   function Has_Bench (H : Natural) return Boolean;
+   function Bench_Place (H : Natural) return Vec3;
+   function Bench_Across (H : Natural) return Vec3;
+   --  The indoor bench stays put. The shed takes bulky work once roofed.
+   function Shed_Of (H : Positive) return Castle.Equipment.Shed_Stage;
+   function Room_Of (H : Positive) return Castle.Equipment.Room_Stage;
+   function Room_Plan (H : Positive) return Castle.Workrooms.Plan;
+   function Rack_Logs (H : Positive) return Castle.Equipment.Rack_Count;
+   function Shed_Place (H : Positive) return Vec3;
+   --  Height at the front drip line, measured above the pad.
+   --  A gable facing the street has no eave across the trestle.
+   function Shed_Eave (H : Positive) return Float;
+   function Shed_Access (H : Positive) return Boolean;
+   function Store_Of (H : Positive) return Castle.Workrooms.Timber_Store;
+   function Store_Plan (H : Positive) return Castle.Workrooms.Store_Plan;
+   --  While taking, this slot is still paid to the house. Draw its log
+   --  only in the hands. While putting, the carrier still owns it.
+   type Rack_Transfer is record
+      House : Natural := 0;
+      Outside, Stowing : Boolean := False;
+      Slot : Castle.Workrooms.Shelf := 1;
+      Progress : Float range 0.0 .. 1.0 := 0.0;
+   end record;
+   function At_Log_Rack (I : Positive) return Rack_Transfer;
+   function At_Shed return Boolean;
+   function Bench_At return Vec3;
+   function Bench_Order return Castle.Equipment.Project;
+   --  A single log claimed against the current workshop order.
+   type Timber_Phase is (No_Trip, Collecting_Log, Lifting_Log, Carrying_Log, Staging_Log);
+   type Timber_View is record
+      Phase : Timber_Phase := No_Trip;
+      Hand, House : Natural := 0;
+      Order : Castle.Equipment.Project := Castle.Equipment.No_Project;
+   end record;
+   function Workshop_Delivery return Timber_View;
+   procedure Set_Workshop_Supply (On : Boolean);  --  off replays the earlier handoff
+   --  A table travels in pieces, a stool as a whole. One order at
+   --  a time can wait on the trestle, on the ground or in a hand.
+   function Wants_Table (H : Positive) return Boolean;
+   function Has_Table (H : Positive) return Boolean;
+   function Has_Stool (H : Positive) return Boolean;
+   function Wants_Stool (H : Positive) return Boolean;
+   --  One shelf per equipped resident, fixed to the back wall above
+   --  the foot of the bed. Shelved gear remains part of Owned_Kit.
+   function Has_Shelf (H : Positive; Second : Boolean := False) return Boolean;
+   function Wants_Shelf (H : Positive; Second : Boolean := False) return Boolean;
+   function Shelf_Place (H : Positive; Second : Boolean := False) return Vec3;
+   function Shelf_Hook (H : Positive; Second : Boolean; T : Castle.Equipment.Tool) return Vec3;
+   function Shelved_Kit (I : Positive) return Castle.Equipment.Kit;
+   --  One shared stool per home. The claim covers the trip with the bowl.
+   type Meal_Phase is (Away, Taking_Stew_Home, At_Table);
+   function Home_Meal (I : Positive) return Meal_Phase;
+   function Diner (H : Positive) return Natural;
+   function Stool_Place (H : Positive) return Vec3;
+   function Rising_From_Table (I : Positive) return Boolean;
+   function Table_Place (H : Positive) return Vec3;
+   --  The covered hearth uses one surplus log on a freezing evening.
+   --  The family keeps its shelter whether or not it has fuel.
+   procedure Set_Home_Fires (On : Boolean);
+   function Hearth_Place (H : Positive) return Vec3;
+   function Hearth_Hours (H : Positive) return Float;
+   function Hearth_Tend (H : Positive) return Float;
+   function Hearth_Hand (H : Positive) return Natural;
+   function Table_Stance (H : Positive) return Vec3;
+   --  Three paid shelf bays share a top board for finished joinery.
+   --  One place per kind. A reservation stays on the board until lifted.
+   procedure Set_Furniture_Reserve (On : Boolean);
+   function Furniture_Reserve return Boolean;
+   function Furniture_Store (Kind : Castle.Equipment.Furniture) return Natural;
+   type Furniture_Rack is record
+      Ready : Boolean := False;
+      Centre, Into : Vec3 := (0.0, 0.0, 0.0);
+   end record;
+   Rack_Top_M : constant := 1.55;
+   function Finished_Rack (H : Natural; Kind : Castle.Equipment.Furniture := Castle.Equipment.Make_Table)
+                           return Furniture_Rack;
+   function Furniture_Place (Rack : Furniture_Rack; Kind : Castle.Equipment.Furniture) return Vec3;
+   type Table_Phase is (No_Bundle, Packed, Collecting, Lifting_Table, Carrying_Table, Setting_Table, Stowing);
+   type Table_View is record
+      Phase : Table_Phase := No_Bundle;
+      Kind : Castle.Equipment.Furniture := Castle.Equipment.Make_Table;
+      Hand, Source, Home : Natural := 0;
+      From_Store, To_Store : Natural := 0;
+      Second : Boolean := False;
+      Place : Vec3 := (0.0, 0.0, 0.0);
+      Progress : Float := 0.0;
+   end record;
+   function Table_Delivery return Table_View;
+   procedure Set_Tool_Making (On : Boolean);
+   --  Scenario controls. One unit per use in play, zero for the older rules.
+   subtype Wear_Rate is Natural range 0 .. 10_000;
+   procedure Set_Tool_Wear (Rate : Wear_Rate);
+   --  Reserved tools stay on the rack until their owner lifts them.
+   --  Kit_On_Rack counts every unissued tool, including those in transit.
+   --  Only those actually set out at the live counter can be borrowed.
+   function Rack_Stock return Castle.Equipment.Counts;
+   type Rack_Action is (Waiting, Fetching, Lifting_Load, Bearing, Lowering, Assembling);
+   type Rack_View is record
+      Shipment : Castle.Rack_Delivery.Shipment;
+      Action : Rack_Action := Waiting;
+      On_Bed : Castle.Caravan.Rack_Cargo := [others => False];
+      Place : Vec3 := (0.0, 0.0, 0.0);
+      Turn, Progress : Float := 0.0;
+      From_Cart : Boolean := False;
+   end record;
+   function Rack_Work return Rack_View;
+   function Kit_Rack return Vec3;
+   function At_Store_Rack (Base : Vec3) return Boolean;
+   function Rack_Across return Vec3;
+   function Kit_Hook (T : Castle.Equipment.Tool) return Vec3;
+   function Kitchen_And_Kit (I : Positive) return Castle.Equipment.Hand_Work;
    function Where (I : Positive) return Vec3;          --  the feet, between steps (Blend)
    function Doing (I : Positive) return Act;
+   type Bowl_Kind is (No_Bowl, Stew, Raw);
+   function Bowl_Of (I : Positive) return Bowl_Kind;
+   --  What member I holds a bowl of (drawing only: John, 2026-11-24, "let's also add a bowl for eating
+   --  when they pick up food from the pot or the stores"): stew, from the pot, carried to its place at
+   --  the fire and eaten; or raw food taken from a stockpile and eaten at its edge.  Not what it eats of
+   --  what it carries (berries from its basket).
+   function Digging (I : Positive) return Boolean;
+   --  Member I moves earth (drawing only: John, 2026-11-24, "a shovel animation for terraforming
+   --  dirt"): making a patch of the camp's ground ready or laying a metre of path (Tamping), or levelling
+   --  a patch of a house's ground (Raising at a patch); not laying stone for the square's walls, nor
+   --  raising timber, making a ladder or fitting out.
+   function Laying_Stable (I : Positive) return Boolean;
+   --  Member I is at a bout of the stable's building with its ground made level: laying its timber, its
+   --  daub or its thatch, no earth moved (drawing only, counted at most once a colony step and kept apart
+   --  from what the step itself counts).
+   function Shovelling (I : Positive) return Boolean;
+   --  Shovelling means work with the blade. Stable frames and
+   --  stone-only footings can share the work state without a shovel.
+   --  The game's --no-earth-shovels shows the earlier Digging pose.
+   function Dig_Phase (I : Positive) return Float;
+   function Mucking_Phase (I : Positive) return Float;  --  0 .. 1 lifting soiled litter, -1 otherwise
+   function Bedding_Phase (I : Positive) return Float;  --  0 .. 1 spreading a sheaf in a stall, -1 otherwise
+   --  Two shovel strokes per levelling bout. Negative outside earthwork.
    function Work_Spot (I : Positive) return Vec3;      --  where the hands go, picking or putting down
+   function Building_Work (I : Positive) return Castle.Construction.Stroke;
+   --  The partner catching a loosened roof bundle, or zero.
+   function Passes_To (I : Positive) return Natural;
+   function On_Work_Step (I : Positive) return Boolean;
+   function Fork_Clear (I : Positive; Work : Castle.Construction.Stroke) return Boolean;
+   --  High stable course with a level footprint for the portable step.
+   function Felling_Work (I : Positive) return Castle.Construction.Axe_Stroke;
+   --  The material the builder is fitting and the next block's centre.
+   --  Progress reaches one only when the builder actually lays the bout.
    function Carrying (I : Positive) return Item_Kind;
    function Carried (I : Positive) return Natural;
+   function Crock_Of (I : Positive) return Natural;   --  stew points in a stockhand's hands
    function Status (I : Positive) return String;       --  "picking berries", "taking 30 berries to the stockpile"
 
    type Route_View is access constant Castle.Nav.Route;
@@ -233,6 +628,20 @@ package Castle.Colony is
    --  laid the moment it is marked, as it used to be.
    Path_Width_M   : constant := 1.0;
    Path_Stretch_M : constant := 20.0;
+   --  What a block column is to a path (2026-11-27): the one test of whether a column of a path is
+   --  turned to footpath, which stood written out four times (For_Path_Work, Column_To_Lay,
+   --  Lay_Path with the band's labour off, the housing pull's check).  Col_To_Lay: earth, turned;
+   --  Col_Under_Water: earth with water standing on it, turned as well (as it always was); Col_Laid:
+   --  footpath already, or the stone a square's path is stepped with; Col_Zoned: a zone's ground (the
+   --  zone keeps it); Col_Bare_Rock: rock, never turned (the generator bares the rock where the ground
+   --  steepens and on high ground: John's "terrain too steap that it wont draw on"); Col_Standing: a
+   --  boulder or a trunk (kept apart from the rock: what stands on a strip can be cleared, rock
+   --  cannot); Col_Built: planks, thatch, daub; Col_No_Ground: no top of the ground within the window a
+   --  stretch looks in, from 2 m over its straight line to 4 m under it; Col_Deep_Water: none, and
+   --  water in that window (a channel whose bed lies deeper under the line than a stretch looks).
+   type Path_Class is
+     (Col_To_Lay, Col_Under_Water, Col_Laid, Col_Zoned, Col_Bare_Rock, Col_Standing, Col_Built, Col_No_Ground,
+      Col_Deep_Water);
    procedure Lay_Path (From, To : Vec3; Laid : out Natural);
    --  A footpath Path_Width_M wide along the ground from From to To
    --  (metres): planned, for the band to lay (or, with the band's labour
@@ -276,6 +685,15 @@ package Castle.Colony is
    --  Set_Line_Ground (False), --no-line-ground: the first floor's height, as it was.  Not saved.
    procedure Set_Line_Ground (On : Boolean);
    function Line_Ground return Boolean;
+   --  **However high the bough** (found 2026-12-12 at a corner of a stockpile's pathway in the wood at
+   --  832 964, where its walls stepped in a wider strip had put that corner under a tree: a bough six and a
+   --  half metres over the ground.  The ground under a point was looked for no further than six metres down,
+   --  a site's reach (Top_By), none was found, and the point kept the bough's height: the two stretches that
+   --  meet at that corner had 13 metres that were never counted and never laid, 137 block columns).  The
+   --  ground under it is looked for all the way down.
+   --  Set_Line_Down (False), --no-line-down: no further than six metres under the bough, as before.  Not saved.
+   procedure Set_Line_Down (On : Boolean);
+   function Line_Down return Boolean;
    procedure Lay_Path_Through (From, To : Vec3; Laid : out Natural);
    --  A path as the player orders one (the path tool): Lay_Path, but that
    --  housing gives way under it where no hovel's lot is (John,
@@ -289,6 +707,36 @@ package Castle.Colony is
    --  Lay_Path, as before.  Not saved.
    procedure Set_Path_Through (On : Boolean);
    function Path_Through return Boolean;
+   --  **A road** (John, 2026-12-09: "We're going to add a road that's 2 meters wide to connect the square
+   --  to faraway stockpiles"; his pages of that day: "ROAD 2m", and of two paths side by side "= 2m").  A
+   --  road is two paths laid side by side, each as any path is: planned, laid by the band a stretch to a
+   --  serf, what stands on it cleared, read from the ground.  Lay_Road lays the two along a middle line
+   --  that runs one of the eight ways from a corner of blocks to one (the line the path tool draws:
+   --  Path_Line_End): squarely each lane's own middle line Road_Lane_B blocks to either side of it, two
+   --  metres of path in all; aslant one lane a block out to one side and the other two blocks out to the
+   --  other (across a slanting line the corners of blocks come every 35 cm), with a row of blocks
+   --  between the two strips that is laid with them (Set_Paths_Beside's rule), 1.94 m in all.  Which
+   --  lane lies on which side goes by the line and not by the way it was pulled, so a road pulled on
+   --  from a road's end lies on that road's line.  Begun on a path that runs its way and is no road's
+   --  lane (at that path's end, or along it), the path's own line is one of its lanes and the other
+   --  lies beside it, on the side it is pulled toward (Toward: the point pulled to, as it was pointed;
+   --  on the line itself, the side no zone lies along, else the left of the line's own way): a road
+   --  goes on from a path, and a path is made a road, without the two lying half over each other.
+   --  A line that lies on no corners is laid as one path.
+   --  Housing gives way under a road as under the path tool's path; through a hovel's lot, another zone
+   --  or a cart it is refused whole (Path_Refusal says why), neither lane laid.
+   --  Road_Lanes: the two lanes' lines of a road along From .. To (Ok: the line lies one of the eight
+   --  ways on corners).  Road_Line_Start (P): where a road's middle line begun at P begins: at the end
+   --  of a road within reach, the end of that road's middle line (between its two lanes' ends), else
+   --  Path_Line_Start (P).  A road's lane taken away by the player (Remove_Path) takes the lane beside
+   --  it with it, and the row between them is earth again.
+   --  No switch of its own: it is a new order, and nothing lays a road unasked.  Nothing saved that was
+   --  not: its lanes are paths.
+   Road_Lane_B : constant := 2;
+   procedure Road_Lanes (From, To, Toward : Vec3; A0, A1, B0, B1 : out Vec3; Ok : out Boolean);
+   function Road_Line_Start (P : Vec3) return Vec3;
+   procedure Lay_Road (From, To, Toward : Vec3; Laid : out Natural);
+   function Roads_Laid return Natural;        --  (a measure, not saved: roads laid since the program began)
    --  Whoever lays a metre of path goes to its middle **on the ground the path lies on**: where a
    --  bough that can be stood on hangs over it (two floors in that half metre of the walking map) the
    --  floor nearest the stretch's own height, not the first.  (Gone to on the bough, the metre was
@@ -298,6 +746,48 @@ package Castle.Colony is
    --  first floor, as it was.  Not saved.
    procedure Set_Metre_Ground (On : Boolean);
    function Metre_Ground return Boolean;
+   --  **What stands on a path is cleared by the band as the path is laid** (John, 2026-11-27: "we
+   --  need to clear the obstacles that intersect with the paths", with a boulder standing on a laid
+   --  path at a zone's corner and a path being laid that runs into boulders).  A path was laid only
+   --  where the top of the ground is earth: a boulder, a tree or a stump on its strip was passed
+   --  over and the path counted as laid, and a bush stood on the path laid under it.  Now, of every
+   --  stretch's strip (its Path_Width_M, where it is no zone's):
+   --    a boulder   its stone is prised off it by the band, an extra task as the laying is (after
+   --                the laying: whoever has a place at the extra tasks and no metre to lay), block
+   --                by block from the top and from the outside in by one who stands on the ground
+   --                beside it, never a block with no open side, so that no pit is left (Source_At,
+   --                Stand_Beside: the stone-fetching there always was).  Only what stands on the
+   --                strip: the rest of the rock stands beside the path.  The stone goes where
+   --                fetched stone goes: to the square's walls while they want any, else to the
+   --                stores, and with no room there it is left lying.  A block column of rock that
+   --                nothing more can be prised off and that lies in the ground (level with earth or
+   --                path beside it, or with rock beside it that does) is the path's to lay: footpath
+   --                at that top, nothing under the turf beside it; so the floor left where a rock
+   --                is prised away from its ends inward is laid behind whoever prises, and stood on
+   --                for the next of it.  Not on the square's own path, whose walls and steps are
+   --                planned by the rock as it stands.
+   --    a tree      whose foot is on the strip is felled and taken out, stump and roots, as a tree
+   --                in a stockpile put down whole is (before the laying; an apple tree too, whatever
+   --                the standing order says); and the stump of one felled before.
+   --    a bush, leaves, a bough   over a block column of the strip, as far up as a serf needs under
+   --                them (Castle.Nav.Head_B), are cut when that column is laid (on the square's own
+   --                path too): never a cart's bed or a house's timber.  One cut takes the whole
+   --                bush, including branches over the verge and its gathering record.
+   --  Not cleared: a cart (a path through one is refused), a horse, a fence or a building (zoned
+   --  ground is no strip's), water and rock under it, rock too high to reach from any ground (more
+   --  than 1.75 m over where one can stand): that stays, and is not counted.
+   --  Path_Rocks_Left, Path_Trees_Left: the stretches with stone still to prise that someone could
+   --  stand by, and with a tree or a stump on them, as last read (with the stretch's metres, once a
+   --  second while it has any of either): each is a reason to turn to the band's building, and
+   --  keeps that stretch's ground in (Ground_Reach_M).
+   --  With the band's labour off nothing is cleared.  Build_Paths_Now (--paths-built) lays as it
+   --  did, clearing nothing: what it leaves standing is then the band's to clear.
+   --  Set_Path_Clear (False), --no-path-clear: a path laid round what stands on it, as before.
+   --  Not saved.
+   procedure Set_Path_Clear (On : Boolean);
+   function Path_Clear return Boolean;
+   function Path_Rocks_Left return Natural;
+   function Path_Trees_Left return Natural;
    procedure Build_Paths_Now (Backward : Boolean := False; Most : Natural := Natural'Last);
    --  Every stretch planned laid on the spot, as Build_Camp_Now builds the
    --  camp: for scripted starts (--paths-built) and the checks.  (Backward:
@@ -321,6 +811,71 @@ package Castle.Colony is
    --  And every block column a path laid From .. To would have to turn,
    --  piece by piece as Lay_Path would record it: for the line as it is
    --  drawn.  Nothing is changed.
+   procedure For_Path_Columns
+     (K : Positive; Visit : not null access procedure (X, Y, Zr, Metre : Integer; Class : Path_Class));
+   --  Every block column within stretch K's width, turned or not, and what it is to the path
+   --  (Path_Class, by the one test the laying goes by): for whoever counts what was ordered against
+   --  what was laid (colony_run --path-stats).  Zr: the row of its top (where
+   --  the stretch finds no ground, the top of the ground there is within 16 m of its line, -1:
+   --  none); Metre: which metre of the stretch, from its first end.  A column at a joint of two
+   --  stretches is within the width of both.  Nothing is changed.
+   procedure Path_Ends (K : Positive; A, B : out Vec3);     --  stretch K's two ends
+   --
+   --  **What of a line will not be laid, said before it is ordered** (2026-11-27; John: "as well as
+   --  preventing the player from pulling paths path terrain too steap that it wont draw on").  A
+   --  line was planned whole and the band then left out, with nothing said, every block column
+   --  whose top is bare rock, a boulder or a trunk, or whose ground lies out of the window its
+   --  stretch looks in.  Path_Stops (Class): a column of that class is never turned to footpath (a
+   --  boulder or a trunk stops a path only while the band does not clear them off a strip).
+   --  For_Line_Columns: every block column within the width of a line From .. To, piece by piece
+   --  as Lay_Path would record it, each once (a column at a joint by the piece it lies along),
+   --  with its class and the metre of the whole line it is in; a piece on ground that is not held
+   --  is not visited (it is taken on trust, as Lay_Path takes it).  Path_Line_Survey: the line's
+   --  metres, how many of them will have nothing laid (fewer than Path_Metre_Least of a metre's
+   --  block columns can be turned, are path already or are a zone's), the first of those and what
+   --  stops it there (the stopping column of that metre nearest the middle line, the first along
+   --  it).  Path_Stop_Said: "bare rock".  They read; nothing is changed.
+   Path_Metre_Least : constant := 1;
+   --  (a first value, his to tune: a metre with one block column that can be laid counts as laid;
+   --  a straight path has sixteen block columns in a metre, one aslant about twenty-three)
+   type Path_Stop is
+     (Not_Stopped, By_Rock, By_Standing, By_Built, By_Window, By_Water,
+      By_Zone, By_Lot, By_Cart, By_No_More, By_Laid);      --  (and what Lay_Path refuses a whole line for)
+   function Path_Stops (Class : Path_Class) return Boolean;
+   procedure For_Line_Columns
+     (From, To : Vec3; Visit : not null access procedure (X, Y, Zr, Metre : Integer; Class : Path_Class));
+   type Line_Survey is record
+      Metres       : Natural := 0;             --  whole metres of the line
+      Unlaid       : Natural := 0;             --  those with nothing that will be laid
+      First_Unlaid : Natural := 0;             --  the first of them from From (0: none)
+      Why          : Path_Stop := Not_Stopped; --  what stops the first of them
+   end record;
+   function Path_Line_Survey (From, To : Vec3) return Line_Survey;
+   function Path_Stop_Said (S : Path_Stop) return String;
+   --
+   --  **A pull is stopped where a path cannot be laid** (2026-11-27, the same words of his;
+   --  Castle.Actions.Path_Cut).  Path_Line_Reach (From, To), of a line that lies one of the eight
+   --  ways (as Path_Line_End makes it): the furthest end short of To, a whole number of blocks
+   --  along that way, that the line can be laid to, and what stops it there, together.  It can be
+   --  laid to an end when every metre of the line to it has something laid (Path_Line_Survey: the
+   --  first metre with nothing stops it) and Lay_Path would not refuse the line whole: no zone and
+   --  no cart on its middle line (housing with no hovel's lot on it gives way to the path tool's
+   --  line, Lay_Path_Through, and is no stop), something to lay on it read as one stretch, room
+   --  among the paths.  The end it gives is one Path_Line_End gives back (a crossing within a
+   --  metre draws an end to itself: such an end is stepped back from), so given its own end it
+   --  gives that end, not stopped: the line shown and the line ordered are one line.  To = From:
+   --  none of it can be laid.  It reads; nothing is changed.  Path_Stop_Words: what is said of a
+   --  stop, of a line stopped short ("bare rock ahead: a path is laid on earth") and of one none
+   --  of which can be laid ("bare rock here: a path is laid on earth, begin it beyond the rock").
+   --  Path_Not_Laid: the order's refusal when none of it can be (Path_Refusal says those words).
+   type Line_Reach is record
+      To    : Vec3 := (0.0, 0.0, 0.0);         --  the end the line can be laid to
+      Asked : Vec3 := (0.0, 0.0, 0.0);         --  the end as it was asked
+      Stop  : Path_Stop := Not_Stopped;        --  what stops it short of that
+   end record;
+   function Path_Line_Reach (From, To : Vec3) return Line_Reach;
+   function Path_Stop_Words (S : Path_Stop; None_Laid : Boolean) return String;
+   procedure Path_Not_Laid (S : Path_Stop);
    function Paths_Left_Key return Natural;
    --  Moves when what is still to lay does (a stretch planned, a metre
    --  laid, a stretch read from the ground again).
@@ -381,6 +936,380 @@ package Castle.Colony is
    --  saved: who the stockman and the carpenter are always was.
    procedure Name_Stockman (I : Positive; By : Actor := The_Player);
    procedure Name_Carpenter (I : Positive; By : Actor := The_Player);
+   --  **The stockhands** (John, 2026-11-28: "there are two stockhands that help the stockman at the
+   --  storehouse ... and use the carts to transfer resources from the stockpiles to the storehouse";
+   --  "Stockpiles can be marked for removal ... the stockhand will prioritize transportation of
+   --  resources from that stockpile").  Once the storehouse stands, up to Max_Hands of the porters
+   --  that are not its stockman are its stockhands, the best at portering first (Choose_Hands, once
+   --  a colony second; one stays a stockhand while it lives and is a porter).  A stockhand, with its
+   --  hands empty, before a porter's work: a load out of a stockpile the player has ordered
+   --  removed, to the stockyard's staging.  Then a porter's work, whatever the colony is short of
+   --  (it is a porter still: with every porter the storehouse's, somebody draws the water).  And
+   --  with nothing of that to fetch: the stockman's sorting, off the staging to where a thing
+   --  belongs (it puts things where the stockman may); then a load out of whichever stockpile's
+   --  place is nearest it, to the staging, while a staging place has room for it (Go_Haul; never a
+   --  whole deer).  So what the band leaves on a stockpile comes to the stockyard.  On foot: its horse and cart are the next
+   --  piece.  Name_Stockhand: member I a porter and a stockhand, by hand, for development (the last
+   --  named takes the second's place where both are had; the stockman so named is stockman no
+   --  more).  Set_Stockhands (False), --no-stockhands: none, as before.  Saved (blob 58: the switch
+   --  and who they are).  First values of mine: the order of its work, a load by hand as any
+   --  porter's.
+   Max_Hands : constant := 2;
+   procedure Set_Stockhands (On : Boolean);
+   function Stockhands return Boolean;
+   function Stockhand (K : Positive) return Natural;       --  the K-th (0: none; none until the storehouse stands)
+   procedure Name_Stockhand (I : Positive; By : Actor := The_Player);
+   function Stockhand_Named (I : Positive) return Boolean;
+   function Hauled return Natural;      --  loads a stockhand has set out with from a stockpile for the staging (a
+                                        --  measure, not saved)
+   --  **A stockhand's cart** (the same words of his: "use the carts to transfer resources from the
+   --  stockpiles to the storehouse", "stockhands unload their carts in the staging area too"; and
+   --  "they need a horse and a cart each, so all the conditions that makes that efficient need to be
+   --  accounted for").  A stockhand with its hands empty takes a cart out where a cart is worth it:
+   --  Haul_Cart_Least loads or more of a serf's lie on a stockpile put down whole (or the one
+   --  ordered removed, where that is asked), the stockyard was put down whole and has places on its
+   --  staging, a cart stands in the stable's yard with nothing in tow (the kit cart before the
+   --  lord's, the lord's only once its salt is out of it), a horse is out in the pen, it is not hungry
+   --  (2026-11-30: hungry it would load nothing at the stockpile), and it is
+   --  between the band's waking and three hours before its bed hour.  It fetches the horse, backs it
+   --  into the shafts as a cart is fetched for the stable (legs 21 to 24), and leads horse and cart
+   --  to the path beside the stockpile, at the middle of its front (legs 31, 32; where another
+   --  stockhand's cart holds that place, Stand_Step_M along the front where the front is long enough,
+   --  else that stockpile is not gone to).  There the cart
+   --  stands in its horse's shafts while it carries loads from the stockpile's places to the cart, the
+   --  nearest first, Cart_Loads of them at the most (leg 33); then to the path before the stockyard's
+   --  staging (34, 35), where it carries them from the cart to the staging's places (36), waiting
+   --  where none has room (Haul_Wait_S, and not when hungry or within the hour of its bed hour); then,
+   --  with another cart's worth lying on a stockpile and the day not far
+   --  gone, out again, else home: horse and cart to the cart's place in the stable's yard, the horse
+   --  out of its shafts and to its place in the pen, as ever (25 to 29).  A cart that comes home
+   --  with a load in it (no room on the staging for it while it could wait) is taken straight to the
+   --  staging by the next trip.  Fewer loads than a cart is worth are carried by hand, as before.
+   --  What is on a cart is in no place and in no hands: the colony's counts of its stores do not
+   --  have it until it is put down.  Set_Haul_Carts (False), --no-haul-carts: by hand alone.  Saved
+   --  (blob 59: the switch, what each cart holds, what each train is at).  First values of mine:
+   --  the four, the hours.  (The eight loads were his from 2026-11-29, "8 loads per cat sounds
+   --  reasonable", to 2026-12-09.)
+   --
+   --  **A cart takes sixteen loads** (John, 2026-12-09: "The cart will take 16 loads at a time. I don't
+   --  know what it's at now, but whatever it is, we need to increase it to 16").  Of a cart loaded at a
+   --  stockpile and of one loaded at the stockyard for a hovel alike (Step_Cart_Trip's Haul_Load is the
+   --  one place a load is put on a cart).  Set_Cart_Sixteen (False), --no-cart-sixteen: eight, as
+   --  before.  Not saved: what a cart holds is (a byte for its loads, two for each kind), and a cart
+   --  loaded past eight when the rule is put off goes on with what it has.
+   Cart_Loads_Was  : constant := 8;
+   Cart_Loads_Now  : constant := 16;
+   function Cart_Loads return Positive;
+   procedure Set_Cart_Sixteen (On : Boolean);
+   function Cart_Sixteen return Boolean;
+   Haul_Cart_Least : constant := 4;
+   Haul_Wait_S     : constant := 600.0;     --  colony seconds a cart waits at the staging for room (ten hours of the
+                                            --  game's clock), while its leader is not hungry or near its bed hour
+   Stand_Step_M    : constant := 6.5;       --  between two carts' places before one zone's front (a cart, its horse
+                                            --  and its leader, and room to turn about)
+   Turn_About_S    : constant := 6.0;       --  colony seconds a stockhand's horse and cart take to be turned about
+                                            --  where they stand
+   Turn_Back_M     : constant := 8.0;       --  how far along a way it is looked at for turning back past horse
+                                            --  and cart (Step_Cart_Trip's Leave_For)
+   procedure Set_Haul_Carts (On : Boolean);
+   function Haul_Carts return Boolean;
+   function Cart_Trips return Natural;          --  trips a stockhand has set out on with a cart (a measure, not saved)
+   function Cart_Hauled return Natural;         --  loads put on a cart at a stockpile (likewise)
+   function Cart_Most return Natural;           --  the most loads a cart has held at once (likewise)
+   --  **Clear of the pen** (his answer of 2026-11-29 to what he might take for a fault: "Yes I take those all
+   --  as faults that need fixed"; of them, the kit cart drawn into the stable's pen on its way out of the yard,
+   --  and turned about there).  A stockhand's horse is backed into the cart's shafts only a way whose ground,
+   --  every quarter metre from the end of its bed to where its leader stands as the horse is backed in, is
+   --  ground a cart goes over within two blocks of the last (a step its leader climbs), none of it (nor a
+   --  horse's breadth either side) the stable's pen or building.  The ground had been looked at every two
+   --  thirds of a metre from 1.66 m to 6.28 m, which stepped over the pen's fence from the yard's lane nearer
+   --  it, and ran past the end of the yard from its other lane's far place (where the horse and its leader
+   --  stand within it).  A cart that cannot be taken out so is let be ten hours of the game's clock (600 colony seconds) and the other taken
+   --  (a memo a cart); a cart come home is set down where its place is, or near, out of the pen and the
+   --  building.  Set_Clear_Of_Pen (False), --no-clear-of-pen: as before.  Saved (blob 60).
+   procedure Set_Clear_Of_Pen (On : Boolean);
+   function Clear_Of_Pen return Boolean;
+   function Tow_In_Pen return Float;
+   function Tow_S return Float;
+   function Tow_On_Path_S return Float;
+   --  (measures, not saved: colony seconds a cart has been in tow after the arrival since the program began, and
+   --  of them those its middle lay on a path's own ground: Set_Cart_Roads)
+   --  (a measure, not saved: colony seconds a cart in tow after the arrival has stood in a stable's pen or
+   --  building since the program began)
+   --  **A cart's own way** (the same answer of his; of the faults put to him, "the horse walks round the cart
+   --  when they turn about on the spot", and a cart in tow swinging 59 degrees in a step).  A stockhand's
+   --  horse and cart go out of the stable's yard, from place to place and home to it, and a cart drawn to the
+   --  stable from where it stands goes to the path before its yard, by a way found for a horse and cart
+   --  (Cart_Way): from where its leader stands, the way it faces, never turning sharper than a
+   --  circle of Way_Turn_R_M nor back on itself, over ground a cart goes over Way_Side_M either side of its
+   --  middle and no zone's but a stable's yard, and come to the metre behind a place facing along it: where
+   --  it would turn back, it goes on to where there is room and round, or on round by the paths.  Its leader
+   --  walks it as it is found (it is not found again on the way).  Where none is found, its leader's own way
+   --  and the turn about where it stands, as before (counted: Turned_On_Spot, No_Cart_Way).  A train come to
+   --  the metre behind its place from before it goes on straight to it, the place's way turned about.
+   --  Set_Cart_Ways (False), --no-cart-ways: its leader's own way and turned about where it stands, as before.
+   --  Saved (blob 60).  First values of mine: the 1.25 m circle, the quarter metre either side.
+   Way_Turn_R_M   : constant := 1.25;      --  the tightest circle a horse and cart are led round, metres
+   Way_Side_M     : constant := 0.25;      --  ground a cart goes over, this far either side of its middle
+   Way_Step_M     : constant := 0.5;       --  the search's step, straight on or round
+   Way_Cell_M     : constant := 0.5;       --  where its leader may be, by cells of this size
+   Way_Faces      : constant := 16;        --  and the way it faces, by sixteenths of a turn
+   Way_Near_M     : constant := 0.75;      --  a way ends this near where it goes (then on straight to it)
+   Way_Facing_Rad : constant := 0.61;      --  facing within this of the way asked for there (35 degrees)
+   Way_Margin_M   : constant := 15.0;      --  the ground searched: the box of the two ends and this round it
+   Way_Nodes      : constant := 40_000;    --  places tried at the most
+   Way_Cells_Most : constant := 320;       --  a box of more cells along a side is not searched (160 m)
+   --  Probe a loaded route using the same turn, wheel and clearance
+   --  tests as a working train. The route follows its leader.
+   --  Last_On_Foot allows a house delivery to stop at a wide paved
+   --  landing. Ordinary probes and hauls must still reach the goal.
+   --  Camp_Team excludes the draft and its bed from the additional
+   --  check of unzoned freight and tethered horses at camp.
+   Door_Walk_M : constant := 40.0;
+   procedure Cart_Way (From, Facing, To, To_Facing : Vec3; R : in out Castle.Nav.Route; Found : out Boolean;
+                       Last_On_Foot : Boolean := False; Camp_Team : Natural := 0);
+   procedure Set_Cart_Ways (On : Boolean);
+   function Cart_Ways return Boolean;
+   --  A stockhand needs a route for both wheels before collecting a
+   --  horse. The comparison switch restores the old narrow search.
+   procedure Set_Cart_Tracks (On : Boolean);
+   function Cart_Tracks return Boolean;
+   --  **A cart keeps to a road** (2026-12-09; mine, with his road of that day: "a road that's 2 meters wide to
+   --  connect the square to faraway stockpiles").  A way of a cart's own was the shortest a cart can take: with
+   --  a road laid out to a far stockpile the stockhand led horse and cart along it or just beside it, as the
+   --  search's cells fell (on the road for 34 to 45 of some 63 seconds a leg, up to a metre off it).  Now the
+   --  search tries first, of the places as far along, the one that is on a path's own ground: each place is
+   --  reckoned Road_Pull_K times as much further as it lies off a road (nought with the whole of the bed's
+   --  breadth on path; the nearest path's ground looked for Road_Reach_M round it; not beside a stable:
+   --  By_Stable).  So a cart keeps to a road that runs its way.  **What it costs**: the way found is the
+   --  shortest no more.  A place the search has come to by the road is not looked at again by a shorter way
+   --  over the grass, and a cart goes round by a path where it cut across: on the layout the road was first
+   --  tried on, a trip to the stockpile by the square was 78 s in tow where it was 59, and in each of three
+   --  pairs of runs of 41 days fewer trips were begun with the rule than without (9 for 13, 10 for 12, 4
+   --  for 6; the loads 121 for 150, 133 for 135, 33 for 41).  Nobody goes faster for it.
+   --  Set_Cart_Roads (False), --no-cart-roads: a way chosen by its length alone, as before.  Saved with the
+   --  colony since blob 70 (a way found after a load is found as one before it was); Reset leaves it as the
+   --  program has it.  Mine, with his road; first values of mine.
+   Road_Pull_K     : constant := 1.0;
+   Road_Reach_M    : constant := 3.0;
+   Road_Field_Cost : constant := 1.0;  --  extra cost per metre pulled over rough ground
+   procedure Set_Cart_Roads (On : Boolean);
+   function Cart_Roads return Boolean;
+   --  **A horse backed into a cart's shafts, and its leader, stand on the ground before them** (a fault
+   --  mended on 2026-12-12; his "Serfs in the air is a fault").  As a stockhand's horse was backed into the
+   --  shafts of a cart, it and its leader were put before the cart on the cart's own level: on a slope
+   --  that is under the ground uphill of the cart and in the air downhill.  The cart's own way was then
+   --  searched from that height, and where the ground stood more than two blocks over it no first step
+   --  could be taken: "none found" (once in the 41 days of tools/road.sh's game, at a cart set down with
+   --  its shafts up a slope of five blocks in four and a half metres, once the path before a door was cut
+   --  to one row and the game took another course; found by that script, 2026-12-12).  Now each is put on
+   --  the ground's top where it comes to stand, looked for from the cart's level.
+   --  Set_Shafts_Ground (False), --no-shafts-ground: on the cart's own level, as before.  Not saved.
+   procedure Set_Shafts_Ground (On : Boolean);
+   function Shafts_Ground return Boolean;
+   --  **Eight ways for a cart's shafts** (the same answer of his; of the faults put to him, "beside the 45
+   --  degree square the lord's cart never gets into the stable", as on `main`).  A cart to be drawn by a horse
+   --  (into the stable, or out of its yard by a stockhand) has its shafts turned one of the four ways along the
+   --  grid where there is room before it for the horse and its leader (Go_Stable_Cart), else one of the four an
+   --  eighth of a turn off them (of a stockhand's cart standing aslant, the four along the grid).  Set_Eight_Ways
+   --  (False), --no-eight-ways: the four alone, as before.  Saved (blob 60).
+   procedure Set_Eight_Ways (On : Boolean);
+   function Eight_Ways return Boolean;
+   --  **A cart's bed and its horse clear** (the same answer of his; of the faults put to him, the kit cart
+   --  drawn into the stable's pen).  A cart in tow goes where its leader went, its middle Cart_Back_M behind,
+   --  its bed pointing at the way 1.4 m on: round a turn its back swings out as much as a metre past the way,
+   --  and its front in; its horse likewise, less.  A way of a cart's own was looked at a quarter metre either
+   --  side of where its leader goes, and the two carts' first way into the played game's stable took a bed
+   --  half a metre over the corner of its building, and others a bed or a horse over the pen's fence, up to
+   --  three quarters of a metre.  Now each place the search tries is looked at where the cart's bed and its
+   --  horse would then lie (Bed_Half_L_M by Bed_Half_W_M, Horse_Half_L_M by Horse_Half_W_M, as Step_Trains
+   --  puts them behind their leader), none of it a stable's pen or building; while bed or horse are still on
+   --  the way they came by, they lie where they are, and are not looked at.
+   --  Set_Bed_Clear (False), --no-bed-clear: the quarter metre either side of its leader alone, as before.
+   --  Saved (blob 61: 60 is as 5f6e002 saved it, whose build was his for two hours).  First values of mine: the
+   --  bed and the horse as they are drawn.
+   Bed_Half_L_M   : constant := 0.95;      --  a cart's bed: half its length, and half its breadth
+   Bed_Half_W_M   : constant := 0.45;
+   Horse_Half_L_M : constant := 0.75;      --  a horse in a cart's shafts, likewise
+   Horse_Half_W_M : constant := 0.25;
+   procedure Set_Bed_Clear (On : Boolean);
+   --  --earth-loads replays the old basket and stockpile rules. This
+   --  comparison setting must also be given when loading such a run.
+   procedure Set_Earth_Loads (On : Boolean);
+   function Earth_Loads return Boolean;
+
+   --  With --earth-loads only.
+   --  **Earth for a hollow is tipped before its carrier leaves off** (2026-12-09; found on the square of
+   --  fifteen metres, whose floor has more to fill: at the tests' square at 45 degrees three of the band
+   --  stood a week with earth in their hands, starving, a few metres from the hollow it was for).  Whoever
+   --  is very hungry with food to be had, or due in bed, leaves off what it is doing at once; a load in
+   --  its arms it takes where it was going first, and for earth that is a hollow of the camp's floor; and
+   --  on its way there it was very hungry still, and left off again, every step of the clock, without
+   --  taking one of its own.  A load of stone for the square's wall and one for the stable were let by
+   --  for that reason long since ("left off, it would be taken up again the same moment, all night"); so
+   --  now is earth on its way to a hollow: it is tipped there, and then its carrier eats.
+   --  Set_Floor_Load (False), --no-floor-load: as before.  Not saved.
+   procedure Set_Floor_Load (On : Boolean);
+   function Floor_Load return Boolean;
+   --  **Nobody shut in by a cart set down** (2026-12-06; found when the day's two rules moved who stood
+   --  where: in the tests' colony on a square at 45 degrees a hunter stood in the stable's yard, a metre
+   --  under the land beside it, when a cart's bed was set down along the yard's edge; the bed stands three
+   --  rows over the ground and the bank four, the walking map climbs two, and the half metre between the
+   --  two was all the ground she had: she starved there, 22 hourly lines of it in two and a half days).
+   --  A bed is real blocks, so whoever it closes in is closed in for good.  At the colony's next step
+   --  after a bed is laid, whoever is within Bed_Free_M of its middle and has no way to the stake from
+   --  where it is (the plan finds none, its search not cut short) is stood on the nearest ground that
+   --  has one.  As a house's ground, a levelled stable and a stable that stands already do for whoever
+   --  they close over (Stand_On_Fill, Stand_On_Level, Stable_Stands).
+   --  Set_Bed_Free (False), --no-bed-free: as before.  Not saved.  Bed_Freed: how many it has moved.
+   Bed_Free_M : constant := 4.0;
+   procedure Set_Bed_Free (On : Boolean);
+   function Bed_Free return Boolean;
+   function Bed_Freed return Natural;
+   function Bed_Clear return Boolean;
+   function Bed_In_Pen return Float;
+   --  (a measure, not saved: colony seconds the bed or the horse of a cart in tow after the arrival has lain
+   --  over a stable's pen or building since the program began; Tow_In_Pen counts the cart's middle alone)
+   --  **Turned about at the end of the path** (his words of 2026-11-29, evening, of a cart come to a hovel's
+   --  door on a housing path that ends: "just have the cart turn around at the end of the path, don't change how
+   --  the housing is laid out just to make a place to turn the horse cart around").  Where no way of a cart's
+   --  own is found from where horse and cart stand to where they go next, horse and cart go on, the way they
+   --  face, to the end of the path they stand on (Path_End_Ahead) and come back to two metres short of it facing
+   --  back, by a way of a cart's own, turning about where the ground there lets them (past the path's end); on
+   --  no path's line, round to where they stand, facing back; then on from there (leg 38).  None found so: as
+   --  before, the turn about where they stand.  Set_End_Turns (False), --no-end-turns: as before.  Saved
+   --  (blob 62).
+   procedure Set_End_Turns (On : Boolean);
+   function End_Turns return Boolean;
+   function End_Turns_Made return Natural;   --  (a measure, not saved)
+   --  **Turned about by hand** (his words of 2026-11-30, on the turn at the end of the path: "just have then
+   --  unhook the cart and the horse and just turn them around").  Where no way of a cart's own is found from
+   --  where horse and cart stand to where they go next, and the way there is the shorter from before the cart
+   --  turned about, they are turned about where they stand, the horse out of the shafts: its leader takes the
+   --  horse out of them (Unhitch_S; leg 45), leads it on out of them Lead_Out_M, round, and back past the cart
+   --  Hand_Pass_M to its side, to stand behind it facing back (46); goes back past horse and cart to the end of
+   --  the shafts (47) and swings the cart round by them, walking round with them Hand_Swing_M from its middle,
+   --  about a point to the side, the nearest of Hand_Offs that has room (48); goes round the horse to its head (49), backs it into the shafts
+   --  (Back_In_S) and puts it to (Unhitch_S; 50); then on, by a way of a cart's own where one is found, else by
+   --  its own.  So too where its leader's own way turns back on itself (where horse and cart were turned about
+   --  where they stood).  All of it on the side of the cart where there is room (ground a horse and its leader
+   --  walk on along their ways; at every fifteen degrees of its swing, ground no more than half a metre over
+   --  the cart's own under its bed and nothing over that, and nothing standing on the ground under its shafts,
+   --  which rest on it or are held over it); where neither side has it, on along the path they stand on, the way
+   --  they face, by a way of a cart's own to the first place within Room_Ahead_M (every metre) where a cart
+   --  standing along the path has it, and by hand there (leg 39); none: as before, the turn at the end of the
+   --  path, else the turn about where they stand.  (Drawn: the shafts of a cart let down resting on the ground
+   --  under their ends, and held at its leader's hands' height over it while it swings the cart round.)  Where the way on is the shorter as they face, no turn: on by its leader's own way, as before
+   --  with the turn at the end of the path off (with it on they turned about there all the same).
+   --  Set_Hand_Turns (False), --no-hand-turns: as before.  Saved (blob 63: the switch, and the side each train
+   --  turns on).  First values of mine: the seconds and metres below.
+   Unhitch_S    : constant := 3.0;       --  colony seconds to take a horse out of a cart's shafts, or put it to
+   Lead_Out_M   : constant := 1.2;       --  the horse led on out of its shafts so far before it is led round
+   Hand_Pass_M  : constant := 1.3;       --  its way back past the cart, so far to the side of the cart's middle line
+   Hand_Swing_M : constant := 2.6;       --  its leader walks round with the end of the shafts so far from the
+                                         --  cart's middle (the shafts' bar is 2.2 m from it),
+   Room_Ahead_M : constant := 12;        --  metres on along the path looked at for room to turn by hand
+   type Hand_Off_List is array (1 .. 3) of Float;
+   Hand_Offs    : constant Hand_Off_List := [0.4, 0.7, 1.0];
+                                         --  about a point so far to the turn's side of its middle, so that the
+                                         --  bed's end keeps off the other side (the cart comes to stand twice as far
+                                         --  over: before a hovel's door its eave can be three quarters of a metre
+                                         --  from the cart's middle line, and takes the third)
+   procedure Set_Hand_Turns (On : Boolean);
+   function Hand_Turns return Boolean;
+   function Hand_Turns_Made return Natural;   --  (measures, not saved: turns about by hand begun, turns about
+   function Hand_No_Room return Natural;      --  that found no room for one, and colony seconds a cart swung by
+   function Hand_Over return Float;           --  hand had its bed or its shafts over ground a cart does not go over,
+   function Hand_Room_Ahead_Made return Natural;  --  and times drawn on along the path to where there was room)
+   --  Otherwise possible turns declined for a stone ring or a store.
+   function Hand_Fires return Natural;
+   function Hand_Stocks return Natural;
+   --  **Drawn on again** (found 2026-12-01, measuring his "hunger buffer": in tools/deliveries.sh's run with it, a
+   --  cart drawn on two metres to a place found to have room came to stand 0.57 m further on, where there was
+   --  none, and was taken on to the end of the path and turned about there, as before the turn by hand).  Where a
+   --  cart drawn on to room for a turn by hand finds none where it comes to stand, it is drawn on again from there,
+   --  the same way (once more for each place found and not had; never past the path's end and two metres).
+   --  Set_Room_Again (False), --no-room-again: the turn at the end of the path, as before.  Not saved.
+   procedure Set_Room_Again (On : Boolean);
+   function Room_Again return Boolean;
+   --  **Taking goods out: a stockhand's cart delivers to a hovel being built** (his design of 2026-11-28, its
+   --  fifth step: "one of the stockhands will use a cart to load and deliver resources to build sites from the
+   --  stockyard"; his "Go" of 2026-11-29 to the three ways put to him; that evening, of where a cart turns at a
+   --  hovel on a housing path that ends: the turn about at the end of the path, above).  Once the storehouse
+   --  stands, its first stockhand, not hungry (hungry it would load nothing there), before collecting from the
+   --  stockpiles, takes a cart to the stockyard's place and loads it from the stockyard's places with what a
+   --  hovel being built is short of (wood, straw, stone: no
+   --  more of each than it still takes and building may take, Free_For_Building), of the hovels short of
+   --  Deliver_Least loads or more of what the stockyard holds the one nearest the stockyard's place; draws it to
+   --  the path before the hovel's door and carries the loads to its door, where they are its site's as a
+   --  builder's are (Bring_To_House); then back to the stockyard for another, or for a load off a stockpile, or
+   --  home; what the hovel no longer takes goes back to the staging.  A second stockhand delivers nothing.
+   --  What is on a cart for a hovel is counted with what it has got (House_Short), so that its builder
+   --  fetches none of it.  Set_Deliveries (False), --no-deliveries: none, as before.  Saved (blob 62).  First
+   --  value of mine: four loads before a cart goes.
+   Deliver_Least : constant := 4;
+   procedure Set_Deliveries (On : Boolean);
+   function Deliveries return Boolean;
+   --  **Local construction first** (his words of 2026-12-09: "when a load's being brought back from the
+   --  stockyard or from the lumber yard, so the serfs coming back from the lumber yard, they will deliver the
+   --  load that they have to local construction first to meet the needs of local construction, and then
+   --  deposit the surplus at the stockyard.  And if there's no demand for delivery then to a construction
+   --  site, then it will get delivered to the stockyard"; his document since 0.17, the supply chain's sixth
+   --  step, whose actor is the stock hands: "A load brought back from a camp goes first to local construction
+   --  that needs it; the surplus, and all of it when no site asks, is put down at the stockyard").  A
+   --  stockhand's cart loaded at a stockpile designated for a purpose (a lumber yard: a camp) goes first to
+   --  the hovel being built nearest the cart that is short of something on it (wood, straw, stone:
+   --  House_Short), no other cart's, and puts down there what it takes, as a delivery from the stockyard puts
+   --  its loads down (Deliver_Unload); the rest goes on to the staging, as before; with no such hovel, all of
+   --  it.  Mine: any hovel being built is local construction (in the played layout every lot lies past the
+   --  staging as seen from the yard), one a trip; a load carried on foot is not this (the document's actor
+   --  is the stock hands).  Set_Local_First (False), --no-local-first: all of it to the staging, as before.
+   --  Not saved (a trip turned so is saved as a delivery is).
+   procedure Set_Local_First (On : Boolean);
+   function Local_First return Boolean;
+   function Local_Firsts return Natural;      --  (a measure, not saved: trips from a camp that turned to a hovel)
+   --  **A door's drop on its landing** (a fault found on 2026-12-11: a late line's last hovel waited six days
+   --  for its straw with 85 in the stores).  Where loads are put down before a hovel's door (a block out from
+   --  its front wall, on its landing) was the walking map's highest floor there; a log of the hovel's frame
+   --  standing in the next block column, in the same half metre, has a floor on it three metres up, and
+   --  neither a cart's unloading nor a stockman's carry found a way to it: the load went back to the staging,
+   --  and the builder, waiting for the cart that kept coming, waited day after day.  Where the walking map has
+   --  more than one floor there, the drop is at the one nearest the landing's level (the idiom of the
+   --  conventions' 2026-11-22: the floor nearest a height known to be the ground's); with one floor, as
+   --  before.  Set_Drop_Floor (False), --no-drop-floor: the highest floor, as before.  Not saved.
+   procedure Set_Drop_Floor (On : Boolean);
+   function Drop_Floor return Boolean;
+   --  **Nobody stands in the air** (2026-12-12; John, of the count of those standing at a stockpile's cut
+   --  with nothing under them: "Serfs in the air is a fault").  A cell of the walking map is four block
+   --  columns, half a metre square, and has a floor where two of them stand on ground: the other two may be
+   --  a hole of any depth, "stepped over".  One who stops in such a cell over a column that is the hole
+   --  stands with nothing under its feet (the drawn figure stands on its own column's ground where that is
+   --  within a metre, at the foot of the bank it is on, and in the air where it is deeper).  At the end of
+   --  the step of one that did not move in it, out of doors, not leading a horse or a cart nor being led in,
+   --  not at a ladder or a roof, with no ground in the three rows under its feet in its own block column: it
+   --  is stood on the middle of the nearest of the eight block columns round its own that bears it (ground
+   --  in the row under its feet, a serf's height of room over it, in a cell with a floor at that row, not
+   --  round a wall's corner): half a metre aside at the most, at the same height.  With none it is let be.
+   --  Of those standing only: one walking along a rim still passes over the hole's corner.
+   --  Set_Feet_Down (False), --no-feet-down: left where it stopped, as before.  Not saved.
+   procedure Set_Feet_Down (On : Boolean);
+   function Feet_Down_Rule return Boolean;
+   function Feet_Stood_Down return Natural;    --  (a measure, not saved: how often one was stood so)
+   function Door_Handoffs return Natural;     --  carts parked short for a final walk, not saved
+   function Door_Drops_Failed return Natural;  --  (a measure, not saved: a cart's unloadings and a stockman's carries
+                                               --  to a hovel's door that found no way to its drop)
+   function Drop_At (K : Positive) return Vec3;   --  where loads for house K are put down (K in 1 .. House_Count)
+   function Deliver_Trips return Natural;      --  (measures, not saved: trips set out on to deliver, and loads
+   function Delivered return Natural;          --  put down at a hovel's door)
+   --  (The builders there helping to unload a cart at a hovel's door, his "Builders can help unload at the sites" of
+   --  2026-11-28, was built on 2026-12-01 (blob 66), put off that afternoon on his words ("let's make this simple,
+   --  don't have the builders help unload, it was a nice idea, it's impracticle") and taken out of the code on his
+   --  "just remove it" of 2026-12-04: the stockhand unloads alone.  A save of blobs 66 to 68 with a builder at it
+   --  loads with that builder idle, what it holds for the staging: Load.  The code: git, ffa1970.)
+   function Cart_Ways_Found return Natural;   --  (measures, not saved: legs a horse and cart went by a way of
+   function No_Cart_Way return Natural;       --  a cart's own, legs none was found for, times turned about where
+   function Turned_On_Spot return Natural;    --  they stood, and times come to a place from before it)
+   function Stood_Flipped return Natural;
    function Stockman_Named (I : Positive) return Boolean;
    function Carpenter_Named (I : Positive) return Boolean;
    --  Member I is the stockman (the carpenter), or is the one named to be
@@ -448,6 +1377,29 @@ package Castle.Colony is
    procedure Set_Paths_Meet (On : Boolean);
    function Paths_Meet return Boolean;
    function Path_Columns_Stepped return Natural;   --  blocks cut off or put under a path so (a measure, not saved)
+   --  **Of two paths that run side by side one leads, and the other is laid at its row** (2026-12-13; the rule
+   --  set of 2026-12-12, rule 6; John, 2026-12-09: "the paths connect together along their length";
+   --  2026-12-12: "pathways that run together ... built in a way that meshes").  A metre of path is brought to
+   --  its own line, each path by itself (above), and the square's own path to its floor's level or left as
+   --  its ground lies.  Counted first (colony_run --join-stats over the gate's site scripts, 514 runs): two
+   --  ordinary paths side by side lie a block apart on one pair of block columns in sixty straight across the
+   --  join, as level as a path lies across itself; **a path beside the square's own path on one pair in six**,
+   --  and two blocks apart on one in fifty-six.
+   --  The rule: of two stretches that run side by side **one leads for its whole length, chosen by nothing
+   --  that the order of laying can change**: the square's own path, which is never moved to meet another;
+   --  between two others the one ordered first.  The other's quarter metre straight across from a block
+   --  column of the leader is laid at that column's row: its top where it is laid, and where it is still to
+   --  lay the row its own laying would lay it at now (asked of Lay_Metre itself, as Path_Row_To_Be asks).  **It
+   --  is the step of a block between two lanes that is closed**: a quarter metre follows where the leader's
+   --  row lies Join_Step_B off its own line at the most, and whole or not at all (every block column of it
+   --  within Path_Level_B of that row).  Two blocks or more apart there is a bank between the two, and each
+   --  keeps its line: tried without that limit at the tests' square at 45 degrees, where the square's own path
+   --  lies at its floor's level two blocks under the path beside it, the upper lane was a ragged shelf with a
+   --  ridge of earth between the two.  The leader never asks the other.
+   --  Set_Join_Level (False), --no-join-level: each by its own line, as before.  Not saved.
+   Join_Step_B : constant := 1;
+   procedure Set_Join_Level (On : Boolean);
+   function Join_Level return Boolean;
    --  **A door's way meets its path as it lies** (the same message: "we
    --  have blocks that aren't knocked down").  A hovel's way out is planned
    --  when the hovel is placed, against the ground where it will meet its
@@ -466,7 +1418,43 @@ package Castle.Colony is
    --  before.  Not saved.
    procedure Set_Door_Meet (On : Boolean);
    function Door_Meet return Boolean;
+   --  Keep an intact graded approach where the street meets its last tread.
+   procedure Set_Door_Treads (On : Boolean);
+   function Door_Treads return Boolean;
+   --  The landing crew refits the neighbouring retaining walls. These
+   --  measures count individual blocks since reset. Neither is saved.
+   procedure Set_Landing_Walls (On : Boolean);
+   function Landing_Walls return Boolean;
+   function Landing_Blocks_Lifted return Natural;
+   function Landing_Blocks_Laid return Natural;
    function Door_Columns_Remade return Natural;    --  columns of doors' ways made again so (a measure, not saved)
+   --  **Where a stair lands** (a count, read from the ground, for the rule set of 2026-12-12; John: "if a
+   --  pathway rises .25m in front of a stair then the stair is uneven the landing need to be level").  Every
+   --  way from a house's door to its path whose path is laid before all of its width (a hovel's, the
+   --  storehouse's), and every stair of the square: Ways; those of them with a stair, the path more than a
+   --  block off the floor: Stairs; and those whose path does not lie at one row across the way's width, a
+   --  way's and a stair's: Uneven, Uneven_Stairs (Most: the most blocks between the path's lowest and its
+   --  highest before one).  First_X, First_Y: where the first uneven one meets its path.
+   --  **A stair's landing is level** (the rule set of 2026-12-12, rule 5: "the landing need to be level").
+   --  A path is laid to its own line and steps a block wherever the land does; a way from a door is made a
+   --  block column at a time to the path's top beyond its end.  Where the path stepped within the way's
+   --  width half the stair had a step more than the other half.  Now the path's own block columns before a
+   --  way (across its width, a path's width out) are brought to one row, the lowest any of them lies at:
+   --  cut, never filled, by no more than Path_Level_B, through earth alone; never the square's own path.
+   --  Made when the way is made to its path (its ground ready, its house standing) and when a metre is laid
+   --  before it; the path beyond it is stepped to it, and a seam's stepping does not move it after.
+   --  Set_Stair_Landing (False), --no-stair-landing: the path as it lies, as before.  Not saved.
+   procedure Set_Stair_Landing (On : Boolean);
+   function Stair_Landing return Boolean;
+   function Landing_Columns_Cut return Natural;    --  (a measure, not saved)
+   type Landing_Count is record
+      Ways, Stairs : Natural := 0;
+      Uneven, Uneven_Stairs : Natural := 0;
+      Most : Natural := 0;
+      Square_Stairs, Square_Uneven : Natural := 0;      --  (of them: the square's)
+      First_X, First_Y : Float := 0.0;
+   end record;
+   function Stair_Landings return Landing_Count;
    Path_Level_Span_B : constant := 4;    --  and the line smoothed over a metre before and a metre behind
    procedure Set_Stretches (On : Boolean);
    --  On (the default): a path is laid a stretch to a serf, as above.  Off:
@@ -483,6 +1471,41 @@ package Castle.Colony is
    function Path_End (K : Positive; Second : Boolean) return Vec3;
    function Near_Path (X, Y, Within_M : Float) return Boolean;
    function On_Path (X, Y : Float) return Boolean;   --  that ground is a path's own
+   --  **A laid path is taken** (John, 2026-12-05: "serfs walk along a pathway to get to the forest to cut
+   --  it down instead of taking the path, they take a direct route to the stockpile instead"; read: the
+   --  band is to take a laid path where it runs the way they are going).  The band's ways are chosen with
+   --  a footpath's going reckoned Path_Pull_X times as fast again as it is walked (Castle.Nav.Set_Path_Pull:
+   --  the spec there has the sum, and what it costs the search): a path half as long again as the straight
+   --  way over turf is now the way taken.  Nobody walks faster for it; a herd's way is as it was.  First
+   --  value of mine: his to tune.  Set_Path_Pull (False), --no-path-pull: a way chosen by its time alone,
+   --  as before.  Not saved: the walking map is told at every step of the colony.
+   Path_Pull_X : constant := 1.5;
+   procedure Set_Path_Pull (On : Boolean);
+   function Path_Pull return Boolean;
+   --  **A path no zone is attached to is taken away** (John, 2026-11-28:
+   --  "pathways not attached to zones can be marked for removal").
+   --  Remove_Path (X, Y): the stretch whose strip that ground is on, and
+   --  with it the stretches that carry on from it end to end in a line, each
+   --  way as far as one a zone is attached to (which stays, with what lies
+   --  beyond it).  A zone is attached to a stretch where its ground lies
+   --  alongside it, within a block of its edge (not beyond its end: a path
+   --  that branches from a path a zone fronts on is not that zone's).  The
+   --  path round the square the colony was founded on is never taken away.
+   --  They are gone at once: out of the list (the stretches after them
+   --  renumbered, and whoever had one of them to lay told so: it thinks
+   --  again), what of them was still to lay never laid, and what was laid
+   --  turned back to bare earth where it is no other path's and no zone's,
+   --  on ground that is in (nobody digs it; the ground keeps the level it
+   --  was laid at, its steps and its stone).  Stretches: how many were taken
+   --  (0: none, and Path_Removal_Refusal says why); Metres: their length.
+   --  Nothing new is saved: the list is the shorter.  For_Path_Removal: the
+   --  block columns of the stretches a Remove_Path there would take, each
+   --  with the row of its top (-1: none found), for whoever shows it before
+   --  it is ordered; nothing is changed.
+   procedure Remove_Path (X, Y : Float; Stretches : out Natural; Metres : out Natural);
+   function Path_Removal_Refusal return String;   --  why the last Remove_Path took nothing ("" if it took some)
+   procedure For_Path_Removal (X, Y : Float; Visit : not null access procedure (Bx, By, Zr : Integer));
+   function Paths_Removed return Natural;         --  stretches taken away by Remove_Path (a measure, not saved)
 
    ------------------------------------------------------- stockpiles
 
@@ -501,7 +1524,12 @@ package Castle.Colony is
    --  metre square, and nothing is moved under a place nothing is put on.
    --  Not the stockyard's (its ground is levelled whole with its
    --  storehouse's), nor under a tree's foot, through water or under the
-   --  cart.  The earth is the turf's, as a path's hollow is.
+   --  cart.  The earth is the turf's, as a path's hollow is.  **This, each
+   --  place by itself and Place_Level_B at the most, is the stockpile with
+   --  --no-pile-flat**: by default since the night of 2026-12-11 all a
+   --  stockpile's ground is brought to one level as it is put down, as far
+   --  as Flat_Most_B, its places used or not (Set_Pile_Flat; "A stockpile
+   --  is one level", below, says what Level_Places does then).
    --  Set_Place_Level (False), --no-place-level: as before.  Not saved.
    Place_Level_B : constant := 3;
    procedure Set_Place_Level (On : Boolean);
@@ -709,9 +1737,217 @@ package Castle.Colony is
    procedure Remove_Stockpile (Z : Positive; On : Boolean := True);
    function Removal_Refusal return String;       --  why the last Remove_Stockpile was refused ("" if it was not)
    function Stockpiles_Removed return Natural;   --  gone so, all told (a measure, not saved)
+   --  **A stockpile designated for a purpose** (John, 2026-12-09: "The stockpiles are going to become
+   --  purpose designated stockpiles.  So the stockpiles will be built next to a forest.  The player
+   --  can designate as a lumber yard, where the serfs will build a little campfire there, because the
+   --  lumber yard is going to become like a lumber camp"; his document since 0.17: "Next to a forest
+   --  the player can designate it a lumber yard").  Designate_Stockpile (Z, Lumber_Yard): stockpile Z
+   --  is a lumber yard from then on.  Refused for anything but a stockpile that stands (not the
+   --  stockyard, not one ordered removed), and unless it lies next to a forest: Yard_Wood_Trees
+   --  standing trees or more within Yard_Wood_M of the box round its ground (Trees_Beside; apple
+   --  trees, which grow alone in the open, are not counted; both figures are first values of mine:
+   --  a forest stands a tree to almost every four metres, open land has one now and then).  A tree
+   --  is counted from the generator's own list less those the band's index says are down, in a stack
+   --  looked through with its ground in, whose trunk is gone: a wood whose ground is not in yet counts
+   --  as it stands (the index alone takes a tree indexed while its stack was out as down for good).  Designate_Stockpile (Z, No_Purpose): a stockpile
+   --  like any other again.  Designation limits new loads to the node's goods. Existing goods and
+   --  incoming reservations stay put. A farmstead keeps seed out of routine cart
+   --  collections. Porters share it with farms short of seed. Later, his:
+   --  a fishing camp next to a stream, a mining camp next to a mine.  Set_Pile_Purpose (False),
+   --  --no-pile-purpose: no stockpile is designated (the order is refused and no menu offers it; one
+   --  designated before stays so, and can be made a stockpile like any other again).  The
+   --  designation and the switch are saved (blob 71).
+   type Pile_Purpose is (No_Purpose, Lumber_Yard, Farmstead, Orchard, Hunting_Lodge);
+   --  Read the same ground before and after an order. An undisturbed
+   --  clearing needs a scout before there can be a target.
+   function Hunt_At (Z : Positive) return Castle.Hunting_Grounds.Report;
+   function Lodge_Orders return Boolean;
+   type Hunt_Phase is (Off_Hunt, Visiting_Lodge, Scouting, In_Pursuit, Bow_Drawn,
+                       Fetching_Kill, Lifting_Kill, Taking_Home, Dressing_Kill);
+   type Hunt_View is record
+      Phase : Hunt_Phase := Off_Hunt;
+      Lodge, Clearing, Target, Prize, Receiver : Natural := 0;
+   end record;
+   --  The active assignment only. A carcass may have changed hands.
+   function Hunt_Of (I : Positive) return Hunt_View;
+   --  An orchard tends standing fruit trees within three eight-metre
+   --  spacings of the lot. Two orchards never count the same tree.
+   Orchard_Reach_M : constant := 24.0;
+   type Orchard_View is record
+      Standing, Ripe, Picking, Young, Set_Out : Natural := 0;
+      In_Season, Has_Room : Boolean := False;
+   end record;
+   function Orchard_At (Z : Positive) return Orchard_View;
+
+   --  Two empty places for a bench, two to stand before it. Skeps are
+   --  filled in order, so the first Occupied openings have traffic.
+   type Apiary_View is record
+      Ordered, Built, Flying : Boolean := False;
+      X, Y, Z, Yaw : Float := 0.0;
+      Skeps, Occupied : Natural := 0;
+      Weaving, Raising : Float := 0.0;
+      Selected, Keeper, Cut, Missing : Natural := 0;
+      Swarm : Boolean := False;
+      Branch : Vec3 := (0.0, 0.0, 0.0);
+      Tilt : Float := 0.0;
+   end record;
+   --  **A farmstead's granary**, the first tier of the design's: a raised crib of posts and planks under thatch
+   --  (Castle.Buildings.Granary_Design).  Ordered at a farmstead put down whole; it stands on the farmstead's
+   --  own level places, three by two inside its walls and the row round them, toward the back of the lot with
+   --  its hatch toward the front path.  Nothing is built on the order: the places are closed, whoever builds
+   --  carries off what lies there and raises it from the ground outside, from its posts to its thatch.
+   --  Once it stands the places within it are its own (Crib, the last Fitting): one for seed grain, one for
+   --  vegetable seed, four for grain.  Nobody goes in: whoever stores or fetches there stands on the ground
+   --  before the hatch and reaches through it.  The farm's harvest goes into it first, and a porter carries in
+   --  what of it lies out on the lot; the stockhands leave it there, for the pot and the next sowing.
+   --  Ordered down, its places are shut, whoever is to take it down carries out what it holds first, and it
+   --  comes down as it went up.  One of which nothing is laid yet is given up at once.  The order can be taken
+   --  back.  Its stockpile ordered removed orders it down, and goes when it is gone; its stockpile given
+   --  another purpose leaves it standing.
+   --  First values of mine: its size and its place on the lot, and what each of its places is for.
+   --  Set_Granary (False), --no-granary: none can be ordered, as before 2026-12-22.  Not saved.
+   procedure Set_Granary (On : Boolean);
+   function Granary_Rule return Boolean;
+   Crib_Near_M : constant := 2.0;     --  this near its lot a load of what a granary keeps is taken there first
+   procedure Order_Granary (Z : Positive; On : Boolean := True);
+   function Granary_Refusal return String;                  --  why the last order was refused ("": it was not)
+   function Granary_Of (Z : Natural) return Natural;        --  the house that is farmstead Z's granary (0: none; and
+                                                            --  how far on that is: Granary_At)
+
+   procedure Order_Apiary (Z : Positive; On : Boolean := True);
+   function Apiary_At (Z : Positive) return Apiary_View;
+   function Apiary_Needs (Z : Positive) return String;
+   function Hive_Action (I : Positive) return Castle.Poses.Hive_Work;
+   function Hive_Phase (I : Positive) return Float;
+   function Fitting_Hive (I : Positive) return Boolean;
+   Yard_Wood_M     : constant := 30.0;    --  how near a forest is "next to" (metres from the box round its ground)
+   Yard_Wood_Trees : constant := 12;      --  and how many standing trees that near are a forest
+   procedure Designate_Stockpile (Z : Positive; To : Pile_Purpose);
+   function Designation_Refusal return String;   --  why the last Designate_Stockpile was refused ("" if it was not)
+   function Trees_Beside (Z : Positive) return Natural;
+   --  The standing trees, apple trees left out, whose trunks stand within Yard_Wood_M of the box
+   --  round zone Z's ground (0: no such zone, or no trees are known to the colony).
+   function Trees_Round (X0, Y0, X1, Y1 : Float) return Natural;
+   --  The same of any box of ground (metres; for the tools: what a stockpile put down there would count).
+   procedure Set_Pile_Purpose (On : Boolean);
+   function Pile_Purposes return Boolean;
+   --  --no-node-stores restores mixed deposits and work from the stake (a run option, not saved).
+   procedure Set_Node_Stores (On : Boolean);
+   function Node_Stores return Boolean;
+
+   --  A survey on working farmsteads. These are revisable plans for
+   --  nearby open ground. A player order always takes precedence.
+   procedure Set_Farm_Strips (On : Boolean);
+   function Farm_Strips return Boolean;
+   function Farm_Groups (Z : Natural) return Natural;
+   procedure Expand_Farm (Z : Natural);
+   function Long_Strips (Z : Natural) return Boolean;
+   procedure Set_Long_Strips (Z : Natural; On : Boolean);
+   --  Seek longer runs when surveying fresh or idle ground. Changing
+   --  this order never shortens a marked strip or moves a crop.
+   procedure Set_Field_Work (On : Boolean);
+   function Field_Work_On return Boolean;
+   function Sowing_Pose (I : Positive) return Float;  --  -1 away from the field, else progress through a cast
+   function Field_At (Z : Positive; N : Castle.Arable.Number) return Castle.Arable.Strip;
+   function Field_Work (Z : Positive; N : Castle.Arable.Number) return Castle.Arable.Plan;
+   --  Applies when a camp lot is planned. Existing lots keep their own geometry.
+   procedure Set_Camp_Bay (On : Boolean);
+   procedure Set_Camp_Terrace (On : Boolean);
+   --  **A lumber yard's campfire** (his words above: "where the serfs will build a little campfire
+   --  there"; his pages of 2026-12-09 draw a small round thing inside the lumber stockpile, which I
+   --  read as it).  A stockpile designated a lumber yard has a campfire inside its own ground: on
+   --  the place next the middle of its front, one in from its path (one zoned corner to corner: next
+   --  its middle; never a place a trunk, rock or a boulder is in) (mine); that place and those
+   --  round it (within Yard_Fire_Clear_M of its middle: nine of a hundred) are places no more, so
+   --  nothing is stored against the fire, and what lies on them is carried off first, to places
+   --  with room.  The band builds it, as an extra task, of what its row of his document takes
+   --  (make_campfire: 2 of rock, 2 of wood; Castle.Recipes.Campfire): stone from a stockpile's
+   --  places or the square's corners if they hold some the houses do not want, else prised off a
+   --  boulder as the hearth's is; logs from the yard's own places, by a forester (without waiting
+   --  for a place at an extra task: the yard's fire is the foresters' own, as the square's camp is
+   --  the cook's) or by the cook at an extra task: it waits for the yard's first logs.  Nobody who
+   --  carries no logs carries one for it, to it or off its places.  Nothing of it is taken from the
+   --  stockyard.  With both there it stands and burns on its own wood, Log_Hours a log (mine: the
+   --  row's wood is its first fire).  From then on it burns as the square's fire does (a log
+   --  Log_Hours, then Die_Down_Hours of embers, then out) and is tended by hand: a forester who is
+   --  within Yard_Fire_Tend_M of it with empty hands of a morning (between waking and
+   --  Yard_Fire_Till_H) and finds it out or dying down puts a log from the yard's own places on it.
+   --  A log burns Log_Hours and glows Die_Down_Hours more, so on a day it is fed it is out by the
+   --  evening (fed at six, it burns to two and glows to five) and it is out every night; on a day no
+   --  forester works by it (foresters away felling further off, or building), it stays out.  Nobody
+   --  comes to it from further off: it is the fire of those
+   --  who work there (the tending is mine: he has said only that they build it).  **What it does not
+   --  do yet**: warm anybody, cook, or be eaten at: the camp's cooked food and the camp's hovel are
+   --  the second half of this step.  A lumber yard made a stockpile like any other again keeps a
+   --  campfire that is begun or built where it stands, untended (one begun is left as it is: its
+   --  sheet says so, and it is built on if the stockpile is made a lumber yard again); one not begun
+   --  gives its places back.  Gone with its stockpile.  With the camp's labour off (Set_Labour) it
+   --  stands the moment it has a place, on its own two logs, as the camp does, and nobody tends it.  Set_Yard_Fire (False), --no-yard-fire: no campfire is given
+   --  a place, built or tended (one that burns burns out).  The fires and the switch are saved
+   --  (blob 72).
+   Yard_Fire_Clear_M : constant := 1.45;   --  places with their middles this near the fire's are kept clear
+   Yard_Fire_Tend_M  : constant := 15.0;   --  it is tended by a forester who is this near it,
+   Yard_Fire_Till_H  : constant := 13.0;   --  before this hour of the day (a log's eight hours on, it is bedtime)
+   type Yard_Fire_View is record
+      Turn    : Float := 0.0;             --  bearing of the lot and its ring of stones
+      Stew, Delivered : Natural := 0;      --  cooked food here now and all carried here by cart
+      Set     : Boolean := False;          --  it has a place
+      Spot    : Vec3 := (0.0, 0.0, 0.0);   --  the middle of that place, on the ground
+      Built   : Boolean := False;          --  it stands
+      Stones, Logs : Natural := 0;         --  delivered for its building,
+      Stones_Of, Logs_Of : Natural := 0;   --  of what its row takes
+      Fuel_H  : Float := 0.0;              --  hours it burns on what is on it
+      Ember_H : Float := 0.0;              --  burnt out: hours of its dying down left
+      Heat    : Float := 0.0;              --  how well it burns, 0 (out) .. 1
+      Burning, Dying : Boolean := False;
+      Burnt   : Natural := 0;              --  logs it has taken, all told, its building's with them
+   end record;
+   function Yard_Fire (Z : Positive) return Yard_Fire_View;   --  (of no zone, or one with none: not Set)
+   function Yard_Fires_Built return Natural;                  --  campfires built since the program began (a measure, not saved)
+   procedure Set_Yard_Fire (On : Boolean);
+   function Yard_Fires return Boolean;
    procedure Zone_Stockyard (X0, Y0, X1, Y1 : Float; Cells : out Natural);
    function Stockyard_Refusal return String;    --  why the last Zone_Stockyard was refused ("" if it was not)
-   function Stockyard return Natural;           --  its zone (0: none zoned)
+   function Stockyard return Natural;           --  its zone (0: none zoned): the one in use, the working storehouse's
+   --  **A stockyard replaced** (stage 6c, the rest of his second step of 2026-11-28: "if the player tries to
+   --  remove the stockyard, they need to have built somewhere for stockyard goods and carts and stuff to go
+   --  ... if they have they can mark it for removal and they can move everything to the new location, then
+   --  begin the deconstruction"; "it can move laterally to another stockyard ... but not back to a
+   --  stockpile").  Once the storehouse stands a second stockyard may be put down, the replacement: its
+   --  storehouse is begun at once and built as the first was, and it stands shut, nothing put in it and
+   --  nobody its stockman, until the first is ordered removed (Remove_Stockpile on the stockyard's zone).
+   --  One replacement at a time; none while a stockyard is being moved out of.
+   --  Set_Yard_Replace (False), --no-yard-replace: the stockyard is placed once, as before.  Not saved.
+   procedure Set_Yard_Replace (On : Boolean);
+   function Yard_Replace return Boolean;
+   function Stockyard_Wanted return Boolean;    --  a stockyard may be put down now (none yet, or a replacement)
+   function Spare_Stockyard return Natural;     --  the replacement's zone, not yet in use (0: none)
+   function Leaving_Stockyard return Natural;   --  the zone of a stockyard ordered removed, being moved out of (0: none)
+   function Store_Of (Z : Natural) return Natural;   --  the storehouse on stockyard Z, begun or standing (0: none)
+   --  **The stockyard ordered removed** (Remove_Stockpile on its zone; his words above).  Refused, with
+   --  "there is nowhere to put its stores", unless the replacement's storehouse stands.  Then, at once: the
+   --  replacement is the stockyard in use (its places fitted out and open, the stockman's and the
+   --  carpenter's, the lord's cart brought before it), and the one ordered removed takes nothing more.  The
+   --  stockman and the stockhands, after what they bring out to the camp and the houses, carry what lies
+   --  in it, a load at a time, to a fitted place or the ground of the stockyard in use, and a stockhand's
+   --  cart takes it by the cartload to that one's staging (water by hand alone); never to a stockpile.
+   --  They still take from it what they bring out, and nobody else takes there what they would not take
+   --  in a stockyard.  When nothing lies in it and nobody is on an errand
+   --  to it, its storehouse is taken down as a hovel marked for razing is (by a builder, block by block,
+   --  its fence and coverings with it; half its wood and straw back to the stores; its beaten ground stays
+   --  as ground); when that is gone the zone is (its path stays, as any path).  The order is not taken
+   --  back.  The replacement itself may be ordered removed while it is not in use: taken down as far as it
+   --  is built, and gone.
+   function Yard_Moves return Natural;          --  (measures, not saved: loads one of them set out to carry out of
+   function Yard_Astray return Natural;         --  it; those of them put down outside a stockyard;
+   function Yard_Emptied_H return Long_Float;   --  when it was empty and its storehouse marked to come down, and
+   function Yard_Gone_H return Long_Float;      --  when its zone was gone, in hours of the run, -1.0: not yet)
+   --  (measures, not saved, read from the world when the last block of a storehouse taken down came off: the
+   --  blocks of its blueprint still standing at their places, and the blocks of anything but ground and what grows on
+   --  it over its floor's row in the block columns of its site; -1: none taken down in this run)
+   function Store_Left_Standing return Integer;
+   function Store_Left_Over_Floor return Integer;
+   function Store_Left_Holes return Integer;    --  (and the blocks of its yard's beaten ground that are air: it stays as ground)
    --  The stockyard levelled, same as houses (John, 2026-11-17: "level the
    --  stockyard, same as houses"): all of its lot, from its staging to its
    --  back fence, is the storehouse's ground, brought to its floor's level
@@ -721,6 +1957,10 @@ package Castle.Colony is
    --  the bank round it alone, its yard beaten as it lies.  Saved.
    procedure Set_Yard_Level (On : Boolean);
    function Yard_Level return Boolean;
+   --  --no-yard-pad-limit replays steep stockyards from before the
+   --  final floor and rim check. The original fall test still applies.
+   --  Scenario only. Not saved.
+   procedure Set_Yard_Pad_Limit (On : Boolean);
    --  The stores move into the stockyard (John, 2026-11-17: "When stockyard
    --  is built, change all deliveries and pickups to the stokyard from the
    --  stockpile").  When the storehouse stands, every stockpile's places are
@@ -908,9 +2148,148 @@ package Castle.Colony is
    --  has made them (Made).  A place fitted out takes only what it is for,
    --  and only from the stockman, but for water, which porters pour into
    --  the water barrels; anyone takes from any place.
-   type Fitting is (Ground, Floor, Shelf, Meat_Barrel, Water_Barrel, Cover, Lean, Kept_Clear);
+   type Fitting is (Ground, Floor, Shelf, Meat_Barrel, Water_Barrel, Cover, Lean, Kept_Clear, Staging, Crib);
+   --  (Crib: a place within a farmstead's granary, not the storehouse's: "A farmstead's granary".)
    --  (Kept_Clear: no place at all: the stockyard's staging, the ground beside the storehouse's ends,
    --  under its walls, and inside it by each door.  Saved by position.)
+   --  **The staging area is where the band brings things to the stockyard** (John, 2026-11-28: "The
+   --  area outside the gate and doors at the storehouse is the staging area, the serfs don't enter
+   --  into the stockyard/storehouse to get resources, the stockman does that"; and, asked whether to
+   --  deepen it: "Yes deepen the staging size, and right now the serfs don't use it, I see them
+   --  bringing their resources into the fenced in area right now").  Staging: a place on the ground
+   --  before the storehouse's front wall, along its length, off its way in: it takes anything but
+   --  water, from anyone but the stockman, a place's own worth.  With such places a stockyard's
+   --  ordinary places (its yard behind the fence) take nothing from the band: whoever brings a load
+   --  to the stockyard puts it on the staging, and the stockman carries it on from there, to the
+   --  place fitted out for it or, where none has room, to the yard (what lies on the staging is
+   --  not where it belongs, as what lay in a place before it was fitted out is not: Go_Sort); what
+   --  the stockman carries it puts in a fitted place or on its stockyard's own ground, never out on
+   --  a stockpile.  Anyone still takes from any place, and porters still pour water into the
+   --  barrels (taking out is the next piece).  And the storehouse begun from now on stands
+   --  Castle.Buildings.Store_Yard_B (4.5 m) back from its path, as it did before 2026-11-21, unless
+   --  told its size (Set_Store_Size).  A storehouse keeps the places it was fitted out with: one of
+   --  a save of before has none on its staging and is used as it was.  Set_Staging (False),
+   --  --no-staging: no such places, its staging 1.5 m, as before.  Not saved (a place's fitting is,
+   --  as ever).  First values of mine: the 4.5 m, a place's own worth.
+   procedure Set_Staging (On : Boolean);
+   function Staging_Places return Boolean;
+   function Staging_Loads return Natural;      --  loads the stockman has taken up off the staging (a measure, not saved)
+   function Staging_Brought return Natural;    --  loads the band has set out to put on a staging place (likewise),
+   function Yard_Brought return Natural;       --  and on any other place of a stockyard's but a water barrel: what
+                                               --  the rule is for (with it, none)
+   --  (Measures, not saved, for his sixth step of 2026-11-28, "The stockyard is the state change for how serfs
+   --  depend on the logistics network, before that they can transport on their own, after that they rely on the
+   --  stockhands for goods": while the storehouse stands, the times anyone but the stockman and a stockhand
+   --  set out to take a thing from a store, by what for (Take_Use 1 .. Take_Uses, named by Take_Use_Name; the
+   --  last two are eating it raw, and a ladder for a house's roof, apart from the house's wood, straw and
+   --  stone) and by where it lay.)
+   type Take_Place is (In_Stockyard, On_Staging, On_Stockpile);
+   function Take_Uses return Positive;
+   function Take_Use_Name (U : Positive) return String;
+   function Band_Takes (U : Positive; From : Take_Place) return Natural;
+   --  **The stockyard is the state change: the camp's goods** (the first piece of that step, 2026-12-07, stage
+   --  6c; with it his "the serfs don't enter into the stockyard/storehouse to get resources, the stockman does
+   --  that" of the same day).  While the storehouse stands and the band has a stockman or a stockhand living,
+   --  nobody else takes from a stockyard's places (its staging among them) what is for the pot or the fire:
+   --  the cook passes them over, and takes from a stockpile, gathers for the pot itself and breaks sticks for
+   --  a dead fire as ever.  The stockman and the stockhands bring it: one of them with empty hands, before its
+   --  other work (a stockhand after its round with the horses), takes what the cook would have taken next,
+   --  from the nearest place that has it, and carries it to the camp: a log when the fire's stack is under two
+   --  (in winter before anything), the pot's next ingredient when there is cooking to do, a log when the seats
+   --  are laid and the stack is not full; one of them at a time for the fire and one for the pot (nobody sets
+   --  out for what somebody is already on the way with).  Everything else the band takes there (for a hovel
+   --  being built, a bed, the storehouse's fittings, the stable, to eat raw) it takes as before: the next
+   --  pieces.  Set_Rely (False), --no-rely: anyone takes from any place, as before.  Not saved: nothing is
+   --  kept but what each is doing.
+   procedure Set_Rely (On : Boolean);
+   function Rely return Boolean;
+   function Camp_Brought return Natural;       --  (a measure, not saved: times the stockman or a stockhand set out
+                                               --  to take something for the camp)
+   --  **The stockyard the state change: a hovel being built** (the second piece, 2026-12-08, on his "go on").
+   --  While the storehouse stands and the band has a stockman or a stockhand living, a builder takes no wood,
+   --  straw or stone for its house from a stockyard's places (a ladder, and a log to make one of, it takes as
+   --  before; and anything off a stockpile).  A cart's worth, Deliver_Least loads or more, a stockhand takes
+   --  to the hovel by cart as before (Set_Deliveries).  What a cart is not worth, or no cart can take now
+   --  (no stable built, no stockhand, the first stockhand lately without a cart's way, no empty cart in the
+   --  stable's yard, or the house not a hovel), the stockman or a stockhand with empty hands, after the camp's, carries to a house somebody is
+   --  building (one nobody has begun gets nothing by hand), a
+   --  load at a time (one of them on the way at a time), what the house lays next before its other kinds,
+   --  and puts it down before its door (House_Drop), where a cart's loads are put: it is the site's from
+   --  then.  The builder with nothing lying there meanwhile waits where it is for what is coming
+   --  (Why Stock_Coming: "waiting for the stockman to bring ..."); with nothing in the stockyard that building
+   --  may take it goes on as the forester it is, as before.  Set_Rely_Build (False), --no-rely-build: the
+   --  builder takes for itself, as before; and Set_Rely (False) is all the pieces off.  Not saved.
+   procedure Set_Rely_Build (On : Boolean);
+   function Rely_Build return Boolean;
+   function Door_Brought return Natural;       --  (measures, not saved: times one of them set out to take a load for
+   function Door_Put return Natural;           --  a house by hand, and loads so put down before a door)
+   --  **The stockyard the state change: a bed's straw** (the same piece).  While the storehouse stands (and a
+   --  stockman or a stockhand lives), nobody takes straw for its own bed from a stockyard's places: with straw
+   --  there that a bed may have, the stockman or a stockhand takes a bed's worth, carries it to where that
+   --  one sleeps and lays the bed there (one bed on the way at a time); the one whose bed it is cuts none
+   --  meanwhile and takes none.  With none in the stockyard it takes from a stockpile or cuts its own, as
+   --  before.  The stockman's and the stockhands' own beds they make themselves.  Set_Rely_Beds (False),
+   --  --no-rely-beds: as before.  Not saved.
+   procedure Set_Rely_Beds (On : Boolean);
+   function Rely_Beds return Boolean;
+   function Bedding_Brought return Natural;    --  (measures, not saved: times one of them set out with straw for
+   function Beds_Laid return Natural;          --  another's bed, and beds so made)
+   --  **The stockyard the state change: the stable** (the third piece, 2026-12-08).  While the storehouse
+   --  stands (and a stockman or a stockhand lives), nobody else takes from a stockyard's places a log or
+   --  straw for the stable being built, stone for its banks' walls, or straw for the horses.  The stockman or
+   --  a stockhand with empty hands, after the camp's and a house's, takes what the stable is short of (a
+   --  log, a load of straw; once it stands, stone for its walls) and carries it there as anyone with such a
+   --  load does (Go_Pen: laid by its own hands, or put down at the building for whoever lays it); and the
+   --  horses' straw to its place at the stable (Go_Manger).  The band lays what lies there as before, takes
+   --  for it from a stockpile as before, and prises its walls' stone off a boulder as before.
+   --  Set_Rely_Stable (False), --no-rely-stable: anyone takes for it from the stockyard, as before.  Not saved.
+   procedure Set_Rely_Stable (On : Boolean);
+   function Rely_Stable return Boolean;
+   function Stable_Brought return Natural;     --  (measures, not saved: times one of them set out to take something
+   function Fodder_Brought return Natural;     --  for the stable's building or walls, and straw for the horses)
+   --  **The stockyard the state change: a load handed over** (the sixth piece, 2026-12-08, on his word of
+   --  that day: "yes they deliver everything that can be delivered").  What was still fetched from a
+   --  stockyard's places by whoever needed it is taken out by the stockman or a stockhand and handed to the
+   --  one who waits for it; three rules, a switch each.  Each holds while the storehouse stands and a
+   --  stockman or a stockhand lives that has not lately found no way with such a load (ten minutes: with
+   --  none, nothing is shut); the one who waits does so only while one of them is up (not gone to bed) and
+   --  the thing lies in the stockyard or is on its way, and otherwise does as before but for the
+   --  stockyard.  A stockpile is anyone's to take from, as ever (his word of that day: "Of course, the
+   --  serfs can fend for themselves if they need to").  One bringer on the way at a time for each rule.
+   --  Nothing saved but the three uses and the three reasons, on the ends of their lists.
+   --  **The carpenter's log** (Set_Rely_Fit; --no-rely-fit: it takes it itself, as before).  The carpenter
+   --  with a shelf or a barrel to make and no log goes to that fitting's place and waits there (Why
+   --  Log_Coming); the stockman or a stockhand, after the camp's, a house's, the stable's, a bed's and a
+   --  ladder, takes a log and carries it to the carpenter; handed over, it is the carpenter's as one it
+   --  took itself.
+   --  **A roof's ladder** (Set_Rely_Ladder; --no-rely-ladder).  A builder whose roof is next with no
+   --  ladder at its house still goes for one left standing at a hovel that is built; it takes no stored
+   --  ladder and no log for one from the stockyard: it waits where it is (Why Ladder_Coming), and the
+   --  stored ladder, or with none a log, is carried to it; the ladder it stands under the eave, the log it
+   --  makes a ladder of where it stands, as it did at the stockpile.  With neither in the stockyard it
+   --  fells for the log, or thatches from the ground, as before.
+   --  **Raw food** (Set_Rely_Food; --no-rely-food).  Somebody hungry with no stew to be had still eats
+   --  off a stockpile; from a stockyard's places it takes nothing: it goes to the camp (within Meal_Near_M
+   --  of the fire) and waits (Why Meal_Coming), and the stockman or a stockhand, before anything else,
+   --  takes what those who wait will eat (as much as it can carry, of the first kind there is) and hands
+   --  each within reach its share; what is over is stored.  It waits only while it is not starving
+   --  (Very_Hungry): then it fends for itself as before, and one starving with nothing to gather (or in
+   --  winter) takes from the stockyard itself as before (a first value: the band is not starved by a
+   --  rule).  The stockman and the stockhands take their own food themselves.
+   procedure Set_Rely_Fit (On : Boolean);
+   function Rely_Fit return Boolean;
+   procedure Set_Rely_Ladder (On : Boolean);
+   function Rely_Ladder return Boolean;
+   procedure Set_Rely_Food (On : Boolean);
+   function Rely_Food return Boolean;
+   --  (measures, not saved; Which: 1 the carpenter's log, 2 a roof's ladder or its log, 3 raw food: times
+   --  one of them set out to take such a load, and times one was handed to somebody)
+   function Given_Brought (Which : Positive) return Natural;
+   function Given_Handed (Which : Positive) return Natural;
+   Give_Near_M  : constant := 1.5;    --  the carpenter waits within this of its fitting's place
+   Give_Reach_M : constant := 3.0;    --  a load is handed to those who wait within this of the bringer
+   Give_Wait_S  : constant := 3.0;    --  colony seconds between two looks of one who waits
+   Meal_Near_M  : constant := 6.0;    --  the hungry wait within this of the fire
    Shelf_Places   : constant := 3;          --  a shelf along each long wall, 3 m
    Water_Barrels  : constant := 2;
    Cover_Holds    : constant := 3;          --  times a place's own, under a covering
@@ -922,6 +2301,8 @@ package Castle.Colony is
       Centre : Vec3;
       Kind   : Item_Kind;
       Count  : Natural;
+      Fresh_Lb : Natural;   --  fresh part of the meat on this place, if any
+      For_Sowing : Boolean; --  a farmstead keeps this sack for its fields
       Turn   : Float;       --  the way its lot lies (radians): what is put there lies the same way
       Overflow : Boolean;   --  one of its stockpile's overflow places
       Closed : Boolean;     --  a place no more: the storehouse's ground (what is on it is taken away)
@@ -932,6 +2313,10 @@ package Castle.Colony is
                             --  middle, at the floor's or the ground's height
    end record;
    function Cell_At (K : Positive) return Cell_View;
+   subtype Stack_Bed is Castle.Piles.Bed;
+   --  Clear ground inside the metre, allowing for the back fence and
+   --  posts of an open shed. Shared by stock drawings and hand targets.
+   function Stack_At (K : Positive) return Stack_Bed;
    function Place_Limit (K : Positive; Kind : Item_Kind) return Natural;   --  the most place K holds of Kind
 
    --  **Food and full barrels stacked in the storehouse** (John, 2026-11-21: "Allow food and full
@@ -1062,19 +2447,43 @@ package Castle.Colony is
    --  the shelves first, and makes it there (Shelf_S, Barrel_S of work);
    --  with all made, it is a forester.  Set_Carpenter (False),
    --  --no-carpenter: none, and no shelf or barrel is made.  Saved.
+   --  (Since 2026-12-09 what it brings, how many and these times are read by the colony from
+   --  Castle.Recipes.Fittings, made from the fitting's recipe in his design document: wood is the
+   --  row's; a log each and the times here are the build's own, the times named there.)
    Shelf_S  : constant := 60.0;            --  colony seconds of work: a game hour a shelf's place
    Barrel_S : constant := 120.0;           --  and two a barrel
    procedure Set_Carpenter (On : Boolean);
    function Carpenter_On return Boolean;
    function Carpenter return Natural;           --  the member (0: none)
+   --  **The carpenter is left out of the builders** (found 2026-12-01, measuring his "hunger buffer" of that day:
+   --  in the played game with two stockhands and a second housing line, with the buffer tried, its three hovels
+   --  never had a builder).  A house nobody builds is
+   --  taken by the best at building of the foresters with no house to build (Think_House's Best_Free_Builder).
+   --  The carpenter, a forester with no house that builds none, was counted among them: a forester less good at
+   --  building than it took no such house, and once it was as good as the best of them (its joinery practises
+   --  building a little) nobody took a new house at all.  It is not counted now.  Set_Carpenter_Aside (False),
+   --  --no-carpenter-aside: counted, as before.  Saved (blob 67).
+   procedure Set_Carpenter_Aside (On : Boolean);
+   function Carpenter_Aside return Boolean;
 
    --  Water ("porters can also begin bringing water to stockhouse"): once
    --  a water barrel stands, a porter with nothing else asked of it goes to
    --  the nearest water for two pails and pours them in, until the water
-   --  barrels are full.  Nothing uses it yet.  Set_Water (False),
+   --  barrels are full. The first household cask comes first when dry. Set_Water (False),
    --  --no-water: none is fetched.  Saved.
    procedure Set_Water (On : Boolean);
    function Water_On return Boolean;
+
+   --  A retinue brings a single empty cask for drinking water.
+   --  --no-drinking keeps the older household opening.
+   procedure Set_Drinking (On : Boolean);
+   Cups_Per_Pail : constant := 12;
+   function Drinking_Water return Boolean;
+   function Pails_Drawn return Natural;
+   function Cups_Served (Cell : Positive) return Natural;
+   function Drinks_Of (I : Positive) return Natural;
+   function Thirsty (I : Positive) return Boolean;
+   function Drink_Phase (I : Positive) return Float;   --  0 .. 1 at the cask, -1 otherwise
 
    --  Grass in the air (John, 2026-11-17: "Grass in the air issue when
    --  compacting ground, grass is visible, not attached to the ground in
@@ -1119,6 +2528,8 @@ package Castle.Colony is
    function Bush_Slots return Natural;                 --  K in 1 .. Bush_Slots for the ones below
    function Bush_Alive (K : Positive) return Boolean;  --  false: joined into another
    function Ripe_Bushes return Natural;
+   --  Historic replays removed only branches in a worker's way.
+   procedure Set_Whole_Bushes (On : Boolean);
    function Berries_Left return Natural;   --  handfuls on every known bush
    function Bush_Centre (K : Positive) return Vec3;
    function Bush_Radius (K : Positive) return Float;
@@ -1193,9 +2604,11 @@ package Castle.Colony is
    --  to only by a long way round (Fell_Budget) is left the same way, for
    --  Tree_Round_S: a forester does not walk 330 m round by a ford for a
    --  tree 70 m off.  The colony's ground reaches as far
-   --  (Ground_Reach_M).  Among the trees in reach the choice is as it was
-   --  (the way there and half the way from the stake), so a nearer tree
-   --  is still the first felled.  Set_Wood_Reach (False), --no-wood-reach:
+   --  (Ground_Reach_M).  A designated, level yard with a place for wood
+   --  gives priority to the trees within Yard_Wood_M of its ground, up
+   --  to Fell_Reach_Max_M from the stake. Compare the way there and half
+   --  the way back to the yard, or to the stake for the usual search.
+   --  Set_Wood_Reach (False), --no-wood-reach:
    --  no further than the work radius, as it was.  Saved with the colony.
    Fell_Reach_Max_M : constant := 250.0;      --  (John, 2026-11-19: "Let workers go 250m for resources, wood is a
                                               --  vital resource"; it was 124 m, a first value of mine)
@@ -1239,6 +2652,9 @@ package Castle.Colony is
    end record;
    function Pile_Count return Natural;
    function Pile_At (K : Positive) return Pile_View;
+   procedure Set_Clear_Timber (On : Boolean);
+   --  Send free woodcutters ahead of site work. A log already being
+   --  carried to a temporary stack finishes its trip either way.
    function Logs_Lying return Natural;                 --  in every pile, not yet carried off
 
    ------------------------------------------------------- standing orders
@@ -1317,12 +2733,47 @@ package Castle.Colony is
    Starving_Pace : constant := 0.6;     --  of its pace and work, with an empty belly
    Bed_Hour      : constant := 21.0;
    Wake_Hour     : constant := 5.5;
-   Raw_Food  : constant array (Item_Kind) of Natural := [Berries => 1, Vegetables => 3, Apples => 2, others => 0];
+   Raw_Food  : constant array (Item_Kind) of Natural :=
+     [Berries => 1, Vegetables => 3, Apples => 2, Ration_Bread => Day_Food / Portions_Per_Ration, others => 0];
    function Stew_Food (K : Item_Kind) return Natural;
    --  points an item gives, eaten raw / cooked into stew (meat's: a pound's,
    --  Pound_Stew, or with curing off a joint's, as in the table)
    Stew_Table : constant array (Item_Kind) of Natural :=
-     [Meat => 30, Vegetables => 8, Berries => 3, Apples => 5, Grain => 4, others => 0];
+     [Meat => 30, Fish => 24, Vegetables => 8, Berries => 3, Apples => 5, Grain => 4, others => 0];
+   --  **Slower to get hungry** (his words of 2026-11-30, answering the call on a hungry stockhand's empty trips:
+   --  "decrease the amount of hunger over time").  A belly empties at Hunger_Rate of the rate it did:
+   --  Belly_Hours / Hunger_Rate to empty awake (13 h 20 min), twice that asleep, and the band eats so much the
+   --  less a day.  What the colony counts of the band's food is as before, in the food it ate then (Day_Food a
+   --  day: a day's food never held back, the winter store's days, the days shown), so that the band goes further
+   --  on what it has than they say.  Set_Slower_Hunger (False), --no-slower-hunger: as before.  Saved (blob 64).
+   --  First value of mine: three quarters.
+   Hunger_Rate : constant := 0.75;
+   procedure Set_Slower_Hunger (On : Boolean);
+   function Slower_Hunger return Boolean;
+   --  **Stew more filling** (his words of 2026-11-30, with those above: "increase the amount of hunger recovered
+   --  from eating cooked food").  A point of stew eaten fills a belly as Stew_Fill points of food (raw food as
+   --  before): a bowl takes so much the less from the pot to fill it, and the pot goes further.  What the colony
+   --  counts of the band's food is as before (above).  Set_Fuller_Stew (False), --no-fuller-stew: as before.
+   --  Saved (blob 65).  First value of mine: one and a half.
+   Stew_Fill : constant := 1.5;
+   procedure Set_Fuller_Stew (On : Boolean);
+   function Fuller_Stew return Boolean;
+   --  **Eating ahead of hunger** (his words of 2026-12-01: "We need to add a hunger buffer or zone to serfs, so
+   --  they aren't immediately hungry, they need to "think ahead", they need to be able to tell they are getting
+   --  hungry, finish their task, and then take a break to eat before hunger interrupts their immediate task").
+   --  A member that would be hungry (Hungry_At) within Eat_Ahead_H hours awake is getting hungry: at the next
+   --  break in its work (what it has in its arms taken where it was going first, as ever) it goes for stew while
+   --  the pot has any, before it takes up anything new.  Raw food it eats only once hungry, as before: at waking
+   --  the pot is mostly empty until the cook's first pot of the day, and the band would eat its stores raw ahead
+   --  of the stew (a trial: 158 meals eaten raw in 41 days, 114 as before, and on the band's second day, before
+   --  any stew, someone very hungry at work four times).  Getting hungry, a stockhand sets out with no cart and goes on with one to no other
+   --  stockpile or hovel (home with it, and it eats), and nobody begins prising stone off a boulder on a path.
+   --  Hungry and very hungry are as before (what is shown and the mood, a stockhand's loading stopped, work left
+   --  off at Very_Hungry).  Set_Eat_Ahead (False), --no-eat-ahead: as before.  Saved (blob 68).  First value of
+   --  mine: two hours.
+   Eat_Ahead_H : constant := 2.0;
+   procedure Set_Eat_Ahead (On : Boolean);
+   function Eat_Ahead return Boolean;
 
    --  Fending for itself: once its belly is down to Very_Hungry with no
    --  stew to be had, no food in the stockpiles and none in its hands, a
@@ -1341,6 +2792,8 @@ package Castle.Colony is
    Death_Hours   : constant := 48.0;
    Mood_Hours    : constant := 12.0;
    Mood_Stew     : constant := 0.8;
+   Mood_Embers   : constant := 0.02;  --  asleep on straw beside a warm hearth
+   Mood_Table    : constant := 0.02;  --  a small comfort when fed and warm
    Mood_Raw      : constant := 0.55;
    Mood_Hungry   : constant := 0.35;
    Mood_Starving : constant := 0.1;
@@ -1367,7 +2820,7 @@ package Castle.Colony is
    Mood_Cold : constant := 0.3;
    --  Orders of preference, and the rest of the needs' tunables.
    type Kind_List is array (Positive range <>) of Item_Kind;
-   Raw_Order    : constant Kind_List := [Apples, Berries, Vegetables];        --  eaten raw: first to last
+   Raw_Order    : constant Kind_List := [Ration_Bread, Apples, Berries, Vegetables]; --  ready to eat, first to last
    Greens_Order : constant Kind_List := [Vegetables, Berries, Apples, Grain]; --  the pot's greens: first to last
    Keep_Order   : constant Kind_List := [Grain, Apples, Meat, Vegetables, Berries];   --  held for winter: first to last
    Fetch_Order  : constant Kind_List := [Straw, Stone];                       --  what porters fetch, first things first
@@ -1389,11 +2842,17 @@ package Castle.Colony is
    Max_Zone_Runs   : constant := 32_768; --  the strips of ground all the zones are kept as
    Max_Plan_B      : constant := 400;    --  block columns each way a lot is worked out over (Max_Lot_M at any turn)
    Max_Plan_Runs   : constant := 8_192;  --  strips of ground to one lot
-   Patch_Span      : constant := 7;      --  metres each way of the fire the camp's ground is made ready in (6 until
-                                         --  2026-11-21: the wider square's floor, and a wall outside it, reach further)
+   Patch_Span      : constant := 9;      --  metres each way of the fire the camp's ground is made ready in (6 until
+                                         --  2026-11-21, 7 until 2026-12-09: each wider square's floor, and a wall
+                                         --  outside it, reach further; a square keeps the reach it was founded with)
 
+   --  Keep a meat share of the next pot in the day's working food while the square is the first store.
+   procedure Set_Camp_Provisions (On : Boolean);   --  take cooked food on lumber collections
+   procedure Set_Corner_Meals (On : Boolean);
    procedure Set_Winter_Store (Days : Natural);   --  0 (the default): nothing held back
    function Winter_Store return Natural;
+   function Winter_Hold_Lifted return Boolean;   --  order still in force, stored food free to use
+   function Winter_Held (K : Item_Kind) return Natural;  --  across all stores, after outgoing loads
    function Store_Held_Days return Float;         --  held back now, in days of the band's food
 
    --  What the cook keeps for the pot (John, 2026-11-12: "rather than
@@ -1403,8 +2862,8 @@ package Castle.Colony is
    --  suprlus is availible to eat raw if no stew is present").  While the
    --  camp's hearth stands and the band has a living cook, a pot's fill of
    --  what is stored is the cook's (Cook_Keeps points as stew, whatever is
-   --  in the pot already: the next pot's): meat for half of it while there
-   --  is meat, and for the rest greens in the cook's own order
+   --  in the pot already: the next pot's): fish and meat together for
+   --  up to half, and for the rest greens in the cook's own order
    --  (Greens_Order), from what the winter store does not hold.  Nobody
    --  eating raw touches those greens: only what is over is eaten raw, and
    --  only with no stew to be had, as before.  Someone starving who has
@@ -1414,6 +2873,9 @@ package Castle.Colony is
    --  a serf carries is its own to eat, as it was.  First values, his to
    --  tune: the size of it and who may break into it.
    Cook_Keeps : constant := 900;                  --  points as stew: a pot's fill (Pot_Points)
+   --  A working farm supplies one basket of unreserved food grain
+   --  ahead of the greens. Turn off to replay the old fruit-first order.
+   procedure Set_Farm_Pots (On : Boolean);
    procedure Set_Cook_Hold (On : Boolean);        --  off: the stores as they were before the cook kept anything
    function Cook_Holds return Boolean;
    function Cook_Held (K : Item_Kind) return Natural;   --  of K, kept for the pot now
@@ -1472,25 +2934,10 @@ package Castle.Colony is
    --                 ground is cut, and within Hearth_Ground_M of the fire
    --                 (its floor) the ground is made level and the turf
    --                 trodden to bare earth
-   --  The floor is levelled (John, 2026-11-11: "I have tested it on uneven
-   --  ground, and it causes some issues with the logs and such, so I think
-   --  we need to have them level the terrain at least for the compacted
-   --  part, they can move the dirt to the stockpile").  Its level is chosen
-   --  when the camp is marked: the highest at which the earth dug off what
-   --  stands above it, with the turf cut off the rest (a block of earth for
-   --  every Sod_Share block columns of it), is at least what the hollows
-   --  below it take, so the earth for them is always there.  Whoever makes
-   --  a square metre of it ready digs off what stands above the level, a
-   --  basketful a visit (Carry_Limit (Earth) blocks), cuts its turf (which
-   --  lies there, for filling: it is never carried off), and fills its
-   --  hollows with the earth in its hands.  What earth is left in them it
-   --  carries to another hollow of the floor if one wants it, else to the
-   --  stockpile, where it is heaped as earth (with nowhere to put it, it
-   --  is thrown aside).  Once nothing is left to dig off, the hollows still
-   --  there are filled with the turf's earth, and then from the
-   --  stockpile's; with none to be had anywhere a hollow is left.  Rock is
-   --  not dug: a column of it stands as it is.  The fire's place follows
-   --  its ground.
+   --  Choose the level when marking the floor. Prefer ground where the
+   --  high and low spots roughly balance, to limit the size of the banks.
+   --  Each worker clears, cuts and fills a patch in place. Rock stays put.
+   --  The fire and whatever stands on the floor follow the new surface.
    --    stone        Hearth_Stones for the ring: from the stockpile if it
    --                 holds any, else prised off the nearest boulder by
    --                 whoever goes for it
@@ -1572,6 +3019,9 @@ package Castle.Colony is
    Pot_Points     : constant := 900;
    Pot_Low        : constant := 450;
    Balanced_Bonus : constant := 1.25;
+   --  Honey finishes a meatless pot. The rest of the meal still
+   --  needs real ingredients. One jar adds up to twelve food points.
+   Honey_Bonus : constant := 12;
 
    procedure Zone_Camp (Centre : Vec3; Ok : out Boolean);
    --  The camp round Centre (a point on the ground, metres): marked, to be
@@ -1865,7 +3315,7 @@ package Castle.Colony is
    Camp_Step_M  : constant := 2.0;   --  the camp's own ground may step this much (it lies within a metre of its middle)
    Snap_Facing  : constant := 0.64;  --  a side is drawn out to a path it faces to within 50 degrees (the cosine)
 
-   type Zone_Kind is (Stockpile_Zone, Camp_Zone, Habitation_Zone);
+   type Zone_Kind is (Stockpile_Zone, Camp_Zone, Habitation_Zone, Stable_Zone, Fisher_Zone);
 
    --  What is built on a zone takes materials, delivered to it by the band
    --  (see the camp): by kind of zone.  A stockpile takes nothing yet (its
@@ -1877,7 +3327,9 @@ package Castle.Colony is
    Build_Takes : constant Build_List :=
      [Stockpile_Zone  => [others => 0],
       Camp_Zone       => [Stone => Hearth_Stones, Wood => Hearth_Wood, others => 0],
-      Habitation_Zone => [others => 0]];
+      Habitation_Zone => [others => 0],
+      Fisher_Zone     => [others => 0],
+      Stable_Zone     => [others => 0]];       --  (its pen's fence: what its blocks take, counted from them)
 
    subtype Way_Index is Natural range 0 .. 7;
    --  One of the eight ways a path can run: east, north-east, north,
@@ -1893,8 +3345,11 @@ package Castle.Colony is
       Got    : Per_Kind := [others => 0];    --  delivered for its building, of Build_Takes
       Yard   : Boolean := False;             --  a stockpile's zone that is the stockyard (the storehouse's)
       Leaving : Boolean := False;            --  a stockpile ordered removed: gone when the last thing is carried off it
-      Cells  : Natural := 0;                 --  a stockpile's places for things (the camp has none)
+      Purpose : Pile_Purpose := No_Purpose;  --  a stockpile's: what the player has designated it for
+      Cells  : Natural := 0;                 --  a stockpile's places for things (the camp's: those open in the
+                                             --  corners of its square, Set_Corner_Store; else it has none)
       In_Use : Natural := 0;                 --  of those, holding something or promised to it
+      Stored : Per_Kind := [others => 0];    --  the camp: what lies on the places in its corners, open or closed
       Overflow, Over_In_Use : Natural := 0;  --  and its overflow's places, and of those in use
       Holds  : Per_Kind := [others => 0];    --  what lies in it (the camp: its firewood; the pot is in Camp_State)
       Coming : Per_Kind := [others => 0];    --  on its way there, room set aside for it
@@ -1910,9 +3365,62 @@ package Castle.Colony is
       From   : Vec3 := (0.0, 0.0, 0.0);      --  where its front begins on its path's middle line,
       Way    : Way_Index := 0;               --  the way its path runs from there (it lies on the left of that),
       Along_B : Natural := 0;                --  and how many blocks of path lie along its front
+      Rim    : Natural := 0;                 --  a stockpile put down with a strip kept round it for its walls
+                                             --  (Set_Pile_Rim): its box begins that much further from its path's
+                                             --  edge; how many rings wide (Rim_M each: Set_Wall_Steps)
+      Stepped : Boolean := False;            --  and its walls stand in it stepped, a ring a lift (Set_Wall_Steps)
    end record;
    function Zone_Count return Natural;
    function Zone_At (Z : Positive) return Zone_View;
+   --  **Stone that stands sheer for more than a lift, at any zone** (a measure, for colony_run --sheer-stats:
+   --  nothing of the colony reads it; the rule set of 2026-12-12, its first count, "stone standing sheer for
+   --  more than a lift", read from the ground and never asking the zone's kind).  Pile_Rim_Count has it of a
+   --  zone whose walls the strip's own routine builds (a stockpile, a stable); a house's site, the stockyard
+   --  among them, carries its stone on its own rim, and nothing counted it.  Every block column that is the
+   --  zone's ground, or nobody's ground no further than Sheer_Reach_B block columns from it (a strip), whose
+   --  land's top is laid stone: how many, and how many of them stand more than Square_Lift_B over the land's
+   --  top of a block column squarely beside them, by how many lifts that face asks (two, three, four or
+   --  more), and the highest.
+   Sheer_Reach_B : constant := 4;
+   type Sheer_By_Lifts is array (2 .. 4) of Natural;
+   --  (what lies straight out from a sheer block column of a house's site, on each side of it that is not
+   --  that site's: where the further lifts of a stepped wall would have to stand, or what the site is held
+   --  up over)
+   type Sheer_Beyond is
+     (Beyond_Nobody,          --  no zone's ground, no path's strip, no strip kept
+      Beyond_Own_Zone,        --  the same zone's ground that is no house's site (a lot's land)
+      Beyond_Other_Zone,      --  another zone's ground
+      Beyond_Path,            --  a path's strip
+      Beyond_Strip,           --  a strip kept for a wall (the square's, a zone's)
+      Beyond_Earlier_Site,    --  the site of a house begun before this one
+      Beyond_Later_Site);     --  the site of one begun after it
+   type Sheer_Beyond_Count is array (Sheer_Beyond) of Natural;
+   type Zone_Sheer_View is record
+      Stone   : Natural := 0;          --  block columns topped with laid stone, on the zone or by it
+      Sheer   : Natural := 0;          --  of them: more than a lift over one squarely beside them
+      Lifts   : Sheer_By_Lifts := [others => 0];     --  of those, by the lifts the face asks (4: four or more)
+      Most    : Natural := 0;          --  the highest such face, in blocks
+      Most_X, Most_Y : Integer := 0;   --  (where)
+      --  (of the sheer ones, those that are a block column of a house's site, by what the face stands over:
+      --  that site's own ground, the land held back; ground that is not that site's, the site held up.  And
+      --  what lies beyond them: of one that holds land back, each side of it that faces a block column not
+      --  that site's, by what that column is (one that faces two is counted at both); of one that holds its
+      --  site up, each such side the face stands more than a lift over)
+      Site_Back, Site_Up : Natural := 0;
+      Back_Beyond, Up_Beyond : Sheer_Beyond_Count := [others => 0];
+      --  (and of the sheer ones of a house's site, those that are a block column of its way in, a step of its
+      --  stair or its landing by the path, or one of the flight's own block level with a step beside it and
+      --  sheer over the yard's plain floor alone: the flight's own flank over the floor beside it, no bank's
+      --  wall)
+      Stair : Natural := 0;
+   end record;
+   function Zone_Sheer_Count (Z : Positive) return Zone_Sheer_View;
+   --  (a measure, for the checks and colony_run --sheer-stats)  The block columns house H's builder makes
+   --  ready (its site's, an earlier neighbour's along it, the land's that its stepped wall takes) whose
+   --  ground is not as its plan has it now: its top off the plan's, or a row of its wall not laid stone.
+   --  Counted when asked; what grows on them is not looked at.  None, of a house whose ground was made by its
+   --  plan and is planned again as it stands (a site keeps nothing: what is built must read as built).
+   function Site_Off_Plan (H : Positive) return Natural;
    function Zone_Of_Cell (K : Positive) return Natural;   --  the zone that owns stockpile cell K
    function Zone_On (X, Y : Float) return Natural;
    --  The zone whose ground (X, Y) is (0: none).
@@ -2031,9 +3539,11 @@ package Castle.Colony is
    --  middle (Box_Middle) a box is given back as it is.
    --  Set_Box_Place (False), --no-box-place: the player's stockpile is zoned
    --  corner to corner, as before.  Saved.
-   type Box_Kind is (Stockpile_Box, Stockyard_Box);
+   type Box_Kind is (Stockpile_Box, Stockyard_Box, Stable_Box);
    type Box_Snap is (Free, Along_Path, At_End, At_Middle);
    type Placement is record
+      Add_To   : Natural := 0;             --  an existing stable whose rear is being extended
+      Bays     : Natural := 0;             --  stable stalls to build, zero for the old fixed plan or another zone
       Ok       : Boolean := False;         --  there is ground under both ends of its path
       Kind     : Box_Kind := Stockpile_Box;
       From, To : Vec3 := (0.0, 0.0, 0.0);  --  its path's middle line (longer than its front where it meets a path)
@@ -2042,15 +3552,102 @@ package Castle.Colony is
       Along_B  : Natural := 0;             --  blocks along its front
       Snap     : Box_Snap := Free;
       Corner   : Lot_Corners := [others => (0.0, 0.0, 0.0)];   --  its box: 1 and 2 along its front, from its beginning
+      Rim      : Natural := 0;             --  a stockpile to be made one level: a strip is kept round it for its walls,
+                                           --  its box that much further from its path's edge and its pathway that
+                                           --  much further out (Set_Pile_Rim); how many rings wide (Set_Wall_Steps)
+      Stepped  : Boolean := False;         --  and its walls will stand in it stepped (Set_Wall_Steps)
    end record;
    Box_Snap_M : constant := 2.0;
+   --  **Paths lie side by side** (John, 2026-12-09: "Paths no longer overlap, so when you're building
+   --  hovels and connecting them to the square, whatever, the paths connect together along their length.
+   --  They don't overlap.  Same with the stable, same with the stockyard.  The pathways no longer overlap.
+   --  They will connect together.  The habitation with the hovels and stuff, with habitation on both
+   --  sides of the pathway, that will remain a single 1 meter wide pathway"; his page of that day:
+   --  "HOVEL PATHWAY + SQUARE PATHWAY = 2m").  A zone put down along a path took that path for its own
+   --  (its front on that path's line: "nothing new is laid where a path lies already").  Now, where that
+   --  path is another's, the zone brings its own and lays it beside: its front's line a path's width
+   --  further out on its own side (Path_Width_M squarely; aslant Beside_Slant_B blocks along X and along
+   --  Y, 1.06 m: across a slanting line the corners of blocks come every 35 cm), so that the two strips
+   --  lie side by side and there are two metres of path between the two zones.  A path is another's
+   --  where it is the square's own, or where some zone's ground lies along it on the other side (within
+   --  a block of its strip's edge, over the length the new zone would lie along it).  Housing shares a
+   --  path with housing, as it did; a path nobody's ground lies along on the other side (one the path
+   --  tool laid, a road, the far end of a long path) is taken as it was.
+   --  Of a box (Box_At) and of housing pulled along a path (Pull_Line: it is then a line of its own,
+   --  beside that path, as long as it was pulled; begun on that path's own line, on the side whose
+   --  ground is nobody's).  Aslant, a row of blocks lies between two such strips (18 cm): it is the
+   --  path's to lay, as the ground between a path and a zone beside it is (Set_Path_Verge, whose rule
+   --  takes a column with a strip of its own stretch squarely on one side of it and the strip of a
+   --  stretch that runs the same way on another).
+   --  Set_Paths_Beside (False), --no-paths-beside: a zone takes the path it is put down along, whosever
+   --  it is, as before.  Saved with the colony since blob 70 (a horse is backed in by it long after the
+   --  zones are put down: Go_Stable_Cart); Reset leaves it as the program has it.
+   Beside_Slant_B : constant := 3;
+   procedure Set_Paths_Beside (On : Boolean);
+   function Paths_Beside return Boolean;
    function Box_Side_M (Kind : Box_Kind) return Float;
    function Box_At (Kind : Box_Kind; Middle : Vec3; Way : Way_Index) return Placement;
    function Box_Middle (P : Placement) return Vec3;
+   --  **A box is drawn to the nearest front it can be put down at** (2026-12-13; found the night of
+   --  2026-12-12 at two of the fourteen awkward squares; John, 2026-12-12: "things need to be intuitive").
+   --  Box_At offers every front within reach of where the box is held and took the nearest, whether or not
+   --  the box could lie there: with a neighbour's pathway ending by the square's corner the nearest was the
+   --  line of that pathway's side stretch carried on, through the square ("a zone is in the way of its path")
+   --  or with its box over a path ("it overlaps a path"), where the square's own path, a few decimetres
+   --  further from the hand, would do.  With the rule, a front at which the box would lie over a zone's
+   --  ground or a path, or its own path would run through a zone, gives way to the nearest of the others at
+   --  which it can be put down; if it can be put down at none of them the nearest stands and is refused as
+   --  it was.  Only those three refusals, which are of what the front was drawn to: a box refused for its
+   --  ground (too steep, a fall of more than three metres, no ground), for a cart or for a count is refused
+   --  where it is held, and the player is told why.
+   --  Set_Front_Search (False), --no-front-search: the nearest, as before.  Not saved (it is asked as a box
+   --  is put down, and what is put down is saved).
+   procedure Set_Front_Search (On : Boolean);
+   function Front_Search return Boolean;
+   --  **A stockpile's pathway goes round its perimeter** (John, 2026-12-10: "The only zones right now
+   --  that get paths around their perimeter are the stockpiles and the square"; his pages of
+   --  2026-12-09: "PATHWAY PEREMETER" with an arrow to the lumber stockpile's edge, "PATH +1m" along
+   --  it, "HOVEL + STOCKPILE PATH +2m" between it and the habitation beside it; his document since
+   --  0.18: "put down whole with a pathway round its perimeter").  A stockpile put down whole had the
+   --  path along its front.  Now three more stretches are ordered with it, along its two sides and
+   --  its back, a path's width each, outside its ten metres (twelve by twelve with them, as the
+   --  square is seventeen with its own), and the band lays them as it lays any path.  Squarely their
+   --  lines lie half a path outside its box.  At 45 degrees they lie on the nearest lines of block
+   --  corners that keep off it: three rows of corners out from its sides (53 cm), and its back's
+   --  line the first such row a path's width or more behind its box that meets them on a corner
+   --  (11.14 m from its front's line: the row of blocks between is the path's to lay, Set_Path_Verge).
+   --  **Nothing is refused for them** (his "we don't want to limit the player", 2026-11-19): a part
+   --  of one that would lie on a zone's ground, over a cart, or along another path's strip beside
+   --  its own line (pathways do not overlap: that path is its pathway there) is left out, and the
+   --  rest is ordered; where a path lies along a stretch's very line already, nothing new is laid.
+   --  A zone put down along one of them later lays its own path beside it, as along any zone's path
+   --  (Set_Paths_Beside): two metres between the two zones.  They are paths like any other from then
+   --  on: an order to take one away is refused while the stockpile stands and takes it once the
+   --  stockpile is gone, and they stay when the stockpile is removed.  A box held over or beside one
+   --  is put down along it as along any path; two stockpiles side to side share the stretch between
+   --  them (its line is taken: nothing new is laid there).
+   --  Not the stockyard's and not the stable's: "the only zones right now".  (Mine: that it lies
+   --  outside the stockpile's 10 x 10 m; and its corners' outermost block columns, which no
+   --  stretch's strip reaches, as at any corner two paths make.)
+   --  Set_Pile_Ring (False), --no-pile-ring: a stockpile has the path along its front alone, as
+   --  before.  Not saved: a stockpile is put down by the rule as the program has it.
+   --  Box_Ring_Left: parts of such pathways left out since the program began (for the tools).
+   procedure Set_Pile_Ring (On : Boolean);
+   function Pile_Ring return Boolean;
+   function Box_Ring_Left return Natural;
+   Max_Ring_Runs : constant := 12;
+   type Ring_Run is record
+      A, B : Vec3 := (0.0, 0.0, 0.0);
+   end record;
+   type Ring_Runs is array (1 .. Max_Ring_Runs) of Ring_Run;
    type Box_Plan is record
       Where : Placement;
       Lot   : Lot_Plan;                    --  Lot.Ok: it would be taken (its ground: Planned_Run_At)
       New_Path_M : Float := 0.0;           --  metres of its path that no path lies along yet
+      Ring   : Ring_Runs;                  --  a stockpile's pathway round its other three sides: what would be
+      Ring_N : Natural := 0;               --  ordered of it (Set_Pile_Ring), how many metres that is,
+      Ring_M : Float := 0.0;               --  and how many parts of it are left out
+      Ring_Left : Natural := 0;
    end record;
    function Plan_Box (Kind : Box_Kind; Middle : Vec3; Way : Way_Index) return Box_Plan;
    procedure Place_Box (Kind : Box_Kind; Middle : Vec3; Way : Way_Index; Cells : out Natural);
@@ -2087,6 +3684,17 @@ package Castle.Colony is
    --  down with it off keeps its trees.
    procedure Set_Box_Fell (On : Boolean);
    function Box_Fell return Boolean;
+   --  **A felled tree's logs fall where its feller can get to them** (2026-12-14; a fault found timing that
+   --  day's work, colony_run --nav-stats).  They are put a metre beyond the trunk, away from the feller, at the
+   --  highest floor a serf could stand on there; and that floor can be the top of something built, a metre up
+   --  with no way onto it: the top rail of the stable's pen in the game as it is played.  The forester whose
+   --  logs they are then goes for them again and again (some 314 times in 41 days), each time by a search of
+   --  the whole map that ends short of them, a tenth of a second, and never lifts one.  With the rule, where no
+   --  way is found from the feller to that place the logs lie at the feller's own feet.
+   --  Set_Logs_Reach (False), --no-logs-reach: at the highest floor a metre beyond the trunk whatever it is,
+   --  as before.  Not saved.
+   procedure Set_Logs_Reach (On : Boolean);
+   function Logs_Reach return Boolean;
    function Box_Trees_Left return Natural;    --  trees and stumps still to take out of such stockpiles
 
    ------------------------------------------------------- the homestake and the campfire one
@@ -2105,9 +3713,10 @@ package Castle.Colony is
    --  stake's place is the fire's, the square's middle, on a corner of
    --  blocks, and everything that is measured from the stake is measured
    --  from there as before.  The band arrives round it.  The square is the
-   --  camp's zone, Square_Side_M a side (aslant, 11.02 m: its path lies on
+   --  camp's zone, Square_Side_M a side (aslant, 14.91 m: its path lies on
    --  the corners of blocks; ten metres and 9.96 until 2026-11-21, see
-   --  Set_Square_Wide), all of it the camp's floor: the band brings
+   --  Set_Square_Wide; eleven and 11.02 until 2026-12-09, see
+   --  Set_Square_Fifteen), all of it the camp's floor: the band brings
    --  the whole of it to one level and treads it to bare earth, as it
    --  does the ground round a camp's fire, before the hearth is built.
    --  Round the outside of it lies a path, four stretches from corner to
@@ -2153,7 +3762,8 @@ package Castle.Colony is
    --  Plan_Square is what Place_Square would take, nothing changed (its
    --  floor's ground: Planned_Run_At).  The zone keeps its frame: From the
    --  first corner of its path's line, Way, Along_B the blocks of one side.
-   Square_Side_M : constant := 11.0;      --  (10.0 until 2026-11-21, and with Set_Square_Wide off)
+   Square_Side_M : constant := 15.0;      --  (10.0 until 2026-11-21, and with Set_Square_Wide off; 11.0 until
+                                          --  2026-12-09, and with Set_Square_Fifteen off: Square_Side_New)
    Square_Fall_M : constant := 1.5;
    Square_Core_M : constant := 4.0;
    --  (the rings reserved outside each side of its floor for a wall, below: side 1 along its way
@@ -2171,7 +3781,8 @@ package Castle.Colony is
                                                                --  the very level Place_Square then founds it at
    end record;
    function Plan_Square (Middle : Vec3; Way : Way_Index) return Square_Plan;
-   procedure Place_Square (Middle : Vec3; Way : Way_Index; Band_Size : Positive; Seed : Castle.Hash.U64);
+   procedure Place_Square (Middle : Vec3; Way : Way_Index; Band_Size : Positive; Seed : Castle.Hash.U64;
+                           With_Households : Boolean := False);
    function Square_Refusal return String;   --  why the last Plan_Square or Place_Square was refused ("" if it was not)
    function Square_Off_M return Float;
    --  How far the ground of the last square planned lies off its middle's,
@@ -2201,6 +3812,110 @@ package Castle.Colony is
    --  saved, and nothing to a square that is founded: that keeps the size it was founded with.
    procedure Set_Square_Wide (On : Boolean);
    function Square_Wide return Boolean;
+   --  **The square of fifteen metres** (John, 2026-12-09, the overhaul's first step: "The square is going
+   --  to be extended by 2 meters on on each on each side, and the corners of the square are going to be
+   --  used as the intermediate storage at the beginning of the game"): a floor of fifteen metres,
+   --  seventeen with its path (aslant 14.91 m, its path on the corners of blocks, as ever); its ground
+   --  worked a square metre at a time from its edges, the fire in the middle of the middle one, as the
+   --  square of eleven's is, and reaching Patch_Span each way.  Everything else of a square is as it
+   --  was: its walls outside its floor, its stairs, its path stepped, and the ground it takes: no more
+   --  than Square_Fall_M off its middle's.  Over its longer side fewer places are so level: round the
+   --  place the game was played at until 2026-12-09 (1238 1058), of 709 middles tried, the square of
+   --  eleven is taken at 132 squarely and 137 aslant, this one at 101 and 92 (colony_run
+   --  --square-census 120 8), and that place itself, two metres off, takes none.  (With two metres
+   --  allowed, the same slope over the longer side, 115 and 105 are taken, that place among them.  Left
+   --  at a metre and a half, his to say: tried at two metres in a scratch copy at twelve places on
+   --  2026-12-09, ten were made whole, banks of up to nine blocks walled; docs/systems/colony.md.)
+   --  Set_Square_Fifteen (False), --square-11: a square is founded eleven metres, as before.  Not
+   --  saved, and nothing to a square that is founded: that keeps the size it was founded with.
+   --  Square_Side_New: the floor's side a square founded now would have (10, 11 or 15 m).
+   procedure Set_Square_Fifteen (On : Boolean);
+   function Square_Fifteen return Boolean;
+   function Square_Side_New return Float;
+   function Square_Side return Float;
+   --  (the floor's side of the square this colony was founded on, metres: 10, 11 or 15; nought with none.
+   --  A measure that looks a square over asks this for how far to look: colony_run's Pit_Reach.)
+   function Stone_Stand (Bx, By, Bz : Integer; Where : out Castle.Math.Vec3) return Boolean;
+   --  (where whoever prises stone off the boulder's block there is sent to stand, Stand_Beside's own
+   --  answer; False where that block is no source of stone, no place is found, or, with
+   --  Set_Stand_Home, the place cannot be got home from.  For a measure that asks whether such a
+   --  place can be got back from: colony_run's look for pits.)
+   --  **A place to stand at for stone is one that can be got home from** (found 2026-12-10 by the
+   --  runner's look for pits, the first time it reached past a square's path: by a square at 944 900
+   --  the river's bed, a metre beyond the path's corner, has a cell of water half a metre deep under
+   --  a boulder's drop of a metre, with deeper water than is waded on its other sides.  The walking
+   --  map lets one drop a metre and climb half: the cell is got into and not out of.  Stand_Beside
+   --  takes the floor nearest a block that is walked or waded and is not rock, and named that cell
+   --  as the place to stand for a block of the boulder over it; whoever prises stone walks into the
+   --  cell of the place.  No run caught anybody there; whoever is sent starves.)  Now whoever sets
+   --  out to prise stone off a block, for the stores, for a wall or off a path's strip, is sent only
+   --  to a place with a way from it to the homestake: with none, that block is left as one with no
+   --  way to it is, and the next is tried.
+   --  Set_Stand_Home (False), --no-stand-home: as it was.  Not saved.
+   procedure Set_Stand_Home (On : Boolean);
+   function Stand_Home_Rule return Boolean;
+   --  **A hollow of a square's floor shut in by standing rock is left out of its ground** (found
+   --  2026-12-10, a square of fifteen metres at 800 980 made alone: the first of 273 with a pit of
+   --  its own making, and the band's making of it has the same).  A boulder further out than
+   --  Square_Core_M is left standing and the floor is made round it; the floor of fifteen metres
+   --  reaches boulders the floor of eleven did not.  Where earth lies in a hollow of the rock, a cell
+   --  of the walking map or more, and is dug down to the floor's level with the rest, the rock round
+   --  it stands more than a step over it on every side: it is dropped into from the boulder's top
+   --  and not climbed out of (there: three quarters of a metre square, a block dug off it).  Now such
+   --  ground is no part of the square, as a tree's foot was not before trees were felled for one:
+   --  at the founding, the walking map as the made square will have it is gone over from the middle,
+   --  and a cell of the floor's earth that is walked and not come to both ways is left out of the
+   --  square's zone.  It lies as it lay: nothing is dug or filled there.  A square keeps the ground
+   --  it was founded with: nothing of this is asked again.
+   --  Set_Rock_Hollow (False), --no-rock-hollow: as it was.  Not saved (the zone's ground is).
+   --  Square_Hollow_Columns: block columns the last square planned or founded left out so.
+   procedure Set_Rock_Hollow (On : Boolean);
+   function Rock_Hollow return Boolean;
+   function Square_Hollow_Columns return Natural;
+   --  **Left as the land lies, a slice of the square's path has none of its hollows filled** (found
+   --  2026-12-10: the one square of 273 of fifteen metres, made alone, that stood otherwise with its
+   --  path laid last metre first: 780 860 at 45 degrees, one block column a block higher).  A slice
+   --  of the square's path is brought to the floor's level whole, or left as the land lies; left, each
+   --  column of it was still raised where it lay in a hollow, to the lowest of the ground beside it
+   --  as that stood when its metre was laid.  There a dent of two columns lies beside coal in the
+   --  turf, which a path's reading does not know: open, it was left; with the path beside it laid
+   --  and raised first, what was left of it was closed and was filled.  Now a column of such a slice
+   --  is laid at its own top and nothing else: what it becomes goes by nothing beside it.  (A first
+   --  mend, any ground closing a hollow in, made two other squares of 155 stand otherwise and was
+   --  taken out again the same morning.)
+   --  Set_Slice_Left (False), --no-slice-left: as it was.  Not saved.
+   procedure Set_Slice_Left (On : Boolean);
+   function Slice_Left return Boolean;
+   --  **The square's corners are its first store** (John, 2026-12-09: "the corners of the square are going to
+   --  be used as the intermediate storage at the beginning of the game for storing, straw and initial pile of
+   --  wood and food, stuff like that, at the square until the stockyard is built ... once the stockyard's
+   --  built, everything's moved to the stockyard, the storehouse, and everything like it is now").  A square
+   --  of fifteen metres is founded with places in its four corners: in each a triangle of places of a metre,
+   --  Corner_Store_M of them along each side and one fewer in each row further in (his page of that day
+   --  hatches the four corners so: "CORNERS INITIAL STORAGE"; fifteen a corner, sixty in all, fewer where
+   --  the middle of one is not the square's own ground, a boulder's column: that one is not made; the nearest
+   --  7 m from the fire, clear of where the band sleeps, Bed_Far_M, and five metres of each side left open
+   --  between two corners): places as a stockpile's are, on the camp's own floor, the camp's zone their
+   --  zone.  A carrier takes one that holds its kind and has room before an empty one (Corner_Gather_M:
+   --  they are few, and a kind laid down a load to a place had every one in three days).  The band puts things
+   --  there and takes them from there from its first hour, as at a stockpile, so a colony needs no stockpile
+   --  put down to begin.  A place something stands in (a tree's foot, rock) takes nothing while it does.  The
+   --  floor is made under them as under anything that lies on it, and what lies on one lies on the floor as
+   --  it is then (Settle_Piles).
+   --  Once the storehouse stands they are closed, and what lies on them is taken to the stockyard as a
+   --  stockpile's ordered removed is: by a stockhand by hand, to the staging; by a porter with empty hands;
+   --  never by cart.  Emptied, they are places no more (Corner_Places is nought then, and the corners are
+   --  the square's floor).  A square of eleven metres has none: its corners lie where the band sleeps.
+   --  Set_Corner_Store (False), --no-corner-store: a square is founded with no places, as before.  Not
+   --  saved, and nothing to a square that is founded.  First values of mine.
+   Corner_Store_M : constant := 5;
+   Corner_Gather_M : constant := 30.0;   --  (an empty place of them is as good as one holding the kind this much
+                                         --  further off: a kind is gathered on the places that hold it, Go_Store)
+   procedure Set_Corner_Store (On : Boolean);
+   function Corner_Store return Boolean;
+   function Corner_Places return Natural;         --  the places the square's corners have now (none, or gone: 0)
+   function Corners_Emptied_H return Long_Float;  --  (a measure: when the last of them was gone, game hours; not yet: < 0)
+   function Corner_Moves return Natural;          --  (a measure: loads set out for off them once they were closed)
    --  **A special zone's area is kept whole** (John, 2026-11-21: "A rule, the area of a special zone
    --  like these takes precedent, so if a retaining wall is needed put it on the zones edge, shift the
    --  path. So the area of the campfire stays 11x11m + the wall on the sides if needed then the path
@@ -2459,6 +4174,24 @@ package Castle.Colony is
    --  Set_Strip_Wait (False), --no-strip-wait: as it was.  Not saved.
    procedure Set_Strip_Wait (On : Boolean);
    function Strip_Wait return Boolean;
+   --  **And a strip's column beside a rock in its path's line waits for the path that would lay it**
+   --  (found 2026-12-10 by the sites' scan of squares of fifteen metres, on a grid they do not
+   --  overlap on: the one square of 51 that stood otherwise with its walls built when half its paths
+   --  were laid; 1206 1022 aslant).  A strip's column reads its path at the column straight out from
+   --  it; where a boulder stands there it has no path to go by and none to come, and goes by the
+   --  laid path nearest along that side.  But its own quarter metre of path (aslant, the columns
+   --  on the other diagonal from the one straight out) may be still to lay, and laid level with the
+   --  floor it takes the strip beside it with it, as path: capped with stone before, the stone
+   --  stayed (two block columns of stone in the path's edge, and the quarter metre left unlevelled:
+   --  Lay_Metre takes stone for ground it does not know).  And the laid path nearest along the side,
+   --  read while a nearer one is still to lay, is another reading.  Now such a column has nothing
+   --  planned while its own quarter metre is still to lay or within a flight's reach of one that
+   --  is, or while the reading it would take may yet change (a column nearer along the side, or as
+   --  near, still to lay; the one read within a flight's reach of one still to lay).  Only with
+   --  Set_Strip_Wait on.
+   --  Set_Strip_Rock (False), --no-strip-rock: as it was.  Not saved.
+   procedure Set_Strip_Rock (On : Boolean);
+   function Strip_Rock return Boolean;
    procedure Set_Corner_Whole (On : Boolean);
    function Corner_Whole return Boolean;
    --  Which of those four square metres block column (Bx, By) is of (1 to 4; 0: none, or no square
@@ -2583,23 +4316,19 @@ package Castle.Colony is
    Most_Builders : constant := 4;
    procedure Set_Builders (N : Natural);
    function Builders_Most return Natural;   --  0: no limit
-   --  **A builder with no house of its own helps at a larger one** (John,
-   --  2026-11-23: "let's also have builders who finish their project help
-   --  finish larger projects together").  A forester that could take a house
-   --  (the best free at building, while fewer than Most_Builders build) and
-   --  finds none without a builder goes to a larger house that is being
-   --  built: one whose blueprint is more than Help_Over_B blocks (a hovel's
-   --  is some 3,400, the storehouse's some 15,000: today, the storehouse),
-   --  the one with the most still to lay, where no more than Help_Most build
-   --  already.  It is a builder of that house beside its own: it makes
-   --  ready a square metre of its ground that nobody else is at, fetches
-   --  what it is short of, and lays the next blocks of its blueprint with
-   --  what lies there, until it stands.  It leaves when a house has no
-   --  builder (it takes that one) and while the roof is thatched (one
-   --  ladder, one thatcher).  The house is its first builder's: whoever of
-   --  them has the lower number.  Helpers count among the Most_Builders.
-   --  Set_Build_Help (False), --no-build-help: one builder a house, as
-   --  before.  Not saved (who builds what always was).
+   --  Build in pairs, up to four at a large site. One worker takes
+   --  the ladder or operates the hoist. Others start the next project.
+   --  All count against the player's builder limit. The lowest member
+   --  number still assigned leads, so another can take over immediately.
+   --  Assignment is saved in each member's Site. These comparison
+   --  switches are scenario rules only. --no-work-crews restores help
+   --  only on large jobs after all free plots have a builder.
+   --  --no-build-help disables both forms of help.
+   procedure Set_Work_Crews (On : Boolean);
+   function Work_Crews return Boolean;
+   --  Builders seat and recover planks on a compacted pad.
+   procedure Set_Floor_Boards (On : Boolean);
+   function Floor_Boards return Boolean;
    Help_Over_B : constant := 6_000;
    Help_Most   : constant := 3;
    procedure Set_Build_Help (On : Boolean);
@@ -2639,6 +4368,10 @@ package Castle.Colony is
    --  Not saved.
    procedure Set_Zigzag (On : Boolean);
    function Zigzag return Boolean;
+   --  Start at the door of a turned house. Test the way out of a
+   --  foundation cut from the actual end of the walk. Disable only to
+   --  replay older digs, which tested the proposed square. Not saved.
+   procedure Set_Door_First (On : Boolean);
    Lot_M            : constant := 7.0;
    Retain_Over_B    : constant := 1;      --  a rise or a fall of more than this many blocks at the edge of a
                                           --  house's ground is held by a wall of stone (John: "if its over .25m")
@@ -2663,11 +4396,13 @@ package Castle.Colony is
                                           --  reaches over to a neighbour's)
 
    --  A trade is earned, not given: taken up by someone whose job leads to
-   --  it (Trade_From) when there is work for it, and left for that job when
-   --  there is not.  The builder is the first.  (Saved by position.)
-   type Trade_Kind is (No_Trade, Builder, As_Stockman, As_Carpenter);
-   Trade_From : constant array (Trade_Kind) of Job_Kind :=
-     [No_Trade => Unassigned, Builder => Forester, As_Stockman => Porter, As_Carpenter => Forester];
+   --  it when there is work for it, and left for that job when there is
+   --  not.  The builder is the first.  (Saved by position.)  Which job leads
+   --  to a trade, the skill it is taken up by and the building it waits for
+   --  are one table read from its row of his design document: Castle.Job_Ladder
+   --  (until 2026-12-09 a constant here that nothing read, and the names of
+   --  the jobs and skills written where each was used).
+   type Trade_Kind is (No_Trade, Builder, As_Stockman, As_Carpenter, As_Stockhand, As_Fisher);
    function Trade_Of (I : Positive) return Trade_Kind;   --  Builder: it has a house to build; As_Stockman:
                                                          --  the storehouse's stockman; As_Carpenter: its carpenter
    function Site_Of (I : Positive) return Natural;       --  the house it is building (0: none)
@@ -2793,9 +4528,35 @@ package Castle.Colony is
    --  What one row of it would take (the side it was begun on, or the
    --  other), with nothing changed: the plan's ground is Planned_Run_At;
    --  Cells, with Count, the hovels it would hold.
+   type Housing_Outlook is record
+      Waiting   : Natural := 0;   --  households without a finished home
+      Under_Way : Natural := 0;   --  places for them in homes being built
+      Plots     : Natural := 0;   --  unstarted lots across all streets
+      Missing   : Natural := 0;   --  households needing more land
+      At_Limit  : Boolean := False;
+   end record;
+   function Housing_Now return Housing_Outlook;
+   type Home_Outline is record
+      Walls : Lot_Corners := [others => (0.0, 0.0, 0.0)];
+      Door  : Vec3 := (0.0, 0.0, 0.0);
+      Bay   : Castle.Buildings.Bay_End := Castle.Buildings.No_Bay;
+   end record;
+   type House_Outlines is array (1 .. Max_Houses) of Home_Outline;
+   type Housing_Survey is record
+      Ready   : Boolean := False;
+      Rows    : Natural := 0;
+      Prior   : Natural := 0;
+      Outlook : Housing_Outlook;
+      Homes   : House_Outlines;    --  1 .. Outlook.Plots, in building order
+   end record;
+   --  Read both sides together, including the effect of the path on old
+   --  lots. This uses the planning workspace like Plan_Housing_Pull.
+   function Survey_Housing (Line : Pull_View; Rows : Pull_Rows) return Housing_Survey;
+
    procedure Pull_Housing (Line : Pull_View; Rows : Pull_Rows; Lots : out Natural);
    --  Its path planned for the band to lay (laid, with the band's labour
-   --  off) and its rows zoned.  Lots: the lots laid out on what was zoned.
+   --  off) and its rows zoned. Lots counts the unstarted houses in the
+   --  resulting zones, counting a zone shared by both rows only once.
    function Pull_Refusal return String;       --  why the last of those two was refused ("" if it was not)
    function Pull_Path_M return Float;         --  metres of path the last Pull_Housing added
    function Pull_Gave_Way return Natural;     --  block columns of housing that gave way under them
@@ -2881,7 +4642,7 @@ package Castle.Colony is
    Ladder_Wood : constant := 1;       --  logs a ladder is made of
    Ladder_S    : constant := 20.0;    --  seconds it takes to make
    Ladder_Fells_Most : constant := 2; --  trees a builder goes to fell for want of that log, before it thatches from the ground
-   Ladder_M    : constant := 3.4;     --  its length (drawn)
+   Ladder_M    : constant := 2.0 * Castle.Construction.Half_Ladder_M;     --  its length (drawn)
    procedure Set_Ladders (On : Boolean);
    function Ladders return Boolean;
    function Ladders_Made return Natural;             --  all told
@@ -2896,6 +4657,35 @@ package Castle.Colony is
    end record;
    Ladder_Lean : constant := 1.3;                    --  it rises at least this much for each metre out
    function Ladder_At (H : Positive) return Ladder_View;   --  house H's
+   --  One ladder per house. During the lift the carrier and both rails
+   --  use the house's frame. A new job can reverse a pickup in place.
+   Ladder_Lift_Ticks : constant := Tick_Hz * 3 / 2;
+   function Handling_At (I : Positive) return Natural;  --  house, or 0
+   function Ladder_Lift (I : Positive) return Float;    --  shoulder 0, eave 1
+   Climb_Step_Ticks : constant := 6;
+   --  Unfold the bay before mounting the first rung. Reverse the
+   --  same clock to pack it, even after a change of job. Both feet
+   --  stay down until the deck is seated and the stays are pinned.
+   Scaffold_Setup_Ticks : constant := Tick_Hz * 3;
+   --  One portable bay travels between the shared tool rack and the
+   --  upper wall. The stored, carried and planted views are exclusive.
+   procedure Set_Scaffold_Trips (On : Boolean);
+   procedure Set_Scaffold_Decks (On : Boolean);
+   function Scaffold_Wing (I : Positive) return Castle.Construction.Scaffold_Side;
+   function Scaffold_Offset (I : Positive) return Float; --  metres along the planks from the ladder
+   function Scaffold_Walking (I : Positive) return Boolean;
+   function Stored_Scaffold return Castle.Construction.Scaffold;
+   function Carrying_Scaffold (I : Positive) return Boolean;
+   function Scaffold_Held (I : Positive) return Float;
+   function Scaffold_Stride (I : Positive) return Float;
+   function Scaffold_Bearing (I : Positive) return Vec3;
+   function Scaffold_Of (I : Positive) return Castle.Construction.Scaffold;
+   function Scaffold_Opening (I : Positive) return Float; --  folded 0, pinned 1
+   function Scaffold_Phase (I : Positive) return Float;
+   function Ladder_Site (I : Positive) return Natural;
+   function Climb_Phase (I : Positive) return Float;    --  0 at the foot, 1 with both boots on the work rung
+   function Changing_Rungs (I : Positive) return Boolean;
+   function Climbing_To_Work (I : Positive) return Boolean;   --  on the way up, never descending
    function Aloft (I : Positive) return Boolean;           --  it is up a ladder, at a roof
    function Shown_At (I : Positive) return Vec3;
    --  Where member I is to be seen: Where (I), or on its ladder's rungs.
@@ -2903,9 +4693,28 @@ package Castle.Colony is
    type House_Phase is (Ground, Flooring, Framing, Walling, Roofing, Trimming, Yard, Standing);
    --  (Yard: a storehouse's yard, after its roof)
    type House_Wait is (Not_Waiting, For_A_Builder, For_Wood, For_Straw, For_A_Way, For_Stone);
+   --  The two wall beds leave space between them for the children.
+   type Child_Bed is record
+      Resident : Natural range 0 .. Max_Members := 0;
+      Made : Boolean := False;
+   end record;
+   type Child_Beds is array (1 .. 2) of Child_Bed;
+   function Child_Bed_At (H, Place : Positive) return Vec3;
+   --  Local direction from pillow toward the foot and the wall shelves.
+   function Bed_Axis (H : Positive) return Vec3;
+   function Bed_Tuck_M (H : Positive) return Float;
+   function Has_Residents (H : Positive) return Boolean;
+   function Homes_Needed return Natural;    --  households still without a roof
    type House_View is record
       Kind    : Castle.Buildings.Building_Kind := Castle.Buildings.Hovel;
       Zone    : Natural := 0;
+      Lumber_Camp : Boolean := False;
+      Bay : Castle.Buildings.Bay_End := Castle.Buildings.No_Bay;
+      Fitted : Boolean := False;
+      Bunkmate : Natural := 0;
+      Second_Bed : Vec3 := (0.0, 0.0, 0.0);
+      Has_Second_Bed : Boolean := False;
+      Middle_Beds : Child_Beds;
       Owner   : Natural := 0;                 --  whose it is (0: nobody's just now)
       Builder : Natural := 0;                 --  who is building it (0: nobody)
       Phase   : House_Phase := Ground;
@@ -2928,13 +4737,11 @@ package Castle.Colony is
       Reach_R : Natural := 0;                 --  from its path) and to its right, to meet the ground of a house
                                               --  begun before it (block columns; 0: it does not, or they touch)
       Marked  : Boolean := False;             --  the player has marked it for razing (Unzone_Housing, Mark_Hovel)
-      Turn    : Float := 0.0;                 --  it is drawn turned this far (radians) about the middle of its
-                                              --  doorway (Doorway_At (K, 1)); 0: as it stands
+      Turn    : Float := 0.0;                 --  angle in radians about Pivot, zero when drawn as it stands
       Turn_Ground : Boolean := False;         --  and its ground is made where it is drawn (Set_Turn_Ground)
       Drawn   : Lot_Corners := [others => (0.0, 0.0, 0.0)];   --  Corner as it is drawn (one not turned: Corner),
       Drawn_Door : Vec3 := (0.0, 0.0, 0.0);   --  and Door
-      Pivot   : Vec3 := (0.0, 0.0, 0.0);      --  the point it is drawn turned about (the middle of its doorway;
-                                              --  a storehouse's: near its middle)
+      Pivot   : Vec3 := (0.0, 0.0, 0.0);      --  usually the doorway, the centre for a fitted fisher's hut
       Walk          : Boolean := False;       --  it is one that is walked where it is drawn (such a storehouse; a
                                               --  hovel placed turned since 2026-11-20): what is said of its inside
                                               --  (Bed) is said where it is drawn
@@ -2947,7 +4754,44 @@ package Castle.Colony is
                                               --  builder; a storehouse's while its frame, walls and roof go up)
    end record;
    function House_Count return Natural;
+   --  Read the design as built, including the bay, openings and
+   --  timber choices. The runner can price the work independently.
+   function House_Design (K : Positive) return Castle.Buildings.House;
    function House_At (K : Positive) return House_View;   --  K in 1 .. House_Count
+   --  How far on zone Z's granary is, for whoever looks at it or at its farmstead.
+   type Granary_Stage is
+     (Not_Ordered,
+      Clearing,                                             --  its ground: what lies there is carried off it first
+      Raising,
+      In_Use,
+      Emptying,                                             --  ordered down: what it holds is carried out first
+      Coming_Down);
+   type Granary_View is record
+      House : Natural := 0;
+      Stage : Granary_Stage := Not_Ordered;
+      Stuck : Boolean := False;                             --  (clearing or emptying: no place has room for it)
+      Places, Taken : Natural := 0;                         --  its own places, those of them something lies in,
+      Holds : Per_Kind := [others => 0];                    --  and what does
+   end record;
+   function Granary_At (Z : Positive) return Granary_View;
+   --  A tick observer needs only the build and material counts, without
+   --  computing a house's corners, beds and reasons for waiting.
+   type Site_View is record
+      Builder, Placed : Natural;
+      Lying : Per_Kind;  --  blocks' worth delivered but not yet laid
+      Built : Boolean;
+      Frame : Castle.Construction.Gable := Castle.Construction.No_Gable;
+      Spare_Wood, Spare_Straw : Natural := 0;
+      --  Of Lying, the blocks to show on the camp floor after setting
+      --  aside the next piece. No stock changes hands for this view.
+   end record;
+   function Site_Progress (H : Positive) return Site_View;  --  H in 1 .. House_Count
+   type Site_Stack is record
+      Bed : Stack_Bed;
+      Ready : Boolean;  --  the ground has been made here and is still clear
+      Blocks : Natural; --  delivered and still available for this phase
+   end record;
+   function Site_Stack_At (H : Positive; Kind : Castle.Piles.Goods) return Site_Stack;
    --  A hovel beside a path at 45 degrees is turned to it (John, 2026-11-19:
    --  "can't we just \"detatch\" the entire building and rotate it?"; the
    --  third step of it).  When a hovel is placed, the path nearest its
@@ -3006,6 +4850,30 @@ package Castle.Colony is
    --  drawn through its turn, the ground it is drawn on kept off).  Saved.
    procedure Set_Hovel_Walk (On : Boolean);
    function Hovel_Walk return Boolean;
+   --  **A building at 45 degrees is built where it is drawn** (John, 2026-12-06, of the call put to him the
+   --  day before, whether the colony itself should walk a builder to where the work is drawn: "build it").
+   --  Its blocks stand square to the grid and are drawn an eighth of a turn round; until now whoever built
+   --  it, and whoever carried to it, went by the blocks as they stand and was drawn through the turn: some
+   --  0.8 m aside for every metre from the point turned about, put on as they came, so that they were seen
+   --  to slide and to hurry.  With this on (the default) **nobody is drawn through a turn any more while
+   --  such a building is built: the band goes to where the work is seen**.  Of a storehouse on a stockyard
+   --  along its path, of a hovel that is walked where it is drawn, and of the stable's building beside a
+   --  path at 45 degrees:
+   --    * the feet go by it as it is drawn from when its ground is made (a house's Pad_Done; the stable's
+   --      first block laid), not only from when it stands: its walls as drawn are walls (a hovel's slow)
+   --      from then, and where its blocks stand is level ground whatever stands there;
+   --    * where its builder stands to lay a block, the block it reaches for (Work_Spot), where a ladder is
+   --      stood and climbed, where a load for it is brought, where it is taken down from: each is the
+   --      place as drawn (To_Drawn of the place as it stands);
+   --    * a block is within reach, and somebody is in its way, by where it is drawn;
+   --    * a ladder's foot is still kept as the building stands (Ladder_At: the game draws it through the
+   --      turn, as everything of the building's own).
+   --  What is laid on the ground where it is drawn already (its floor, a storehouse's yard, the stable's
+   --  fence and trough) was always worked from there.  House_View.People_Turned is False of such a
+   --  building throughout, and Shelter_View.Walked True from the stable's first block.
+   --  Set_Build_Drawn (False), --no-build-drawn: as before.  Not saved: read as the band thinks.
+   procedure Set_Build_Drawn (On : Boolean);
+   function Build_Drawn return Boolean;
    --  **A turned hovel is placed wherever a square one would be** (John,
    --  2026-11-19: "we don't want to limit the player they need to be able to
    --  place diagonals on hillsides if they want to").  The fall of the ground
@@ -3046,7 +4914,8 @@ package Castle.Colony is
    --  The ground a turned house is drawn on off its own walls' place, for
    --  measuring (colony_run --turn-stats): the block columns under it as
    --  drawn and a block round (its eave) that are not under its walls as
-   --  they stand; those whose ground's top is not at its pad's level, and
+   --  they stand (a fitted terrace checks the whole drawn footprint);
+   --  those whose ground's top is not at its pad's level, and
    --  the most rows any is off; those with a tree, a bough or a bush over
    --  them as high as the house.
    type Drawn_Ground is record
@@ -3090,6 +4959,10 @@ package Castle.Colony is
       N_Roofs : Natural := 0;
    end record;
    function Yard_Pieces (K : Positive) return Yard_Pieces_View;
+   --  The rails of the fence of a stable beside a path at 45 degrees (Set_Stable_Turn), each straight from
+   --  post to post, two to a stretch, once both its posts stand (their blocks are pieces: the land does not
+   --  draw them); its posts are a block column each.  None for any other stable.  The game draws them.
+   function Pen_Rails (Of_Z : Natural := 0) return Yard_Pieces_View;   --  (Of_Z: of that stable; 0: Build_Stable's)
    --  A house's doorways, for the drawing of their leaves (John, 2026-11-17:
    --  "Add doors and animations to buildings"): one in a hovel's front, one
    --  in each end of a storehouse.  A doorway is still an opening of the
@@ -3140,6 +5013,7 @@ package Castle.Colony is
    --  and nobody else has; the nearest such to the fire.  Chosen once and
    --  kept (it makes its bed there), until something is built or dug where
    --  it lies.  First values, his to tune:
+   Fire_Warm_M  : constant := 6.0;      --  within reach of a lit hearth or its embers
    Bed_Near_M   : constant := 3.0;      --  a sleeper's middle is no nearer the fire than this (clear of the camp's floor),
    Bed_Far_M    : constant := 5.5;      --  and no further (asleep within 6 m of a warm fire it is not cold)
    Bed_Ring_M   : constant := 0.5;      --  places are tried on rings this far apart, this far apart round each
@@ -3156,11 +5030,70 @@ package Castle.Colony is
       Made   : Boolean := False;
       Feet   : Vec3 := (0.0, 0.0, 0.0);  --  where its sleeper's feet are: it lies back from there,
       Toward : Vec3 := (0.0, 0.0, 0.0);  --  away from this (a point a metre beyond its feet)
+      Tuck_M : Float := 0.0;             --  slide from the standing mark towards the wall when lying down
       By_Fire : Boolean := False;        --  at the camp, across the way to the fire: its sleeper turns to face it
    end record;
    function Sleeping_Place (I : Positive) return Bed_View;
    --  Where member I lies down to sleep now (Made: on a bed), and what its
    --  feet point to: its cloak lies there while it is not wearing it.
+   function Camp_Bed_Straw (I : Positive) return Natural;
+
+   --  A resident or stockhand setting down real straw. The load stays
+   --  in the worker's hands until Make_Bed accepts it. The recipient
+   --  can change while a carrier is on the way to the sleeping row.
+   type Pallet_View is record
+      Resident, House, Sheaves : Natural := 0;
+      Place : Bed_View;
+      Progress : Float := 0.0;
+   end record;
+   function Pallet_Work (I : Positive) return Pallet_View;
+
+   --  Seven fly tents on the fifteen metre square. The open eighth
+   --  sector leads from the cook to the wood stack. Across runs
+   --  between the sleepers, Outward along the ridge away from the fire.
+   subtype Pitch_Number is Positive range 1 .. 7;
+   Tent_Depth : constant := Castle.Canvas.Depth;
+   Tent_Spacing : constant := Castle.Canvas.Spacing;
+   type Camp_Pack_Phase is (On_Rack, Collect_Pack, Lift_Pack, Carry_Pack, Set_Pack, Dropped_Pack, In_Camp);
+   type Camp_Pack_View is record
+      Phase : Camp_Pack_Phase := On_Rack;
+      Kind  : Castle.Caravan.Camp_Load := Castle.Caravan.Fly;
+      Row   : Pitch_Number := 1;
+      Hand  : Natural := 0;
+      Items : Positive := 1;
+      Place : Vec3 := (0.0, 0.0, 0.0);
+      Turn, Progress : Float := 0.0;
+      From_Rack : Boolean := False;
+   end record;
+   function Baggage_Left return Castle.Caravan.Stacks;
+   function Camp_Pack (Kind : Castle.Caravan.Camp_Load; Row : Pitch_Number) return Camp_Pack_View;
+   function Hand_Pack (I : Positive) return Camp_Pack_View;
+   function Pitch_By_Hand return Boolean;
+
+   type Tent_Transfer is (Keep_Pitch, Strike_Pitch, Carry_Pitch);
+   type Tent_Pallets is array (1 .. 4) of Natural;
+   type Tent_View is record
+      Centre, Across, Outward : Vec3 := (0.0, 0.0, 0.0);
+      Places : Positive range 3 .. 4 := 4;
+      Outside : Boolean := False;
+      Pitched : Boolean := False;
+      --  A hand at the tent can lower it or open it again. The last
+      --  binding leaves the complete kit in reserve at Folded = 1.
+      Folded : Float := 0.0;
+      Hand : Natural := 0;
+      Transfer : Tent_Transfer := Keep_Pitch;
+      In_Use : Boolean := False;  --  a resident asleep here or on the way to bed
+      --  Bedded counts actual pallets. Occupied counts residents
+      --  needing their place here, even before the straw arrives.
+      Bedded, Occupied : Natural := 0;
+      --  Indexed by position across the tent, even after an exchange.
+      Pallets : Tent_Pallets := [others => 0];
+      Rolled : Castle.Canvas.Bed_Rolls := [others => False];
+   end record;
+   type Tent_List is array (Pitch_Number) of Tent_View;
+   function Camp_Tents return Tent_List;
+   procedure Set_Canvas (On : Boolean);
+
    function Camp_Bed (I : Positive) return Bed_View;
    --  The bed member I made itself at the camp (it lies there still when the
    --  member has a house, and when it is dead).
@@ -3175,6 +5108,13 @@ package Castle.Colony is
    --  is laid on the ground as it lies, as its builder lays it, where it is
    --  otherwise written as drawn up, at the floor's row everywhere: for
    --  whatever looks at a stockyard's ground, its stair or its walls.)
+   procedure Tell_Walking_Map;
+   --  What a step tells the walking map before anybody moves, told now: the
+   --  turned hovels that stand, kept off; the buildings walked where they
+   --  are drawn; the stepped walls nobody stands on (Set_Wall_Shut).  For a
+   --  runner or a check that looks at the map straight after building on the
+   --  spot, with no step between: until it is told, the map reads a
+   --  storehouse drawn turned where its blocks stand.
 
    ------------------------------------------------------- a person, as data
 
@@ -3245,7 +5185,7 @@ package Castle.Colony is
    Ask_Until_Days : constant := 2.0;
    Gathered : constant Kind_List := [Vegetables, Berries, Apples];   --  what gatherers bring in
 
-   type Asker is (The_People, A_Zone, The_Paths, An_Order);
+   type Asker is (The_People, A_Zone, The_Paths, An_Order, The_Workshop, The_Storehouse);
    type Ask_Kind is (By_The_Day, Once, Surplus);
    type Demand_Row is record
       Who    : Asker := An_Order;
@@ -3256,7 +5196,11 @@ package Castle.Colony is
       What   : Item_Kind := Nothing;
       Amount : Natural := 0;           --  By_The_Day: what a day takes
    end record;
-   Max_Demand_Rows : constant := 32;
+   --  Allow a separate zone for each building (stone, wood, straw),
+   --  plus the camp, carpentry and a use and a reserve for each good.
+   Max_Demand_Rows : constant := 3 * Max_Houses + 2 * Per_Kind'Length + 12;  --  includes two stable yards
+   type Demand_List is array (Positive range <>) of Demand_Row;
+   function Current_Demands return Demand_List;
    function Demand_Rows return Natural;
    function Demand_Row_At (K : Positive) return Demand_Row;   --  K in 1 .. Demand_Rows
 
@@ -3272,6 +5216,28 @@ package Castle.Colony is
       Makers  : Natural := 0;       --  the living whose job brings it in
    end record;
    function Demand_For (K : Item_Kind) return Good_View;
+   --  The job at the head of the queue, including a bill the shop
+   --  cannot start. Short is the extra free stock needed to release it.
+   type Timber_Hold is (No_Hold, Short_Stock, Fill_Rack, Blocked_Trestle, Missing_Carpenter, Fitting_First);
+   type Timber_Request is record
+      House : Natural := 0;
+      Order : Castle.Equipment.Project := Castle.Equipment.No_Project;
+      Queued : Castle.Equipment.Project := Castle.Equipment.No_Project;
+      Ahead : Fitting := Ground;
+      Hold  : Timber_Hold := No_Hold;
+      Due, Short, Free, Fire, Building : Natural := 0;
+   end record;
+   function Workshop_Request return Timber_Request;
+
+   --  Work and stock at a forest. A tree within reach of two yards
+   --  may be visible from both. Incoming logs have just one destination.
+   type Forest_View is record
+      Zone, Cutting, Incoming, Stock, Outgoing : Natural := 0;
+      Open : Boolean := False;
+   end record;
+   function Forest_At (Z : Positive) return Forest_View;
+   function Timber_Source return Forest_View;
+   function Room_For_Logging return Boolean;
    function Food_Demand return Good_View;   --  food as one good, in points
    function Food_A_Day return Natural;      --  points the band eats in a day (0 with needs off)
 
@@ -3358,7 +5324,14 @@ package Castle.Colony is
    --  other work, dead): it is set down where it is, or near, or back where
    --  it stood.  Standing in a stockpile zone it stays.  Its salt is
    --  fetched and used as before.  Set_Cart_Pull (False), --no-cart-pull:
-   --  it stays where it stood, as before.
+   --  it stays where it stood, as before.  **Off by default since
+   --  2026-11-25** (John, answering the arrival's calls with the stable: "the
+   --  carts can be drawn and stored there as well.  So we can remove the
+   --  pull the cart to the stockpile"): the lord's cart stays where it is set
+   --  down at the founding until the stable takes it (The stable) or the
+   --  stockman brings it before the storehouse; --cart-pull: pulled into a
+   --  stockpile, as from 2026-11-13 (the eighth reference run, and the
+   --  sites' stockpile put down over the standing cart, say it).
    --
    --  A hunter with empty hands keeps salt by for its kills: while the
    --  stockpiles hold less than Salt_Keep_Lb of it, the cart has some and
@@ -3369,7 +5342,10 @@ package Castle.Colony is
    --  a pound of salt to Lb_Per_Salt of meat.  Salted, all of its meat is
    --  kept.  With no salt, only what can be eaten before the rest turns is
    --  kept: one pound in Fresh_Div (with some salt, that much of it is
-   --  salted and the rest goes as unsalted meat does).  Nothing spoils once
+   --  salted and the rest goes as unsalted meat does). When short of winter
+   --  food and completely out of salt, a working kitchen can also use up
+   --  to half a mixed pot from the carcass if the rail has space after all
+   --  other claims. Kept_Of gives the ordinary yield. Nothing spoils once
    --  it is stored: spoilage is a later stage's, and until then this is the
    --  whole of what salt does.  Meat is never asked for in salt's name, and
    --  salt is never in the demand table: nobody of the band can make it.
@@ -3387,8 +5363,10 @@ package Castle.Colony is
    Meat_Load_Lb : constant := 20;      --  pounds of meat carried at once
    Meat_Cell_Lb : constant := 120;     --  and to a stockpile's place (two does)
    Lb_Per_Salt  : constant := 10;      --  pounds of meat a pound of salt cures
-   Fresh_Div    : constant := 4;       --  unsalted, one pound in this many is kept
-   Cart_Salt_Lb : constant := 240;     --  the salt the band is sent out with (forty does' worth)
+   Fresh_Div    : constant := 4;       --  ordinary share before any kitchen portion
+   Rail_Lb      : constant := 30;      --  fresh cuts of two unsalted does per receiving site
+   function Hanging_Room return Natural;
+   Cart_Salt_Lb : constant := 40 * 6;  --  forty measures of six pounds (one doe each)
    Salt_Keep_Lb : constant := 16;      --  a hunter fetches more when the stockpiles hold less (two stags' worth)
    Cart_Near_M  : constant := 4.0;     --  the cart stands this far from the stake at the least,
    Cart_Far_M   : constant := 20.0;    --  and no further (found none so near: there is no cart)
@@ -3397,6 +5375,7 @@ package Castle.Colony is
    Cart_Up_B    : constant := 3;       --  and this many rows over the ground it stands on (its floor's top: 0.75 m)
    Cart_Tow_Pace : constant := 0.6;    --  pulling it, a walk's pace this much of its own
    Cart_Shaft_M : constant := 2.3;     --  from its middle to the bar across its shafts (where its puller stands)
+   Max_Carts    : constant := 3;       --  stores, kit and household baggage
 
    procedure Set_Curing (On : Boolean);
    --  Said before the stake is raised (the cart comes with the band); off:
@@ -3411,14 +5390,993 @@ package Castle.Colony is
       Here  : Boolean := False;            --  there is one
       At_P  : Vec3 := (0.0, 0.0, 0.0);     --  the middle of it, on the ground it stands on
       Along_X : Boolean := True;           --  it lies along the world's X (else along Y)
+      Slant : Integer range -1 .. 1 := 0;  --  standing with its bed aslant: along (1, 1), or (-1) along (1, -1); 0:
+                                           --  square to the grid, Along_X saying which way (blob 55)
       Salt  : Natural := 0;                --  pounds of salt left in it
+      Stores : Provision_Counts := [others => 0];
       Turn  : Float := 0.0;                --  the way its shafts point (radians)
       Towed : Boolean := False;            --  in tow, by
       By    : Natural := 0;                --  that member
+      Horse : Natural := 0;                --  in tow, its horse in its shafts (Horse (K)), led by By
+      Kit   : Boolean := False;            --  the second cart, the kit cart (the arrival, below)
+      Loads : Natural := 0;                --  loads of a serf's on it, a stockhand's from a stockpile (blob 59)
+      Down  : Boolean := False;            --  turned about by hand (Set_Hand_Turns): let down where it stands, its
+                                           --  horse out of its shafts, in the middle of a trip (not in tow)
+      Swung : Boolean := False;            --  and swung round by its shafts, its leader at their end (in tow, By)
    end record;
+   procedure Set_Clear_Carts (On : Boolean);
+   --  Find a place for parked carts outside new works. This changes
+   --  future orders only. Existing reservations travel with the carts.
    procedure Set_Cart_Pull (On : Boolean);
    function Cart_Pull return Boolean;
+   --  **A cart's bed may lie aslant** (2026-11-27, for the stable beside a path at 45 degrees; blob 52): a
+   --  cart set down in the yard of such a stable stands along that yard.  Its bed is then the block columns
+   --  whose middles lie in the 2 m by 1 m turned an eighth of a turn about its middle (28 of them, its
+   --  middle on a corner of blocks), laid as logs of the state Castle.Blocks.Piece (the land does not draw
+   --  them: the cart's boards are drawn turned with the cart).  Whether a bed is aslant is said when it is
+   --  set down and kept with the cart (Cart_View.Slant, saved), never worked out from the way its shafts
+   --  point: the lord's cart before a storehouse drawn turned is a turned cart over a square bed, and a bed
+   --  is lifted after its cart has been swung round.  Lifted, a cart is square again until it is set down.
+   --  (For the checks: cart K, standing, lifted and laid again where it stands with its bed so; and whether
+   --  a block column is under a standing cart's bed, to the column.)
+   procedure Lay_Cart_Aslant (K : Positive; Slant : Integer);
+   function Cart_Bed_On (Bx, By : Integer) return Boolean;
    function Cart_In_Stockpile return Boolean;   --  it stands, its middle on a stockpile zone's ground
+
+   --  **The arrival** (John, 2026-11-25: "we are going to add horses, horses
+   --  pulling carts, and serfs leading horses pulling carts.  The game starts
+   --  with two horses and two carts, see the new refrence.  When the player
+   --  places the homestake/sqare the serfs will now phase in some distance
+   --  away and walk towards the camp before setting up, with the horses and
+   --  carts"; the reference is his design document's start: two carts and two
+   --  horses from the Count).  First values and rules of mine, his to tune:
+   --
+   --  At the first step with a stake raised (its ground is in by then) the
+   --  band is put on a way in to it, Arrival_M off.  Of sixteen bearings
+   --  round the stake, the ground Arrival_M off on each, the way from there
+   --  to the stake that takes the least time is taken (within the colony's
+   --  own ground; a way a cart can take all the way first, then the way a
+   --  cart can take furthest: Cart_Way).  The band stands strung along that
+   --  way's first metres, the two carts behind, each drawn by its horse with
+   --  a member of the band at the horse's head (Leading), and the rest of the
+   --  band ahead of them (Arriving); all walk at Arrival_Pace, each to where
+   --  it would have stood at the founding round the stake, and there begins
+   --  as the band always has.  Until the band is put there it is nowhere
+   --  (Placed is False: the game draws none of it, and nothing of it is
+   --  pointed at).
+   --
+   --  The carts come in along the line each is to stand on: the lord's cart
+   --  where it has always stood from the founding (Place_Cart's place, its
+   --  long side to the stake), the kit cart beside it, Kit_Apart_M further
+   --  out; the leader walks its horse straight in from behind that place to
+   --  where the cart stands there, the cart is set down (its bed laid, as the
+   --  lord's cart's is), the horse is led on out of its shafts and left
+   --  standing (it needs nothing and does no work: drawn only; call 4 of
+   --  2026-11-22, by default), and its leader walks to its place.  A cart
+   --  goes where its leader walks, its horse in its shafts Horse_Back_M
+   --  behind the leader, its own middle Cart_Back_M behind (along the way the
+   --  leader has walked).  **Where the way in stops being a way a cart can
+   --  take** (a step up or down of more than a block, or no ground Cart_Room_M
+   --  to either side) the cart is set down at the last place before that on
+   --  its way where its bed fits, its horse led out and left beside it, and
+   --  the band goes on on foot (call 3 of 2026-11-22, by default); and so if
+   --  no place by the stake takes it (three hillside squares had no cart).
+   --
+   --  An order given while they walk is kept and taken up there (a job:
+   --  Set_Job leaves them walking). First orders draw tools from the kit
+   --  cart. Spare tools go on the rack and are counted separately from
+   --  provisions. The cart keeps its visible load and stays where it is set
+   --  down (the lord's cart is pulled into a stockpile, as before).
+   --
+   --  Set_Arrival (False), --no-arrival: the band round the stake the moment
+   --  it is raised, the lord's cart beside it, no second cart and no horses,
+   --  as before.  Said before the stake is raised; saved with the colony.
+   Arrival_M      : constant := 64.0;   --  the way in starts this far from the stake (straight)
+   Arrival_Pace   : constant := 1.0;    --  they walk in at this many metres a second on grass (a walk is 1.3)
+   Horse_Back_M   : constant := 2.45;   --  a horse's middle this far behind its leader, along the way
+   Cart_Back_M    : constant := 4.55;   --  and its cart's middle this far (in its shafts: a horse is 1.55 m long)
+   Kit_Apart_M    : constant := 2.75;   --  the kit cart stands beside the lord's cart, its middle this far out
+   Cart_Room_M    : constant := 0.75;   --  a way a cart can take has ground this far to either side
+   Max_Horses     : constant := Max_Carts + 2;
+   procedure Set_Caravan (On : Boolean);
+   --  Replay a pre-delivery start. A saved game always keeps the
+   --  actual rack and shipment it had at the time of saving.
+   procedure Set_Rack_Delivery (On : Boolean);
+   function Full_Caravan return Boolean;
+   function Starting_Loads return Castle.Caravan.Manifest;
+   function Mount_Of (I : Positive) return Natural;
+   function Dismount (I : Positive) return Float;   --  progress from saddle to ground
+   Baggage_Cart : constant := 3;
+   function Long_Bed (K : Positive) return Boolean;
+   function Opening_Packs (K : Positive) return Boolean;
+   procedure Set_Arrival (On : Boolean);
+   function Arrival return Boolean;
+   procedure Set_Arrival_M (Metres : Float);
+   --  (checks: the way in starts this far from the stake, Arrival_M unless said; the made-up world is
+   --  64 m across.  Not saved: it matters at the founding alone)
+   function Placed return Boolean;
+   --  The band has been put where it is (False only from the stake's raising
+   --  to the first step, with the arrival on: draw and point at none of it).
+   function Cart_Count return Natural;                 --  carts that have actually arrived
+   function Cart_Of (K : Positive) return Cart_View;   --  Cart_Of (1) is Cart
+   type Horse_View is record
+      Here   : Boolean := False;
+      At_P   : Vec3 := (0.0, 0.0, 0.0);   --  the middle of it, on the ground
+      Turn   : Float := 0.0;              --  the way it faces (radians)
+      Coat   : Natural := 0;              --  Castle.Horses.Coat'Pos
+      Cart   : Natural := 0;              --  the cart in whose shafts it is (0: none)
+      Rider  : Natural := 0;
+      Led_By : Natural := 0;              --  the member whose errand it is (0: none): at its head, or still
+                                          --  on its way to it (a trip is on)
+      In_Hand : Boolean := False;         --  that member has it by the halter (Horse_In_Hand)
+      Tied_To : Natural := 0;              --  parked cart, once standing at its corner
+      Knot : Vec3 := (0.0, 0.0, 0.0);     --  top of the corner post in world space
+   end record;
+   function Horse_Count return Natural;
+   function Horse (K : Positive) return Horse_View;
+
+   --  The two riding saddles belong to their original mounts. Their
+   --  location follows dismount and stall assignment, including on load.
+   type Saddle_Place is (No_Saddle, Under_Rider, With_Kit, On_Arm);
+   type Saddle_View is record
+      Place : Saddle_Place := No_Saddle;
+      Site, Bay : Natural := 0;
+      Wall, Outward : Vec3 := (0.0, 0.0, 0.0);
+   end record;
+   function Saddle_Of (K : Positive) return Saddle_View;
+   function Leading_Horse (I : Positive) return Natural;
+   --  the horse of member I's errand (0: none): from the moment the errand is its own, while it still walks
+   --  to the horse (a trip is on: what the colony, the checks and the runner ask)
+   function Horse_In_Hand (I : Positive) return Natural;
+   --  the horse member I has by the halter (0: none): Leading_Horse once its leader has got to it and taken
+   --  it (John, 2026-11-27: "the reins also attached to the serf the moment they decide to go get the horses
+   --  so the reins stretch accross the map, that needs to be fixed").  What is drawn asks this: the lead, the
+   --  leader's arm, the horse's head.  A view: nothing kept, nothing saved (a train's leg is).
+   type Stand_Kind is (No_Cart, By_Stake, Near_Way_End, On_The_Way, Where_It_Started);
+   --  How a cart's place was found at the arrival: by the stake, walked in to along its own line; near the
+   --  lord's cart or the way's end by the tow's test; the last place on the way in its bed fits; or none
+   --  nearer than where it started (it stands there)
+   type Stand_Kinds is array (1 .. Max_Carts) of Stand_Kind;
+   type Arrival_View is record
+      Stood   : Stand_Kinds := [others => No_Cart];   --  (a measure, not saved)
+      Tried   : Boolean := False;       --  the first step with a stake has come: the band has been put
+      Bearing : Integer := -1;          --  the way in's, of sixteen (0 north, then clockwise); -1: none was
+                                        --  found (the band where the stake was raised, as before)
+      Long    : Float := 0.0;           --  its length (metres)
+      Cart_M  : Float := 0.0;           --  of it a cart can take, from its start
+      In_At   : Long_Float := -1.0;     --  the colony's hours when the last of the band was at its place
+                                        --  (-1: not yet; a measure, not saved)
+   end record;
+   function Arrival_Of return Arrival_View;
+
+   --  **The stable** (John, 2026-11-25, answering the arrival's calls on the
+   --  kit cart and the horses: "we are going to add a small stables zone for
+   --  the horses a small pen for grazing and feeding, the carts can be drawn
+   --  and stored there as well.  So we can remove the pull the cart to the
+   --  stockpile").  First values and rules of mine, his to tune:
+   --
+   --  A zone of its own kind (Stable_Zone), put down whole with its path as a
+   --  stockpile is (Place_Box with Stable_Box): a box Stable_Side_M along its
+   --  path and Stable_Deep_M back from it (Box_Deep_M), held by its middle and
+   --  turned, drawn to a path the same ways.  **Its layout** (his second
+   --  message: "Not just a pen an actual stables, that has pen access, and an
+   --  area in front the stables to park the carts and enter the stables, a
+   --  small place to stage hay/staw, and a trough to feed the horses"): from
+   --  its path back, a yard Stable_Yard_M deep, open to the path, where the
+   --  carts stand and the stable is entered; the stable's building
+   --  (Castle.Buildings.Shelter_Design) in the middle of the yard's back, its
+   --  door on the yard, a doorway at its back onto the pen; the pen, the rest
+   --  of the box, behind the building and round its two ends, fenced, entered
+   --  through the building alone.  (Stable_Part says which a point is in.)
+   --  Refused aslant (Stable_Aslant: a path at 45 degrees takes no stable yet,
+   --  his call), and where the building's ground is not the zone's or lies more
+   --  than Stable_Even_B rows off its middle (Stable_Uneven).  Its ground
+   --  is what the box's lot plans as a stockpile's is (no ledge higher than
+   --  Zone_Step_M climbed; a tree or a boulder in it left standing, its ground
+   --  out), with no places for things; what grows on it stays (it is grazed).
+   --  Refused where a stockpile's box is, and where a stable is placed already
+   --  (one, placed once), where a cart stands in its box (a cart's bed is no
+   --  zone's ground, and a pen round it would shut it in), where its ground
+   --  rises steeply (a stockpile's test, with Set_Steep_Refuse) and where less
+   --  than Stable_Least of its box is ground it can take.  A horse standing on
+   --  it walks off it (Keep_Horses), as off any zone.
+   Stable_Side_M : constant := 10.0;
+   Stable_Deep_M : constant := 12.5;
+   Stable_Yard_M : constant := 4.5;
+   Stable_Even_B : constant := 2;        --  the building's ground: no block column more than this off their middle
+   Stable_Least  : constant := 0.75;     --  of its box's block columns, at the least, its ground
+   function Stable return Natural;       --  the stable's zone (0: none): the one in use
+   --  **A stable replaced** (stage 6c, the rest of his second step of 2026-11-28, read with his words on the
+   --  stockyard: "they need to have built somewhere for stockyard goods and carts and stuff to go ... they
+   --  can mark it for removal and they can move everything to the new location, then begin the
+   --  deconstruction").  Once the stable stands a second may be put down, the replacement: the band builds
+   --  it as it built the first (Build_Stable: the one its building looks to), and it stands empty.  The
+   --  first ordered removed (Remove_Stockpile on its zone; the Remove tool's click) is refused with "the
+   --  stable stays: there is nowhere to put its horses and carts (another stable, standing)" until the
+   --  replacement stands.  Then at once the replacement is the stable in use: the horses are led into its
+   --  pen and the carts drawn into its yard as they were into the first (Go_Stable_Horse, Go_Stable_Cart),
+   --  the stockhands' rounds, the trips and the horses' straw are its; the straw that lay at the first goes
+   --  back to the stores.  When no horse and no cart is on the first's ground a builder takes it down, its
+   --  building, fence and trough (Go_Unpen, Unpen_Bout: the blocks of its list from the last, as a hovel is
+   --  razed), half its wood and straw back to the stores; then its zone is gone (its level ground, its
+   --  banks' walls and its path stay).  The order is not taken back.  A replacement not yet in use may
+   --  itself be ordered removed: taken down as far as it is built.
+   --  Set_Stable_Replace (False), --no-stable-replace: the stable is placed once and never removed, as
+   --  before.  Nothing new saved (a stable ordered removed is its zone's Leaving).
+   procedure Set_Stable_Replace (On : Boolean);
+   function Stable_Replace return Boolean;
+   function Stable_Wanted return Boolean;    --  a new stable or an extension can be ordered
+   --  Check this yard only, or the newest eligible one when Site is
+   --  zero. Return zero when no extension can be ordered there.
+   --  Whether the larger footprint fits is still up to the placement survey.
+   function Stable_Extension_Site (Site : Natural := 0) return Natural;
+   function Spare_Stable return Natural;     --  a second site for overflow or replacement (0: none)
+   function Leaving_Stable return Natural;   --  the zone of a stable ordered removed (0: none)
+   function Build_Stable return Natural;     --  the yard being extended, otherwise the second yard when present
+   function Other_Stable return Natural;     --  the other stable, where two stand: one in use beside a replacement being
+                                             --  built, or one ordered removed beside the one in use (0: none): what the
+                                             --  game draws of a stable it draws of both
+   function Horses_On (Z : Natural) return Natural;   --  (the horses and the carts standing on stable Z's ground)
+   function Carts_On (Z : Natural) return Natural;
+   function Unpen_Bouts return Natural;      --  (measures, not saved: bouts of taking a stable down;
+   function Stable_Emptied_H return Long_Float;   --  when no horse or cart was left on one ordered removed, and
+   function Stable_Gone_H return Long_Float;      --  when its zone was gone, in the colony's hours, -1.0: not yet;
+   function Stable_Left_Standing return Integer;  --  and, read from the world as its zone went: blocks of its list
+   function Stable_Left_Over return Integer;      --  still standing, and blocks of timber, plank, thatch or daub
+                                                  --  over its ground's own rows; -1: none gone in this run)
+   function Box_Deep_M (Kind : Box_Kind) return Float;   --  how far back from its path a box reaches
+   type Stable_Part is (Not_In_It, Yard, Building, Pen);
+   function Stable_Part_At (X, Y : Float) return Stable_Part;   --  (where in the stable (X, Y) lies)
+   --  **Its pen** (his "a small pen"; the low fences of his pictures, as
+   --  `bird-s-eye-view-medieval-village.jpg` has round a yard): a fence round
+   --  the pen a metre high, posts and two rails of timber as the stockyard's
+   --  fence is, a post at each corner and every Pen_Post_M along each side, on
+   --  the outermost block columns of the pen that are the zone's ground (the
+   --  box's ends and back, and the yard's back edge to either side of the
+   --  building), each column's on its own ground as it lies; no gateway: the
+   --  building's doorways are the way in.  **The building** is laid with it, of
+   --  the same blueprint as a hovel's (Castle.Buildings.Blueprint: its frame,
+   --  walls, gables, thatch and the thatch's dressing), on its ground made level
+   --  first, a block column at a time, at the middle of that ground (dug off
+   --  or filled up with earth: what is dug off is trodden in, what is filled up
+   --  is the site's own), thatched from the ground or a short trestle
+   --  step on clear floor. Nothing of it is kept: it is
+   --  read from the zone's frame and ground, and what of it stands from the
+   --  blocks.  The band builds it as it builds the square's
+   --  walls, an extra task (on Think's list of reasons): a log fetched from
+   --  the stores by one who carries logs (the cook or a forester) and put
+   --  down at the pen, and the fence laid from what lies there, a bout at a
+   --  time (Pen_Bout_B blocks within reach, Tamp_S of work) by anyone at an
+   --  extra task (a sheaf of straw for its daub and thatch, by anyone at one);
+   --  a log makes Planks_Per_Log blocks of timber, a sheaf Thatch_Per_Sheaf of
+   --  daub or thatch.  The stable stands (Zone_View.Built) once all of it is
+   --  laid.
+   --  Set_Pen_Fence (False), --no-pen-fence: nothing of it is built (no
+   --  building, no fence, no trough); the stable stands as
+   --  soon as it is placed.  Said when it is placed (kept by its Built).
+   Pen_Gate_M : constant := 2.5;
+   Pen_Post_M : constant := 2.0;
+   Pen_Bout_B : constant := 16;
+   procedure Set_Pen_Fence (On : Boolean);
+   function Pen_Fence return Boolean;
+   --  **The stalls** (his answer of 2026-11-25, evening: "increase the size of
+   --  the stable, with two stalls 3x3 each, open to the pen, and an entry way
+   --  3x3, so the stable is 9x3, entrace to the stable is 3 spaces from the
+   --  path, and the stable runs along the edge of the zone"): a stable placed
+   --  from then on is laid out with Castle.Buildings.Stalls_Design, its left
+   --  side on the edge of its box where the box begins (its first metres along
+   --  its path), its front Stalls_Yard_M back from the path's edge on a yard
+   --  that deep, running back from there: the entry way (its door on the yard,
+   --  a doorway onto the pen in its right side, the place for straw inside it),
+   --  then two to five stalls, each open on its right side; the pen is the rest of
+   --  the box behind the yard, fenced along the yard's back beside the building,
+   --  its far end and its back; the trough in the pen against the building's
+   --  right wall between its doorway and the first stall; the carts stand in
+   --  the yard beside the pen, their shafts toward the entry way.  Said when
+   --  the stable is placed and kept with it (saved, blob 49).
+   --  Set_Stable_Stalls (False), --no-stable-stalls: the horse shelter in the
+   --  middle of the back of a yard Stable_Yard_M deep, as above.
+   Stalls_Yard_M : constant := 3.0;
+   procedure Set_Stable_Stalls (On : Boolean);
+   function Stable_Stalls return Boolean;
+   --  On modular sites only the shed and cart access stay level.
+   --  Stable_Row fits the paddock to the survey. The original rule below
+   --  still applies to earlier sites and --no-pastures.
+   --  **Built flat** (his answer of 2026-11-25, evening: "The zone get's built
+   --  flat, but when they flatten the pen leave the grass"): a stable with its
+   --  stalls placed from then on has the whole of its ground made level by the
+   --  band before anything of it is built, block column by block column, at
+   --  the level of the ground along its path's edge (the median of its yard's
+   --  first half metre: so that a cart comes in from its path on the level),
+   --  dug off or filled up with the site's own earth; where the pen's ground
+   --  is cut or filled its top is grass again; the yard's is left bare.  It is
+   --  refused where its ground rises and falls more than Stable_Fall_B (the
+   --  stockyard's three metres) or something stands where its building is to
+   --  be (a tree, a boulder), no longer where its building's ground is uneven.
+   --  No wall is built where it is cut into the ground or raised over it.
+   --  Said when the stable is placed and kept with it (saved, blob 50).
+   --  Set_Stable_Flat (False), --no-stable-flat: its building's ground alone
+   --  is made level, as before.
+   Stable_Fall_B : constant := 12;
+   procedure Set_Stable_Flat (On : Boolean);
+   function Stable_Flat return Boolean;
+   --  **Nobody shut in by its building** (John, 2026-11-27: "We need to fix
+   --  the stables"; of the paths, 2026-11-17: "need make sure serfs have a way
+   --  to continue their work if they meet obstacles").  Three ways a stable
+   --  built flat held someone, and was itself held up:
+   --  its **fill**: its levelling left a block column for as long as anyone
+   --  stood in it, and never lifted or moved them (a house's ground has
+   --  Stand_On_Fill): an idle serf standing in a hollow kept the stable from
+   --  ever being built, a metre under its ground once all round was filled.
+   --  Now a column someone is walking over is left for the next bout, and one
+   --  someone stands still in is made level all the same, and whoever stands
+   --  still in it then stands on its ground (Stand_On_Level: lifted, or let
+   --  down where it was cut from under them; Stable_Stood counts them);
+   --  its **walls**: one standing where a block was to go was stepped aside
+   --  (Make_Way) to the nearest block column whose top was within a step of
+   --  its feet, which beside a wall going up is the wall: a row up at a time,
+   --  timber to timber, until it stood on the wall with no way down and the
+   --  wall's next block was never laid.  Now it steps aside onto the stable's
+   --  ground at its level alone (earth or its floor, with a way to the
+   --  stake), down from whatever of it it stands on;
+   --  its **strip**: between the stalls' back wall and the fence at the box's
+   --  back lay a quarter metre of pen from which, both standing, no way led
+   --  out where the land behind lies lower.  Now the fence turns in at the
+   --  building's back corner, along its right wall's line to the box's back
+   --  (Stable_Plan's Strip_Out: 94 block columns of fence for 105), and the
+   --  half metre behind the building is outside the pen and left as the land
+   --  lies, not made level (level, where the stable is cut into a slope, it is
+   --  a trench between the wall and the bank): the land comes up to the
+   --  building's back wall as it does to its side at the box's edge.
+   --  Said when the stable is placed and kept with it (saved, blob 52), for a
+   --  stable with its stalls built flat.  Set_Stable_Way_Out (False),
+   --  --no-stable-way-out: all three as before.
+   procedure Set_Stable_Way_Out (On : Boolean);
+   function Stable_Way_Out return Boolean;
+   function Stable_Stood return Natural;      --  (a measure: how often someone was stood on its ground by its levelling)
+   --  **The whole of its box** (John, 2026-11-27: "We need to fix the stables.
+   --  There is a gap in the fence"; his rule of 2026-11-25: "The zone get's
+   --  built flat"): the fence is given to the zone's ground, and a block column
+   --  of the box that was not its ground (a stump's in his game, a bush's)
+   --  had no fence.  A stable with its stalls, built flat and to be built
+   --  (Set_Pen_Fence), placed from then on takes every block column of its box
+   --  as its ground whatever stands on it (Plan_Lot's Take_All: not a path's,
+   --  another zone's, a kept strip's, a cart's, nor water: its placing is
+   --  refused over those as before, or the column is left out and
+   --  Stable_Ground counts it), and what stands on it is cleared before
+   --  anything is built: a tree that stands is felled by the band at an extra
+   --  task as a placed stockpile's is (Tree_In_Box, Go_Fell_Box), its stump
+   --  taken out at the felling, whatever kind of tree it is (an apple tree
+   --  too: his call); with Set_Box_Fell off no tree is felled and a standing
+   --  tree's foot is left out of its ground, as before.  A felled tree's foot
+   --  in a stable is never a stump to take out afterwards (Box_Stump): its
+   --  fence and its frame are timber laid where the tree stood.  **Level means
+   --  level and clear** (Column_Left, one answer for the count of what is
+   --  left, the choice of the next column and the act): at the level a column
+   --  is done only when no bush stands over it (cut, on the yard, the pen and
+   --  where the building is to be) and its top is grass in the pen (a boulder's
+   --  top or a stump's cut off at the level made grass) and no trunk's
+   --  elsewhere (made earth); a column a tree stands on waits for the felling.
+   --  It is no longer refused for a tree, a stump or a boulder where its
+   --  building is to be.  A tree nobody finds a way to (from where there is a
+   --  way home) is left for Tree_No_Way_S, as a forester's is, and the stable
+   --  is built round it meanwhile.  Said when the stable is placed and kept
+   --  with it (saved, blob 53).  Set_Stable_Whole (False), --no-stable-whole:
+   --  its ground is what the box's lot plans, as before.
+   procedure Set_Stable_Whole (On : Boolean);
+   function Stable_Whole return Boolean;
+   --  **Its yard beaten** (John, 2026-11-27: "we need to beat the ground
+   --  outside the fence", and asked which ground: "you assumed right on the
+   --  beat the ground at the stables, the area in front of the stable
+   --  entrance"): the yard, the box's first metres from its path where the
+   --  carts stand and the stable is entered, is bare earth all over once it
+   --  stands: it had been bare only where it was dug or filled, its turf left
+   --  where it lay at the level (in the played game 398 of its 480 block
+   --  columns bare, a triangle of grass left).  With the levelling: a yard
+   --  column at the level is done only when its top is bare earth (Dirt) and
+   --  nothing grows on it (Column_Left); turf, what grows, ore or a boulder's
+   --  top there is made earth.  Bare earth is what the dug yard already is;
+   --  the path's own trodden earth is the other way (his call).  The pen
+   --  keeps its grass.  Said when the stable is placed, for one that takes
+   --  the whole of its box, and kept with it (saved, blob 54).
+   --  Set_Stable_Beaten (False), --no-stable-beaten: its turf left, as before.
+   procedure Set_Stable_Beaten (On : Boolean);
+   function Stable_Beaten return Boolean;
+   --  **The stable's banks** (John, 2026-12-06, the afternoon, of the zones' edges on uneven ground put to
+   --  him as a call: "we already have the rules for how things are built on different level terrain, I
+   --  don't understand what the problem is").  The rule there is (his of 2026-11-12 and 2026-11-21: a
+   --  site's bank of more than Retain_Over_B is a wall of stone from the stockpile, a stone
+   --  Wall_Per_Stone blocks of it) held at the square, the stockyard and every hovel; a stable's ground
+   --  is made level whole, and where the land beside it lay more than a block higher or lower its bank
+   --  stood as bare earth (colony_run --edge-stats, read from the ground: of 2,102 such sides at the
+   --  gate's stables none was of stone).  With this on (the default) a stable that stands has its
+   --  banks walled: a block column of its ground that stands more than Retain_Over_B over the lowest
+   --  land squarely beside it is stone **from its top** down to that, and the land squarely beside it
+   --  (nobody's ground, or a path's: never another zone's, nor a strip kept for the square's wall) that
+   --  stands that much over its level is stone from its top down to its level: as a wall's top is stone
+   --  at the square, the stockyard and a hovel.  A top stays what it is where it is a path's or a
+   --  floor's own (trodden earth), where a bush or a boulder stands on it (or, on the land beside, a
+   --  trunk), and on a path's own strip and the ground between a path and the stable (Set_Path_Verge:
+   --  that is the path's to lay, at its own row).  No column's height is moved.  A top of stone is the
+   --  stable's ground as the rest is: level and done (Column_Left), counted with the yard's bare earth,
+   --  stood on by a cart's bed (Bed_Fits).  Only earth is made stone (rock stays rock).
+   --  **The stable stands as it did, and is walled then** (as the square is used while its walls go up):
+   --  whoever is at an extra task lays them, across the ground as a column is made level, with stone
+   --  brought as the square's walls' is (from a stockpile what the houses do not want, else prised off
+   --  a boulder in reach).  Read from the ground as it lies (Pen_Walls_Left: once a colony second):
+   --  nothing of it is kept, so a stable that stood already in a saved game is walled too, and a bank
+   --  bared later (a path laid beside it) when it is.  What it does not do: a stair.
+   --  Since 2026-12-11 it is one routine for every zone made level (For_Zone_Wall: a stockpile made one
+   --  level is walled by it too, Set_Pile_Walls, below), asking the zone its floor's row, how deep to look,
+   --  whether timber over its ground is its own and whether a tree rooted in the land beside it is read
+   --  where that land will lie once the tree is felled: the stable's walls are the same blocks, in the same
+   --  order, laid by its own builders as before.
+   --  Set_Stable_Walls (False), --no-stable-walls: its banks left bare, as before.  Not saved.
+   procedure Set_Stable_Walls (On : Boolean);
+   function Stable_Walls return Boolean;
+   --  **A tree rooted in the land beside a stable is read at its foot** (2026-12-12; John, of the same reading
+   --  mended for stockpiles the day before and left for the stable: "why is gound considered lower around a
+   --  tree? ... That makes no sense").  A trunk goes two blocks into the ground and its blocks are timber, not
+   --  the land's: looking down for the land's top, the walls' rule read past them and took the earth under the
+   --  roots, two blocks low, so the stable's edge column beside such a tree stood "more than a block over the
+   --  land beside it" on level ground and was walled two rows deep, its top made stone.  Now the land under a
+   --  tree rooted there is read where it will lie once the tree is felled and its stump taken out
+   --  (Land_Under_Roots), as a stockpile's is: level ground beside a tree is level ground.
+   --  Set_Stable_Roots (False), --no-stable-roots: read two blocks low, as before.  Not saved.
+   procedure Set_Stable_Roots (On : Boolean);
+   function Stable_Roots return Boolean;
+   --  **The ground between it and a path beside it** (John, 2026-12-05, of a stable whose building stands
+   --  along the square's own path: "in the photo you can see a gap between the stables and the pathway").
+   --  A box is drawn to a path along its front; its sides and its back lie where they fall, and a path that
+   --  runs beside one of them is a block column or a metre off, the strip between nobody's: turf, a bush
+   --  left on it.  With the stable's ground (built flat, the whole of its box) the band makes that strip
+   --  the path's: every block column within Verge_M of a side or the back of its box that is nobody's, with
+   --  a path's column no further than that out from the box, is brought to that path's row as it lies, what
+   --  grows on it cut, and trodden as the path is.  Where its ground is more than Verge_Step_B rows from the
+   --  path's it is a bank, and left; a tree on it is left.  A step where the stable's level and the path's
+   --  differ stays, at the box's edge.  Nothing of it is kept: it is read from the zones and the paths as
+   --  they lie while the stable's ground is made, so a path laid beside a stable that already stands is not
+   --  met (said, not built).  First values of mine.
+   --  Set_Stable_Verge (False), --no-stable-verge: the strip left as it lies, as before.  Not saved.
+   Verge_M      : constant := 1.0;
+   Verge_Step_B : constant := 2;
+   procedure Set_Stable_Verge (On : Boolean);
+   function Stable_Verge return Boolean;
+   --  **The ground between a path and a zone beside it is the path's to lay: one rule for every zone**
+   --  (John, 2026-12-06, of the call whether the stable's rule above should hold beside other zones and for
+   --  paths laid later: "let's make all building consistant ... whats within each zones footprint can have
+   --  it's unique properties of how it's built and what it needs, but the way everything meshes together
+   --  needs a binding doctrine to hold it all together"; docs/conventions/zones_meeting.md has the doctrine).
+   --  **What is within a zone's ground is the zone's; what lies between a zone and a path beside it is the
+   --  path's.**  Every block column that is nobody's (no zone's, no path's own strip, not of the strip kept
+   --  for the square's wall), beside a stretch of path and no further than Verge_M from its strip's edge,
+   --  with a zone's ground beginning squarely beyond it within that Verge_M and no other path between, is
+   --  work of that stretch's metre: laid with it, at the row the strip's column beside it lies at, what
+   --  grows on it cut, what stands over it cleared, trodden as the path is.  Where its ground lies more
+   --  than Verge_Step_B rows from the strip's it is a bank, and left; rock, a trunk or water is left.
+   --  It is read from the zones and the paths as they lie, as all of a path's work is (Refresh_Path): so
+   --  it holds for every kind of zone, for a path laid after the zone and a zone put down after the path
+   --  (the stretches are all read again when the zones change), and a strip dug up is laid again.  Whoever
+   --  lays paths lays it.  While it is on, the stable's own rule above stands down (Set_Stable_Verge acts
+   --  only with this off).  First values of mine, shared with it.
+   --  Set_Path_Verge (False), --no-path-verge: the strip left as it lies (and the stable's rule as it
+   --  was).  Not saved.
+   procedure Set_Path_Verge (On : Boolean);
+   function Path_Verge return Boolean;
+   type Path_Verge_View is record
+      Columns  : Natural := 0;     --  block columns between a path and a zone beside it
+      Laid     : Natural := 0;     --  of them: at their strip's column's row, and path
+      Stepped  : Natural := 0;     --  path, a row or more off that row
+      Left     : Natural := 0;     --  earth still to lay
+      Bank     : Natural := 0;     --  more than Verge_Step_B rows from it: left
+      Standing : Natural := 0;     --  rock, a trunk, water, something built, or no path's ground beside it: left
+      Made     : Natural := 0;     --  (how many the rule has laid since the colony was set up or loaded)
+   end record;
+   function Path_Verge_Count return Path_Verge_View;
+   --  **How much path lies across a stretch** (a measure, for colony_run --width-stats: nothing of the
+   --  colony reads it; Set_Paths_Beside, the road).  At the point Along_M metres from the beginning of
+   --  stretch K: out from its middle line to either side while the ground is a path's strip (any
+   --  stretch's) or a block column squarely between the strips of two stretches that run side by side;
+   --  metres, to the eighth, Path_Across_Most_M to a side at the most (at a crossing it goes on along the
+   --  other path).  One path: 1 m squarely, 0.9 aslant.  Two side by side: 2 m, 1.9 aslant.
+   Path_Across_Most_M : constant := 3.0;
+   function Path_Across (K : Positive; Along_M : Float) return Float;
+   --  **How two paths meet** (a measure, for colony_run --join-stats: nothing of the colony reads it; the
+   --  rule set of 2026-12-12, rule 6: "Paths that run together join along their length and cross on one
+   --  level").  Read from the ground as it lies, never asking whose a path is: every pair of block columns
+   --  beside each other whose tops are both trodden (a path's footpath or its stone) and no zone's, the
+   --  second lying from the first a block along the way their stretch runs or a block straight across it
+   --  (squarely beside it on a path that runs squarely, cornerwise on one that runs aslant: so that the two
+   --  are compared at one place along the path; a block column squarely beside another on a path aslant lies
+   --  a step along it as well, and on rising ground half of those are a block apart whatever is built), by
+   --  what the two are to the paths:
+   --    Along, Across: both on the strip of one stretch, along it or across it (a path's own steps: what
+   --                   the others are read against);
+   --    Beside:        straight across from each other on the strips of two stretches that run side by
+   --                   side, or one of the two a block column between two such strips (the join along
+   --                   their length);
+   --    Beside_Held:   those of them of which one is of the square's own path, which lies at its floor's
+   --                   level or as its ground lies and is never moved to meet another, or is topped with
+   --                   stone (said apart: what stands between such a pair is the square's to wall);
+   --    Crossing:      both on the strips of two stretches that do not run the same way (where two cross,
+   --                   or a corner of one path);
+   --    Meeting:       on the strips of stretches with none in common that do not run side by side (one
+   --                   path's end against another's side);
+   --  and of each how many lie at one row, a block apart, and two blocks or more apart (half a metre: the
+   --  most one climbs).  A stretch on none of the grid's eight ways is read squarely, by its quarter metres.
+   type Path_Join_Kind is (Join_Along, Join_Across, Join_Beside, Join_Beside_Held, Join_Crossing, Join_Meeting);
+   type Path_Join_Row is record
+      Pairs  : Natural := 0;
+      Level  : Natural := 0;     --  at one row
+      Step   : Natural := 0;     --  a block apart
+      Jump   : Natural := 0;     --  two blocks or more
+      Most   : Natural := 0;     --  the most, in blocks
+      Most_X, Most_Y : Integer := 0;     --  (where: the first block column of that pair)
+   end record;
+   type Path_Join_View is array (Path_Join_Kind) of Path_Join_Row;
+   function Path_Join_Count return Path_Join_View;
+   --  **What stands at every zone's edge** (a measure, for colony_run --edge-stats: nothing of the colony
+   --  reads it; John, 2026-12-06: "we already have the rules for how things are built on different level
+   --  terrain").  Read from the ground as it lies, by kind of zone (and a stockpile's by whether it is the
+   --  stockyard): every side of a block column of a zone's ground that faces a column not that zone's;
+   --  of those, where the land beside stands more than Retain_Over_B blocks over the zone's ground or
+   --  under it (the land's own top on both: no fence's, wall's or roof's block, no trunk, boulder or
+   --  plant; and since 2026-12-11 the land beside read as the walls' rule reads it, a boulder's top the
+   --  land's and, under a tree rooted there, the row its roots will be earth at once it is felled: read
+   --  without them, a face a boulder or a tree's roots stood against was counted a bank of bare earth;
+   --  looked for up to sixteen rows over, and since 2026-12-11 at a stockpile's edge up to
+   --  Flat_Most_B and two, so that a bank of one cut as deep as it is cut reads at its height); and of
+   --  those, where every block that shows on that step, the higher column's top with it,
+   --  is laid stone (a wall, a stair), where none is earth (rock as the land has it, boards, or stone
+   --  under a top that is a path's own), and where earth shows (a bare bank).
+   type Zone_Edge_Row is record
+      Zones        : Natural := 0;     --  zones of the kind
+      Sides        : Natural := 0;     --  sides of their ground's block columns that face a column not theirs
+      Over, Under  : Natural := 0;     --  of them: the land beside more than Retain_Over_B over, and under
+      Stone        : Natural := 0;     --  of those: all laid stone
+      Rock         : Natural := 0;     --  no earth showing, and not all laid stone (rock, boards, a path's top)
+      Bare         : Natural := 0;     --  earth showing
+      Bare_By_Path : Natural := 0;     --  (of the bare ones: within half a metre of a path's strip)
+      Bare_Most    : Natural := 0;     --  (the highest of the bare ones, in blocks)
+      First_X, First_Y : Float := 0.0; --  (where the highest bare one is, and its step: over is positive)
+      First_Step   : Integer := 0;
+      First_Top, First_On : Castle.Blocks.Material := Castle.Blocks.Air;   --  (that step's top block, and what stands on it)
+      Bare_Top_Only : Natural := 0;    --  (of the bare ones: stone or rock all the way under a top of earth)
+      Bare_Grown   : Natural := 0;     --  (of the bare ones: a bush, a trunk or a boulder stands on the top)
+   end record;
+   type Zone_Edge_View is array (Zone_Kind, Boolean) of Zone_Edge_Row;
+   function Zone_Edge_Count return Zone_Edge_View;
+   type Verge_Count is record
+      Columns, Laid, Bank : Natural := 0;     --  columns total, laid at path height in earth or stone, left as a bank
+   end record;
+   function Stable_Verge_Count return Verge_Count;     --  (a measure: counted now)
+   --  **A zone's ground made at its path's height** (John, 2026-11-27: "we need
+   --  to fix the zone height, instead of filling in a couple of blocks it
+   --  brings the entire zone down a block level", and, asked which zone: "the
+   --  zone height applies to the hovels, stable, and stockyard for now, so it
+   --  doesn't get built under the path when raising it is the preferred method,
+   --  zones on a downward slope get a different treatment, but the photos show
+   --  the serfs digging a pit for stuctures when simply filling the holes to
+   --  the paths height is preferred").  **Its path's height is one reading**:
+   --  the row the path will lie at once it is laid, asked of the laying itself
+   --  (Lay_Metre told to say and not to lay), so that what is placed beside a
+   --  path still to lay and the laying of it go by the same row.
+   --    * **A hovel** (and a storehouse whose floor the land chose): its floor,
+   --      chosen as before, is raised to its path's row where its way comes to
+   --      it (a hovel drawn turned on its own ground: where its way as drawn
+   --      comes to it) if it lies under that and **only holes are filled by
+   --      it**: with the floor there no block column of its site is filled
+   --      deeper than Zone_Fill_Deep_B, and the earth its low ground takes over
+   --      what is dug off its site is no more than a block for every
+   --      Zone_Earth_Share columns of the site (that much earth comes from
+   --      nowhere: a site's fill has no ledger, the liberty its builders have
+   --      always had); where the path's own row is too much, to one block under
+   --      it (a step, not a stair: Retain_Over_B) on the same two tests; else
+   --      it is left where it was chosen.  Raised, its door's way is made to
+   --      the path's row to be.  Where it stands, and whether it can, are
+   --      decided before any of this, as before.
+   --    * **A stockyard whose floor its path gives** (his word of 2026-11-22:
+   --      the path's row at the lower corner of its front): where its path lies
+   --      within Zone_Climb_B at the two ends of its front, the higher end's
+   --      row, so that no corner lies under its path, its way in level; where
+   --      the path climbs more, as he ruled.  The rows are the path's to be.
+   --    * **The stable built flat**: its level is the higher of the row it had
+   --      (the middle of its yard's first half metre) and the highest row of
+   --      its path to be along its front, where that path lies within
+   --      Zone_Climb_B along it and the fill passes the hovel's two tests; it
+   --      is fixed when the stable is placed and kept with it (saved, blob 56:
+   --      level), since its blueprint and every place in it go by it.
+   --  **Ground that falls away from its path** (the tests fail: his "zones on
+   --  a downward slope get a different treatment") **and ground that rises
+   --  from it** (the floor over its path: cut into the hill) **are left
+   --  exactly as they were made.**  The three numbers are first values, his to
+   --  tune.  Saved (blob 56).  Set_Zone_Level (False), --no-zone-level:
+   --  every level chosen as before.
+   Zone_Fill_Deep_B : constant := 3;      --  no column filled deeper than this (0.75 m)
+   Zone_Earth_Share : constant := 4;      --  a block of earth from nowhere for every so many columns, no more
+   Zone_Climb_B     : constant := 1;      --  a path "about level" along a front: its rows within this
+   procedure Set_Zone_Level (On : Boolean);
+   function Zone_Level return Boolean;
+   --  **A zone's ground against its path** (a measure, for the tools:
+   --  colony_run --level-stats).
+   --  Of a hovel or the storehouse as it was begun, and of the stable as it was
+   --  placed (kept for the tools alone: not saved, so not Known after a load):
+   --  the row of its floor's top; its path's row there as the land lay (Land)
+   --  and as the path was to be laid (To_Be: the row Lay_Metre would lay each
+   --  column at, asked of Lay_Metre itself), at its door (0; a hovel drawn
+   --  turned on its own ground: where its way as drawn comes to its path, 1)
+   --  and, a stockyard's or the stable's, at the lower and the higher of its
+   --  front (1, 2: a stockyard's two ends as its design counts them; the
+   --  stable's lowest and highest, with its middle row at 0); and the earth its site's block
+   --  columns take with the floor where it is (At_Floor) and at its path's row
+   --  to be (At_Path; Under: its columns one row under that, two, ... nine or
+   --  more).  Why: what the rule above makes of it (said whether or not the
+   --  rule is on), Was the floor's row as the rules of before chose it, To the
+   --  row the rule puts it at (-1: left).  Path_Rows: a path's block columns
+   --  as they lie now.
+   type Level_Why is
+     (Unread, No_Path, Level_With, Over_Path,          --  nothing to raise: no path read; at its path's row; over it
+      Raised, Raised_Near,                              --  raised to its path's row; to one block under it
+      Too_Deep, Earth_Short, Path_Climbs);              --  left: a column filled too deep; too much earth; the path climbs
+   type Level_Rows is array (0 .. 2) of Integer;
+   type Under_Count is array (1 .. 9) of Natural;
+   type Earth_Tally is record
+      Columns       : Natural := 0;          --  block columns of its site
+      Cut_C, Fill_C : Natural := 0;          --  those dug off, those filled
+      Cut, Fill     : Natural := 0;          --  blocks dug off, blocks filled
+      Deep          : Natural := 0;          --  the deepest fill, in rows
+      Deep_Cut      : Natural := 0;          --  the deepest cut, in rows
+   end record;
+   type Level_View is record
+      Known    : Boolean := False;
+      By_Path  : Boolean := False;           --  a stockyard whose floor its path gave (Floor_By_Path)
+      Floor    : Integer := -1;
+      Row      : Integer := -1;              --  its path's row to be, where its floor is judged (-1: none read)
+      Why      : Level_Why := Unread;
+      Was      : Integer := -1;
+      To       : Integer := -1;
+      Lot_Floor : Integer := -1;             --  a hovel's: the floor its lot was laid out for (-1: not known)
+      Land     : Level_Rows := [others => -1];
+      To_Be    : Level_Rows := [others => -1];
+      At_Floor : Earth_Tally;
+      At_Path  : Earth_Tally;
+      Under    : Under_Count := [others => 0];
+   end record;
+   type Path_Rows is record
+      N, Laid     : Natural := 0;            --  block columns read, and those that are laid path
+      Lo, Mid, Hi : Integer := -1;           --  the lowest, the middle one and the highest of their tops
+   end record;
+   --  (the row a path's block column will lie at once it is laid: its top where it is laid, the row its
+   --  metre would be laid at now where it is still to lay; -1: no column a path is or will be laid on)
+   function Path_Row_At (X, Y : Integer) return Integer;
+   function House_Level (H : Positive) return Level_View;
+   function Stable_Level return Level_View;
+   --  (its path past its door's way, K = 0, or past the way at an end of a stockyard's front, 1 and 2;
+   --  along its whole front; a hovel drawn turned: where its way as drawn comes to its path)
+   function House_Path_Door (H : Positive; K : Natural := 0) return Path_Rows;
+   function House_Path_Front (H : Positive) return Path_Rows;
+   function House_Path_Drawn (H : Positive) return Path_Rows;
+   function Stable_Path_Front return Path_Rows;
+   function Stable_Floor return Integer;      --  (the row of the top of the stable's ground built flat; -1: none)
+   --  **The night in the stalls** (his answer of 2026-11-25, evening: "Leave
+   --  them in the pen, you can have them go inside at night and come out in
+   --  the monring themselves when they get fed"): with its stalls, at the
+   --  band's bed hour (Bed_Hour) each horse in the pen walks into its own stall
+   --  by itself (the first horse the first stall, from the entry way, the
+   --  second the second: to a metre before its open side, then in, to stand in
+   --  its middle facing its back wall), Horse_Walk_M a colony second; from the
+   --  band's waking (Wake_Hour) it walks out by itself to its place in the pen
+   --  once it is fed: once the trough holds its day's straw (Horse_Sheaves),
+   --  and it eats there, in the pen (none in a stall).  A horse led or in a
+   --  cart's shafts goes where it is taken, and is out.  Its night, its leg and
+   --  where that leg ends are saved (blob 51).  Set_Stable_Night (False),
+   --  --no-stable-night: they stay in the pen day and night.
+   Horse_Walk_M : constant := 1.0;
+   procedure Set_Stable_Night (On : Boolean);
+   function Stable_Night return Boolean;
+   --  **The stockhands' rounds with the horses** (his words of 2026-11-28, "the stockhands take care of the
+   --  horses for now, because they will get them in the morning and put them away at night", and his "go"
+   --  to "a morning and evening routine").  With its stalls (and the night in them on), once the storehouse
+   --  has a stockhand, a stockhand with its hands empty puts the horses away: from Round_Evening_H before
+   --  the band's bed hour it goes to each horse in the pen, takes it by the halter and leads it to a metre
+   --  before its stall's open side, from where it walks in to stand in its stall; and gets them in the
+   --  morning: from the band's waking, once the trough holds a horse's straw, it goes to before its stall,
+   --  the horse comes out to it, and it leads it to its place in the pen.  The horses no longer go in and
+   --  come out by themselves while there is a stockhand, but for a horse nobody has come for by the bed hour
+   --  (it goes in, as before) or by Round_Late_H after the band's waking (it comes out, as before); with no
+   --  stockhand, as before.  Set_Horse_Rounds (False), --no-horse-rounds: by themselves, as before.  Saved
+   --  (blob 60).  First values of mine: the two hours before bed (with one, the stockhand beside the square at
+   --  45 degrees was most evenings still on a porter's errand for water when the bed hour came); the three
+   --  hours after waking.
+   Round_Evening_H : constant := 2.0;
+   Round_Late_H    : constant := 3.0;
+   procedure Set_Horse_Rounds (On : Boolean);
+   function Horse_Rounds return Boolean;
+   function Horses_Put_Away return Natural;   --  (measures, not saved: horses led into their stalls by a stockhand,
+   function Horses_Got_Out return Natural;    --  led out of them to the pen, and gone in or come out by themselves
+   function Horses_By_Themselves return Natural;   --  while a stockhand stood)
+   --  **Beside a path at 45 degrees** (John, 2026-11-25: "Do the same thing as
+   --  we have done will all zones that get built on a 45 degree path"; and
+   --  2026-11-27: "Also we need to get the stable zone to the 45 degree
+   --  placement as well like the other zones currently it's blocked").
+   --  Set_Stable_Turn (True), on by default (the game draws it turned, and
+   --  points at it where it is drawn; --no-stable-turn: the refusal as it
+   --  was, Stable_Aslant): a stable with
+   --  its stalls, built flat, is put down beside such a path, its box along
+   --  the path as a stockyard's is.  Its yard, its pen, its fence, its
+   --  trough's place, a horse's place and a cart's lane are laid out in the
+   --  box's own frame, as ever, on the map's block columns that lie in it.
+   --  **Its building is one turned piece** (his ruling of 2026-11-19): its
+   --  blocks stand square to the grid, in the pen (their middle nearest the
+   --  place Stand_Mid_U, Stand_Mid_V of the box: clear of the yard, the fence
+   --  and the zone's edge, with a block to spare), and it is drawn an eighth
+   --  of a turn round, about a point worked out so that it is seen exactly
+   --  where the plan has it, its left wall on the zone's edge and its front
+   --  on the yard's back.  It is refused (Stable_Blocked) unless both grounds
+   --  are the zone's: where its walls stand and a block round them, and under
+   --  it as it is drawn with a metre before each of its openings.  The floor
+   --  is laid under it as drawn.  The fence is the pen's outermost columns
+   --  0.36 m deep (a ring a block deep, aslant, touches corner to corner).
+   --  The trough is the zone's columns under its place as drawn, planks of
+   --  the state Castle.Blocks.Piece, as a slanting cart's bed is.
+   --  **Once it stands the feet go by it as it is drawn** (Walk_Drawn, from
+   --  the zone's Built, which is saved): its walls, its two walls between the
+   --  stalls and its trough each a piece that shuts, its door and its doorway
+   --  onto the pen held open; and the ground where its blocks stand is level
+   --  at its floor's row whatever stands there (the box of its walls and a
+   --  block round, drawn in to the walking map's cells).  Until then the band
+   --  builds it by the blocks as they stand.  What is seen of it (the trough,
+   --  the place for straw, the doorway a horse is led through, a stall) is
+   --  asked where it is drawn.  The switch is asked when a stable is placed
+   --  and never after: a stable aslant is known by its zone's way, whatever
+   --  the switch says (saved, blob 57).  The horse shelter without stalls and
+   --  a stable not built flat stay refused beside such a path.
+   --  **Its carts** are drawn into its slanting yard as into a straight one,
+   --  each set down along a lane of the yard with its bed aslant along it
+   --  (Cart_Rec.Slant: the block columns whose middles lie in the bed turned
+   --  an eighth of a turn, saved, blob 55; a train's place keeps it too).
+   --  **When it stands** whoever is then where a wall of it is drawn (its
+   --  blocks stand square in the pen, so free ground by them is a wall as it
+   --  is drawn) steps to the nearest place of its ground at its level that is
+   --  no wall of it as drawn and not its fence (Stable_Stands).
+   --  **Its fence in pieces**: each post one block column, its rails' blocks
+   --  laid as pieces and drawn straight from post to post (Pen_Rails), as a
+   --  stockyard's fence along its path is.
+   Stand_Mid_U : constant := 4.7;        --  where its blocks stand: metres along the box, and
+   Stand_Mid_V : constant := 7.5;        --  back from its path's edge (first values)
+   procedure Set_Stable_Turn (On : Boolean);
+   function Stable_Turn return Boolean;
+   --  (A measure, for the runner and the checks; nothing kept.)  Of a stable beside a path at 45 degrees:
+   --  whether (X, Y) lies in a wall of its building as drawn (its walls, the walls between its stalls,
+   --  its trough), once the feet go by the drawing; and how it lies on the grid.
+   function Stable_Wall_At (X, Y : Float) return Boolean;
+   function Stable_Fence_At (X, Y : Float) return Boolean;      --  (and: on a block column of its pen's fence)
+   type Stable_Stats_View is record
+      Aslant     : Boolean := False;     --  there is one
+      Walked     : Boolean := False;     --  it stands: the feet go by it as drawn
+      Columns    : Natural := 0;         --  its ground's block columns,
+      Off_Level  : Natural := 0;         --  those whose top is not the row under its level
+      Fence      : Natural := 0;         --  the enclosure including the bank, in block columns
+      Banked     : Natural := 0;         --  those closed by solid ground
+      Fence_Pieces : Natural := 0;       --  in so many pieces, touching side to side (1: whole)
+      Stand      : Natural := 0;         --  the columns its building's blocks stand in, and a block round,
+      Stand_Off  : Natural := 0;         --  those of them not the zone's ground, in the yard or on the fence
+      Clash      : Natural := 0;         --  fence, trough or bed columns where a wall of it stands
+      Trough     : Natural := 0;         --  its trough's block columns,
+      Trough_Off : Float := 0.0;         --  the furthest of their middles from the middle of its place as drawn (metres)
+      Map_Fence  : Natural := 0;         --  fence columns in a cell the walking map takes from where it stands
+      Drawn_Off  : Float := 0.0;         --  the furthest a corner of it is drawn from the plan's (metres)
+   end record;
+   function Stable_Stats return Stable_Stats_View;
+   function In_Stall (K : Positive) return Boolean;   --  horse K stands in its stall
+   type Pen_View is record
+      Blocks, Laid : Natural := 0;           --  its fence's and its building's blocks, all told and laid
+      Beds_Left : Natural := 0;              --  stalls awaiting straw after the pen is enclosed
+      To_Remove : Natural := 0;              --  former end frame and fence after closing the new pen
+      Logs, Logs_Got : Natural := 0;         --  the logs they take, and those brought to it
+      Sheaves, Sheaves_Got : Natural := 0;   --  the sheaves they take, and those brought to it
+      Ground_Left : Natural := 0;            --  block columns of the building's ground still to make level
+      Stones, Stones_Got : Natural := 0;     --  the stones its banks' walls take, and those brought to it (Set_Stable_Walls)
+      Wall_Blocks, Wall_Laid : Natural := 0; --  the blocks of those walls, as the ground lies now, and those laid
+   end record;
+   --  A new stable grows behind its cart yard in three-metre bays. The
+   --  two-bay site is the minimum. Older surveys keep their level pens.
+   procedure Set_Pastures (On : Boolean);
+   function Stable_Capacity (Z : Natural) return Natural;   --  bays on the plan
+   function Open_Stalls (Z : Natural) return Natural;        --  usable now, including the old shed during an extension
+   function Stable_Demand return Natural;   --  stalls still wanted on a newly selected site
+   function Stall_Home (K : Positive) return Natural;   --  built stall assigned, zero if still outdoors
+   function Pen_At (Of_Z : Natural := 0) return Pen_View;          --  the stable's (nought: no stable)
+   --  **Its ground, counted** (a measure, for the stable's line of the log and
+   --  the checks: nothing of the colony reads it; John, 2026-11-27: "There is a
+   --  gap in the fence, we need to beat the ground outside the fence"): the
+   --  block columns of its box and those of them that are its ground; the
+   --  block columns round its pen, by its box alone, where its fence is to
+   --  stand (the box's ends and back and the yard's back beside the building),
+   --  those of them on which every block of the fence is laid, and those
+   --  that are water (no fence stands in water); the block columns of its
+   --  yard, by its box alone, and those of them that are its ground with a top
+   --  of bare earth (Dirt, or a path's) and nothing growing on it; and the
+   --  blocks of bush over its box.
+   type Stable_Ground_View is record
+      Box, Its               : Natural := 0;
+      Rim, Fenced, Rim_Water : Natural := 0;
+      Banked, Enclosed       : Natural := 0;  --  columns kept for a bank and those still closed by it
+      Yard, Yard_Bare        : Natural := 0;
+      Bush                   : Natural := 0;
+   end record;
+   function Stable_Ground (Of_Z : Natural := 0) return Stable_Ground_View;   --  default to the crew's site
+   --  **Whether one can walk out of it** (a measure too, for the runner's
+   --  --box-stats; searches for ways: not for every line): the block columns of
+   --  its box a serf could stand on (earth or rock, or a floor, with a serf's
+   --  height of room over it: at its level where it is built flat, else on the
+   --  ground found near it; not the top of a fence or of a stump), and of those the ones from which no way leads to the
+   --  stake as a serf standing there would look for it (Castle.Nav.Plan from
+   --  the place: from the floor of the walking map nearest it); First: the
+   --  first of those.
+   procedure Stable_Ways (Places, No_Way : out Natural; First : out Vec3);
+   --  **The horses in it** (his "for the horses ... a small pen for
+   --  grazing"): once it stands, each horse that is not in its pen, in no
+   --  cart's shafts and led by nobody, is led there by one of the band at an
+   --  extra task (on Think's list), as the horses were led in at the arrival:
+   --  its leader walks to stand before it (Horse_Back_M ahead of its middle,
+   --  else round it), takes it by the halter, and leads it through the
+   --  building to a place of its own in the pen (Pen_Spot: behind it, the two
+   --  apart), where it is left, grazing (it needs nothing: drawn only).  A
+   --  horse in the pen stays in it (Keep_Horses): where any of its length
+   --  would lie on the fence or outside, or by a cart's bed, it walks to the
+   --  nearest place in the pen clear of those.  Its leader goes back to its
+   --  work.  Set_Stable_Horses (False), --no-stable-horses: the horses stay
+   --  where they are, as before.  Not saved.
+   procedure Set_Stable_Horses (On : Boolean);
+   function Stable_Horses return Boolean;
+   function In_Stable (K : Positive) return Boolean;   --  horse K stands in the stable's pen
+   --  **The carts kept there** (his "the carts can be drawn and stored there
+   --  as well", and of the layout "an area in front the stables to park the
+   --  carts"): once it stands, each cart standing outside its yard is drawn
+   --  in by a horse a serf leads, as at the arrival, by one of the band at an
+   --  extra task, before any horse is led in alone: its leader takes the
+   --  free horse nearest the cart (from the pen or wherever it stands), leads
+   --  it along the cart's side to before its shafts and backs it into them
+   --  (Back_In_S), and leads horse and cart into the yard to the cart's
+   --  place there (Pen_Cart_Stand: along one of its two lanes, its bed square
+   --  to the grid along the yard, the back lane first, so the second never
+   --  comes in across the first; a straight line in from a metre behind it to
+   --  where its horse is led out, Cart_Room_M either side, in the box's
+   --  length; the way the nearer from where the cart stands), walked straight
+   --  in along that line; the cart is set down there, the horse led on out of
+   --  its shafts and through the building to its own place in the pen.  The lord's cart is not taken while a storehouse
+   --  stands whose stockman is to bring it there with salt still in it; once
+   --  it stands in the yard with no salt in it, the stockman does not take it
+   --  back.  Where a cart cannot be got at, or no place in the yard takes it, it
+   --  stays where it is (the trip is not tried again by that member for
+   --  Cart_Trip_Wait_S).  Set_Stable_Carts (False), --no-stable-carts: the
+   --  carts stay where they are, as before.  Not saved.
+   Back_In_S        : constant := 2.0;
+   Cart_Trip_Wait_S : constant := 600;
+   procedure Set_Stable_Carts (On : Boolean);
+   function Stable_Carts return Boolean;
+   --  **Fed there** (his "a small pen for grazing and feeding", and of the
+   --  layout "a small place to stage hay/staw, and a trough to feed the
+   --  horses"; his document's stable hand feeds them "grain|straw 2"): a trough
+   --  of plank in the pen against the building's back wall, to the right of its
+   --  doorway, a metre long and half a metre deep and high, built with the
+   --  fence; and a place for straw in the yard against the building's front
+   --  wall, to the right of its door.  The band keeps straw at the place: while
+   --  it holds fewer than Manger_Low sheaves with what is coming and the stores
+   --  have straw, one of the band at an extra task (on Think's list) brings a
+   --  load from the stores (Manger_Holds at most); and fills the trough from
+   --  it: while the trough holds fewer than half that, one goes to the place,
+   --  takes what the trough wants, and carries it through the building to the
+   --  trough.  Each horse in the pen eats Horse_Sheaves a day from the trough,
+   --  a sheaf at a time (every day's seconds over that, from the colony's
+   --  clock, deterministically); with none in it they graze.  An unfed horse
+   --  comes to no harm (horses need nothing yet: a first rule of mine, his
+   --  call).  What the place and the trough hold is saved (blob 48).
+   --  Set_Stable_Feed (False), --no-stable-feed: no manger and no straw, as
+   --  before.  Said when its pen is built (the manger is of its blueprint).
+   Manger_Holds  : constant := 12;
+   Manger_Low    : constant := 6;
+   Horse_Sheaves : constant := 2;
+   procedure Set_Stable_Feed (On : Boolean);
+   function Stable_Feed return Boolean;
+   type Manger_View is record
+      Here    : Boolean := False;            --  there is one, built
+      Top     : Vec3 := (0.0, 0.0, 0.0);     --  the middle of its top
+      Turn    : Float := 0.0;                --  the way its path runs (its length's way in the shelter's layout
+                                             --  alone: with the stalls it lies across that)
+      Out_Turn : Float := 0.0;               --  the way out from the wall it stands against, into the pen,
+      Long    : Float := 0.0;                --  its length along that wall and
+      Deep    : Float := 0.0;                --  how far it stands out from it, metres (for what is drawn round
+                                             --  it: colony_check holds the three to its blocks)
+      Sheaves : Natural := 0;                --  all feed in the trough
+      Hay_In_Trough, Hay_Staged : Natural := 0;    --  portions included in Sheaves and Staged
+      Hay_Eaten : Natural := 0;              --  since reset, for the feed check
+      Eaten   : Natural := 0;                --  sheaves the horses have eaten from it, all told (not saved)
+      Staged  : Natural := 0;                --  all feed waiting in the yard
+      Stage_At : Vec3 := (0.0, 0.0, 0.0);    --  (the middle of that place, on its ground)
+   end record;
+   function Manger return Manger_View;  --  the first stable still in use
+   function Manger_At (Z : Natural) return Manger_View;
+   --  Each occupied site keeps its own sheaves and trough. A second
+   --  replacement without overflow horses receives no deliveries.
+   --  The stable's building, for its roof cleared on the camera's ray as a house's is (Castle.Cutaway; John,
+   --  2026-11-17, of the storehouse: "Storehouse needs the transparency the same as the habitations"): its
+   --  walls' outer corners on its floor and its ridge's height; Has once thatch is laid on it (a house's
+   --  from its roofing on).  Looked at once a step at the most.
+   --  Spot-clean after turnout. Top up with one sheaf every five
+   --  occupied nights. The existing layer stays usable in a shortage.
+   subtype Stall_Index is Positive range 1 .. Castle.Buildings.Max_Stalls;
+   --  Each bay can leave one unfinished clean-out. This is separate
+   --  from a load already taken out of the rested heap for a field.
+   type Loose_Litter is record
+      Day : Natural := 0;
+      Point : Vec3 := (0.0, 0.0, 0.0);
+   end record;
+   type Spill_List is array (Stall_Index) of Loose_Litter;
+   type Cleanout_View is record
+      Yard, Bay : Natural := 0;
+      Loaded : Boolean := False;
+      Phase : Float := -1.0;    --  walking, or 0 .. 1 lifting or tipping
+   end record;
+   function Cleanout_At (I : Positive) return Cleanout_View;
+
+   Heap_Limit : constant := 24;
+   type Compost_View is record
+      Fresh, Ripe : Natural := 0;
+      Centre, Along, Across, Loose : Vec3 := (0.0, 0.0, 0.0);
+      Dropped : Boolean := False;
+      Sweepings : Spill_List;
+   end record;
+   function Compost_At (Z : Natural) return Compost_View;
+   type Dressing_View is record
+      Farm, Strip, Yard, Section : Natural := 0;
+      Loaded : Boolean := False;
+      Phase : Float := -1.0;  --  walking, or 0 .. 1 while lifting or spreading
+   end record;
+   function Dressing_At (I : Positive) return Dressing_View;
+
+   Litter_Nights : constant := 5;
+   type Litter_Wear is array (Stall_Index) of Natural range 0 .. Litter_Nights;
+   type Stall_Flags is array (Stall_Index) of Boolean;
+   type Shelter_View is record
+      Has    : Boolean := False;
+      Corner : Lot_Corners := [others => (0.0, 0.0, 0.0)];   --  (where its blocks stand; and Top_Z, Pivot and
+      Top_Z  : Float := 0.0;                                  --  Turn, whenever there is a stable, Has or not)
+      Pivot  : Vec3 := (0.0, 0.0, 0.0);      --  the point the building is drawn turned about, and how far
+      Turn   : Float := 0.0;                 --  (radians; as House_View's): nought but for a stable beside a
+                                             --  path at 45 degrees; whatever of it the game draws from its
+                                             --  place (its cleared roof, its leaf) goes through them
+      --  Of a stable beside a path at 45 degrees (Set_Stable_Turn): Turned, it is one; Begun, some block of
+      --  its building is laid where its blocks stand (the game draws them turned from then on, and nothing
+      --  else of timber, daub, thatch or plank stands there: its ground was made clear first); Walked, it
+      --  stands and the feet go by it as it is drawn (whoever works at its blocks before that is drawn
+      --  through its turn: Stable_Work_At).
+      Turned, Begun, Walked : Boolean := False;
+      Wear  : Litter_Wear := [others => 0];
+      Dirty : Stall_Flags := [others => False];
+      Bedded : Natural := 0;    --  completed stalls, excluding the entry and the old undivided shelter
+   end record;
+   function Stable_Shelter (Of_Z : Natural := 0) return Shelter_View;   --  (Of_Z: of that stable; 0: Build_Stable's)
+   --  (for the game: member I is at work at, or on its way to, a block of the building of a stable beside a
+   --  path at 45 degrees that is not yet walked where it is drawn, the block at Spot as it stands; whoever
+   --  works at its blocks is drawn through its turn, as a turned storehouse's builder is)
+   function Stable_Work_At (I : Positive; Spot : out Vec3) return Boolean;
+   --  The stable's entrance, for the drawing of its leaf (John, 2026-11-27: "the stable needs a leaf at it's
+   --  entrance too"; Castle.Doors has the rule): the doorway on its yard, the stalls' first opening, as a
+   --  house's doorway is offered (as it stands: Stable_Shelter's Pivot and Turn say how it is drawn).  Its
+   --  foot is at the jamb on the zone's edge, away from the doorway onto the pen.  Hung once the blocks of
+   --  its two jambs and of its lintel are laid, and no longer when one of them is gone; never on the horse
+   --  shelter of before the stalls (a zone placed with Set_Stable_Stalls off: it had none), nor where no
+   --  building is built (Set_Pen_Fence off).  The doorway onto the pen and the stalls' open sides have no
+   --  leaf.  Nothing here is saved or simulated.
+   function Stable_Doorway (Of_Z : Natural := 0) return Doorway_View;   --  (Of_Z: of that stable; 0: Build_Stable's)
+   function Led_Step_Most return Float;
+   function Tow_Turn_Most return Float;
+   --  (a measure, not saved: the most a cart in tow behind a horse led after the arrival has turned in one
+   --  step since the program began, degrees; on a curve of four metres at a lead's pace about one)
+   --  (a measure, not saved: the furthest a horse led after the arrival, or a cart in tow behind it, has
+   --  been moved in one step since the program began, metres; at a lead's pace a step is some 7.5 cm)
    --  **Room round the cart** (John, 2026-11-23: "some clipping issues where
    --  the cart or goods are placed on top of each other", with a picture of
    --  a sack under its wheel).  Nothing was put on a place under its bed;
@@ -3455,16 +6413,39 @@ package Castle.Colony is
    --  ground is brought to one level, at once and by nobody (as a place was
    --  made level), and every place of it has that height.
    --
-   --  **The level is the middle one of its ground's block columns that have
-   --  a path's column beside them** (the lower of two), so that it is walked
-   --  into from its path; with no such column, the middle one of all its
-   --  ground.  (Counted over 58 stockpiles as the land lay, `colony_run
-   --  --flat-scan` with the rule off: at the middle of all the ground none
-   --  of the front lay within two blocks of its path at 4 of them, and
-   --  John's own had no way in from its path; at the lowest of the front
-   --  the cut is deeper for less of the front.  Built: all of the front
-   --  within two blocks of its path at 46, half of it or more at 56, some
-   --  of it at all 58.)
+   --  **The level of a stockpile put down whole is read at its front path,
+   --  by its own frame, once, as it is put down** (2026-12-11, John's "The
+   --  stockpiles are to be flattened now"; the stable's reading of
+   --  2026-11-27 made one routine for any zone put down whole, so that the
+   --  stable's is the same reading to the row): the middle one (the lower of
+   --  two) of the tops of its ground's first half metre from its front path,
+   --  as its ground was taken; raised to its front path's highest row to be
+   --  where that path lies within Zone_Climb_B along its front and only holes
+   --  are filled by it (Set_Zone_Level, the stable's two tests).  No path
+   --  beside it, no pathway round it and no road moves it: the level of
+   --  before counted every block column with a path's column beside it, so a
+   --  path along a side of its box took that side's columns into the middle
+   --  (up a rise, colony_check: three blocks higher).  The two readings take
+   --  different block columns, and part with no path along a side too: in
+   --  the layouts run on 2026-12-11 (the game as it is played, north of its
+   --  square, at 45 degrees, his hillside with paths side by side and
+   --  without, the three over the standing cart) they give the same row; on
+   --  sloping ground elsewhere they part by a block or more (put down alone:
+   --  by the square at 1222 1050 at 18.50 m for 18.25, by the one at 950 1250
+   --  at 52.50 for 51.50).  With none of its ground in that half metre, the
+   --  level of before.  The line that says it was made one level says which
+   --  reading it was (Flat_Note.Reading).
+   --
+   --  **A stockpile zoned by dragging keeps the level of before**: the
+   --  middle one of its ground's block columns that have a path's column
+   --  beside them (the lower of two), so that it is walked into from its
+   --  path; with no such column, the middle one of all its ground.  (Counted
+   --  over 58 stockpiles as the land lay, `colony_run --flat-scan` with the
+   --  rule off: at the middle of all the ground none of the front lay within
+   --  two blocks of its path at 4 of them, and John's own had no way in from
+   --  its path; at the lowest of the front the cut is deeper for less of the
+   --  front.  Built: all of the front within two blocks of its path at 46,
+   --  half of it or more at 56, some of it at all 58.)
    --
    --  The land is cut or filled as far as Flat_Most_B blocks, **whatever it
    --  is made of** (earth, rock, a boulder, ore at the surface), and what
@@ -3477,8 +6458,10 @@ package Castle.Colony is
    --  down round it, a boulder stood on a plinth of its own earth with the
    --  places over it closed, and the earth under it stood bare when the
    --  band had prised it away; and bog iron lies in the turf of three block
-   --  columns in ten at the reference stake.)  No wall is built and no
-   --  stair: where the land beside stands off it, it stands as a bank.
+   --  columns in ten at the reference stake.)  **Its banks are walled in
+   --  stone** (2026-12-11; Set_Pile_Walls, below): where the land beside
+   --  stands more than a block over or under it, as the stable's are and
+   --  by the same rule.  No stair is built, and no column's height moves.
    --
    --  **It is all of what was marked**: its lot is planned for ground that
    --  will be one level, so it takes the ledges in its box (as far as
@@ -3506,24 +6489,54 @@ package Castle.Colony is
    --  put half in a pond.  Left until it is free: the ground a trunk stands
    --  on (the tree stands on a pillar of its own earth, or in a hollow,
    --  until it is felled, stump and roots; then the stockpile is made level
-   --  again where it stood) and the ground under the cart and a metre round
+   --  again where it stood) and the ground under a cart and a metre round
    --  it (the place is made level when the cart is gone: Level_Places,
    --  which with this rule makes every open place level as soon as it can,
    --  as far as it takes, and looks again at one a trunk was in the way
-   --  of).
+   --  of).  **Any cart's**: the stockpile is made level again where a cart
+   --  stood while that cart is in tow, by where it was lifted from (since
+   --  2026-12-11 every cart's; until then the lord's alone, and the kit
+   --  cart's ground waited for good).
    --
    --  Whoever stands there is put on the ground as it is now, and logs or a
-   --  deer lying there; every way being walked is found again.
-   --  Set_Pile_Flat (False), the default (--pile-flat sets it): each place by itself, three
-   --  blocks at the most, on ground a ledge ends, as on the morning of
-   --  2026-11-23.  Not saved (a place's height is, and whether it is
-   --  closed; a stockpile of an older save keeps its places' own heights).
-   --  The stockyard is not touched: its ground is its storehouse's.
+   --  deer lying there; every way being walked is found again.  **Where
+   --  nothing of it is to move at its level, nothing is touched** (2026-12-11):
+   --  its places are given their height, those that are not level yet or
+   --  hold a column left for good said so, its note written, and nothing
+   --  else: no stack looked through for bushes before its time, no bush
+   --  lifted and put back, no way found again.  (Until then a stockpile put
+   --  down on level ground had the stacks round it looked through for bushes,
+   --  every walker of the band find its way again and its bushes' blocks
+   --  written twice, and a run with the rule parted from one without it
+   --  within half an hour of the put-down, with nothing moved; which of the
+   --  three parted it was not made alone.)  A block column under a bush that
+   --  is to be filled is one to move: it reads Thing_Over until the bush is
+   --  lifted off it, and is filled then.  Flat_Replans counts the ways found
+   --  again.
+   --  **On by default since the night of 2026-12-11** (John, that day: "The
+   --  stockpiles are to be flattened now"), the rule mended first: its level
+   --  read at its front path, his steep refusal asked of it, nothing touched
+   --  where nothing moves, every cart's ground, its banks walled (below).
+   --  Set_Pile_Flat (False), --no-pile-flat: each place by itself, three
+   --  blocks at the most, on ground a ledge ends, as from the afternoon of
+   --  2026-11-23 to 2026-12-11 (--pile-flat, said after it, undoes it).
+   --  **Saved** (blob 73, with Set_Pile_Walls): Level_Places, a felled tree's
+   --  ground made level again, a place kept closed and the walls go by it
+   --  every second after a stockpile is put down, so a run loaded goes on by
+   --  the rule it was saved under; a save of before takes the program's (a
+   --  place's height is saved, and whether it is closed).  The stockyard is
+   --  not touched: its ground is its storehouse's.
    --
-   --  **Off since the afternoon of 2026-11-23** (John, of the picture of his
-   --  own stockpile cut four metres into its hill: "let's go back to the
-   --  stepped version, not the cut one"): the stockpile is stepped again,
-   --  each place by itself, and --pile-flat gives this rule.  In its place:
+   --  **Off from the afternoon of 2026-11-23 to 2026-12-11** (John, of the
+   --  picture of his own stockpile cut four metres into its hill: "let's go
+   --  back to the stepped version, not the cut one"): the stockpile was
+   --  stepped again, each place by itself, and --pile-flat gave this rule;
+   --  the layouts written in those days (the reference runs' layout; the
+   --  game as it was played until 2026-12-09 and every other layout that
+   --  says --square-11, but the walls' own test on his hillside:
+   --  docs/systems/colony.md, "A stockpile is one level", names them) say
+   --  --no-pile-flat and are as they were.  Given in its place that
+   --  afternoon, and kept:
    --
    --  **A stockpile is refused on ground too steep** (the same message:
    --  "let's block the players placement if it's too steep, let's say
@@ -3535,19 +6548,469 @@ package Castle.Colony is
    --  ended the stockpile there).  A boulder in it and a tree's foot are
    --  not counted: they stand on a slope without being one.  Refused whole,
    --  with its reason said at the pointer ("the ground is too steep for a
-   --  stockpile there ..."), dragged or put down whole.  Not asked of a
-   --  stockpile that is to be one level, nor of the stockyard (its floor is
-   --  its storehouse's, and has its own bounds).  Not saved.
+   --  stockpile there ..."), dragged or put down whole.  **Asked of a
+   --  stockpile that is to be one level too** (2026-12-11: his refusal is his
+   --  rule as it stands, and the one-level rule had dropped it), of the ground
+   --  as the land lies; its lot still takes the ledges of its box (Step_B
+   --  Flat_Most_B, One_Level), so a ledge is refused there by the rise over a
+   --  metre alone.  Not asked of the stockyard (its floor is its
+   --  storehouse's, and has its own bounds).  --no-steep-refuse: neither,
+   --  the stable's refusal with it, as before.  Not saved.
+   --
+   --  **A stockpile to be made one level, put down whole, is refused where its
+   --  ground rises and falls more than Pile_Fall_B across its box**
+   --  (Set_Pile_Fall: the stockyard's and the stable's three metres, the
+   --  stable's own test of the rows its lot was planned at), with its reason
+   --  said at the pointer ("its ground rises and falls more than three
+   --  metres across it").  Mine of 2026-12-11, built off and put to John as a
+   --  call; **on since his answer of that day** ("The stockpiles aren't meant
+   --  to be built next to the square, so it's fine if they get deined, that is
+   --  fine.  We aren't going to limit the player more than the elevation, but
+   --  they will find out how pointless a stockpile next to square is": read as
+   --  the refusal by the fall taken, and no other limit on where a stockpile
+   --  goes).  --no-pile-fall: not asked, as before.  A stockpile zoned by
+   --  dragging is not asked.  Not saved (it is asked where one is put down).
    Steep_Rise_B : constant := 2;
+   Pile_Fall_B  : constant := 12;     --  (three metres: Stable_Fall_B)
    procedure Set_Steep_Refuse (On : Boolean);
    function Steep_Refuse return Boolean;
    procedure Set_Pile_Flat (On : Boolean);
    function Pile_Flat return Boolean;
+   procedure Set_Pile_Fall (On : Boolean);
+   function Pile_Fall return Boolean;
+   --
+   --  **A stockpile's ground is made level by the band** (2026-12-11, his
+   --  answer of that night to the first of the three calls on the flattened
+   --  stockpiles: "Nothing ever gets built on a click, serfs always build
+   --  everything.  It gets built the same way roads do, or the square.").  As
+   --  it was built that day a stockpile put down was made one level in the
+   --  same instant, by nobody.  Now nothing of its ground moves when it is
+   --  put down: its level is read as before (Front_Level) and its places are
+   --  given that height, and each place whose square metre is not yet at the
+   --  level is closed; then the band makes its ground level as it makes the
+   --  stable's (his "The zone get's built flat", 2026-11-25) and lays a road:
+   --  an extra task (on Think's list of reasons, after the trees that stand in
+   --  it are felled), Tamp_S of work a bout, a square metre of it a bout
+   --  (Pile_Bout_B block columns within Build_Reach_M and the slack of where
+   --  the worker stands, the nearest first), each column dug off or filled up
+   --  whole, its top as it was, a bush moved with its ground; the earth is
+   --  not carried: what is dug off is trodden in and what is filled up is
+   --  the site's own, as at the stable and under a road (at the square it is
+   --  carried by the basketful: said to him as a difference).  **Dug in from
+   --  the open side**: a column to cut is worked only once ground squarely
+   --  beside it lies no more than a step over the level, and one to fill once
+   --  ground beside it lies no more than a step under it, so nobody digs
+   --  itself into a pit or fills a pillar under itself (with no such column
+   --  anywhere, a knoll or a hollow in its middle, any is worked).  A column
+   --  someone is walking over is left for the next bout; whoever stands still
+   --  in one stands on its ground then, let down or lifted.  A place is
+   --  opened the moment its own square metre is at the level; the stockpile
+   --  is made (Zone_View.Built) once nothing of its ground is left to make,
+   --  and only then is a lumber yard's campfire given its place.  What comes
+   --  to be made later, where a tree stood once its stump is out, where a cart
+   --  stood once it is drawn off, is the band's too: nothing is moved by
+   --  nobody (Pile_Ground_Measures.At_Once counts what is).  Counted from the
+   --  ground as it lies, once a colony second (Pile_Ground_Left), and nothing
+   --  of it is kept but the places' heights and Built: a save with its ground
+   --  part made runs on to the straight run's state.
+   --  Set_Pile_Labour (False), --no-pile-labour: made one level in the instant
+   --  it is put down, by nobody, as it was built on 2026-12-11 (8a39935).
+   --  With the camp's labour off (Set_Labour) so too: everything stands the
+   --  moment it is marked.  Saved (blob 74): a run loaded goes on by it.
+   Pile_Bout_B : constant := 16;
+   procedure Set_Pile_Labour (On : Boolean);
+   function Pile_Labour return Boolean;
+   --  (block columns of every stockpile's ground still to make level, as last counted: 0 with the rule off)
+   function Pile_Ground_Left return Natural;
+   --  (a measure, counted when asked: stockpile Z's)
+   function Pile_Ground_Of (Z : Positive) return Natural;
+   function Pile_Ground_Said (Z : Positive) return String;   --  (the first few of them, for a log: where, how far off)
+   --  (measures, not saved, since the colony was set up or loaded: bouts at it, the block columns they made
+   --  level and the blocks they cut off or put under; times one turned to it and went, and turned to it and
+   --  found nothing it could do; stockpiles whose last column was made; and the blocks of any stockpile's
+   --  ground cut off or put under by nobody, at a put-down or after: none with the rule on)
+   type Pile_Ground_Measure is record
+      Bouts, Columns, Blocks, Went, None, Made, At_Once : Natural := 0;
+   end record;
+   function Pile_Ground_Measures return Pile_Ground_Measure;
+   --  Every stockpile's ground still to make level made so on the spot, by nobody (a scripted order and the
+   --  checks: colony_run --later H pile-ground-now, its ground made before anything of its walls or its
+   --  pathway; counted in At_Once)
+   procedure Make_Pile_Ground_Now;
+   --
+   --  **A stockpile made one level has its banks walled in stone by the band**
+   --  (2026-12-11, the second piece of his word of that day, "The stockpiles
+   --  are to be flattened now": his settled rule for uneven ground, a bank of
+   --  more than a block is a wall of stone (2026-11-12), not put to him again
+   --  since 2026-12-06: "we already have the rules for how things are built
+   --  on different level terrain").  The stable's rule of 2026-12-06 (The
+   --  stable's banks, Set_Stable_Walls) made one routine for every zone made
+   --  level (For_Zone_Wall in the body; docs/conventions/zones_meeting.md): it
+   --  asks the zone only its floor's row (a stockpile's: the row its places
+   --  lie on, which are saved), how far up and down a bank is looked for
+   --  (Flat_Most_B and two rows: the deepest it is cut or filled), whether
+   --  a block of timber over its own column is its own (a stockpile's: no, it
+   --  is a tree's trunk, and the top under it stays until the tree is felled)
+   --  and whether a tree rooted in the land beside it is read where that land
+   --  will lie once the tree is felled and its stump taken out (a stockpile's:
+   --  yes.  A trunk is rooted two blocks into the ground and its blocks are not
+   --  the land's: read through them, the land under a tree lay two blocks low,
+   --  and a level edge beside one was walled where there is no bank.  The
+   --  stable's: no, its walls kept block for block as they were built).
+   --  Once it is made one level: a block column of its ground at its level
+   --  that stands more than Retain_Over_B over the lowest land squarely beside
+   --  it is stone from its top down to that land (the fill side), and the land
+   --  squarely beside it that stands more than Retain_Over_B over its level
+   --  (nobody's ground, or a path's strip or verge: never another zone's, nor
+   --  a strip kept for the square's wall) is stone from its top down to its
+   --  level (the cut side), a path's top kept (its footpath laid, or to be
+   --  laid: its pathway round it is laid over the stone).  Only earth is made
+   --  stone; no column's height moves; no stair.  Whoever is at an extra task
+   --  lays it (the stable has its own builders; a stockpile has none), a stone
+   --  (Wall_Per_Stone blocks) a bout, standing on its floor beside the block;
+   --  the stone from a stockpile what the houses do not want of it, else
+   --  prised off a boulder within the band's reach, as the stable's walls'
+   --  and the square's are.  The stockpile is used while its walls go up.
+   --  Read from the ground as it lies, once a colony second (Pile_Walls_Left,
+   --  by the second it is, so a save and the straight run count at the same
+   --  step): nothing of it is kept, so a save with the walls part laid runs on
+   --  to the straight run's state.  It is a reason to turn to the band's
+   --  building; one who finds nothing of it it can do (no stone to be had, no
+   --  way to a place on its floor beside it) goes on to its own work, so a
+   --  count nobody can work holds nobody, and is not asked again for two hours
+   --  of the game's clock (120 colony seconds; for want of stone ten, 600), so
+   --  that the search is not made again at its every thought.  A stockpile
+   --  ordered removed wants none, nor the stockyard.  What is still per kind,
+   --  and the bank between two zones, are said in
+   --  docs/conventions/zones_meeting.md.
+   --  Set_Pile_Walls (False), --no-pile-walls: its banks left as they lie, as
+   --  before.  On by default: it acts only on a stockpile made one level (the
+   --  default since the night of 2026-12-11; with --no-pile-flat none is).
+   --  Saved (blob 73, with Set_Pile_Flat): a run loaded goes on by it.
+   procedure Set_Pile_Walls (On : Boolean);
+   function Pile_Walls return Boolean;
+   --  (blocks of every stockpile's walls still to lay, as last counted: 0 with the rule off)
+   function Pile_Walls_Left return Natural;
+   --  (a measure, counted when asked: stockpile Z's walls)
+   type Pile_Wall_View is record
+      Floor  : Integer := -1;        --  the row its floor's top is at (-1: none walled)
+      Blocks : Natural := 0;         --  the blocks of its walls,
+      Laid   : Natural := 0;         --  and those laid
+   end record;
+   function Pile_Walls_Of (Z : Positive) return Pile_Wall_View;
+   --  (measures, not saved, since the colony was set up or loaded: blocks of them the band laid, times one
+   --  turned to them and went, to lay or for stone, and times one turned to them and found nothing it could do)
+   type Pile_Wall_Measure is record
+      Laid, Went, None : Natural := 0;
+      Dug : Natural := 0;        --  (blocks of earth dug off the ledges of walls stepped in their strips: Set_Wall_Steps)
+   end record;
+   function Pile_Wall_Measures return Pile_Wall_Measure;
+   --  Every stockpile's walls laid on the spot, the stone from nowhere (a scripted order and the checks:
+   --  colony_run --later H pile-walls-now, the walls laid before anything of its pathway)
+   procedure Build_Pile_Walls_Now;
+   --
+   --  **A stockpile's walls stand in a strip of their own, and its paths lie beyond them** (2026-12-12;
+   --  his answer of the night before to the third call on the flattened stockpiles: "Don't run the
+   --  pathway over the stone."; his ruling of 2026-11-21 for the square: "the area of a special zone is
+   --  kept whole: a retaining wall stands outside it, on its edge, and the path lies beyond the wall, the
+   --  overall size changing").  As it was built, the land beside a stockpile cut into the ground was its
+   --  pathway's own strip: walled under the footpath, the pathway run over the stone.  Now a stockpile to
+   --  be made one level, put down whole, keeps a strip round it for its walls (Rim_M: one block column,
+   --  a quarter metre, squarely; aslant one block along X and one along Y, 35 cm, the corners of blocks
+   --  across a slanting line coming no nearer): its box lies that much further back from its front path's
+   --  edge, and the three stretches of its pathway that much further out (squarely the sides' lines at
+   --  U = -3/4 and its front and 3/4, the back's at its depth and 1 1/4; aslant two rows of corners
+   --  further each).  Where the land of that strip stands more than Retain_Over_B over its floor it is
+   --  its wall's: stone to its top, the top with it, and no path's to lay, whichever is laid first (a
+   --  column of it trodden as a path's ground before its wall is wanted is made stone to its top when it
+   --  is).  Where it does not, it is ground between a path and a zone, the path's to lay at its own row
+   --  (Set_Path_Verge): the pathway reads that much wider there.  The fill side is as it was, its own
+   --  edge column, stone from its top down.  The zone keeps it (Zone_View.Rim; saved, blob 75, a bit over
+   --  its frame's blocks): its front's point is on its path's middle line as ever, and its box's frame
+   --  begins the strip further in.  A path along which such a stockpile lies is another's to whatever is
+   --  put down across it, as one it lies against is (Path_Is_Taken looks through the strip).
+   --  Mine, said to him: the strip is kept round every such stockpile, on level ground too, so that its
+   --  footprint is the same everywhere (twelve and a half metres across with its pathway, twelve before).
+   --  Set_Pile_Rim (False), --no-pile-rim: put down against its paths, its walls under their footpath, as
+   --  before.  Said when it is put down and kept with it; the switch itself is not saved.
+   procedure Set_Pile_Rim (On : Boolean);
+   function Pile_Rim return Boolean;
+   --
+   --  **Every retaining wall is stepped as the square's are, in a strip as wide as it has lifts, and the
+   --  path fills what the wall leaves** (the afternoon of 2026-12-12; his answer to the call on the strip:
+   --  "You can extend the pathway to fill the gap, and it can be more than 1.25m, don't forget the retaining
+   --  wall is stepped like the sqaure, it is the rule for ALL retaining walls"; the rule set of that day,
+   --  rules 3 and 4, docs/conventions/zones_meeting.md).  As it was built that morning a stockpile's wall
+   --  stood in a strip one block column wide, sheer: the land of the strip clad in stone from its top down
+   --  to the floor, however high (seven blocks, 1.75 m, east of the played square), and the edge of a floor
+   --  held up over lower ground clad the same way.  Now:
+   --    * **The strip is as wide as the wall has lifts**: one ring (Rim_M: a block column squarely, 35 cm
+   --      aslant) for each Square_Lift_B (a metre) of bank, a ring at the least and Rim_Most_B at the
+   --      most, the same on every side.  How many is forecast where the stockpile is put down, from the
+   --      land as it lies: its level as its front's first half metre will give it, against the land in
+   --      the ring just beyond the strip all round, a block allowed for what the path's laying moves
+   --      (Rim_Slack_B).  Its box lies that much further from its front path's edge and its pathway that
+   --      much further out.  The zone keeps it (Zone_View.Rim, Stepped; saved, blob 76).
+   --    * **Each block column of the strip is planned by the square's rule of a strip's column**
+   --      (Strip_Column in the body: one procedure, which the square's planner calls too): ring Kr out
+   --      from the floor's edge of the rings kept, the floor at its row, **the ground beyond the strip
+   --      straight out from it** at row R: a laid path's top, or the land's own where no path lies.
+   --      The wall its bank wants stands in the rings nearest the floor, a ring a lift, counted up from
+   --      the lower ground: against higher ground the lowest lift beside the floor and the top one,
+   --      flush with the ground beyond, furthest out; holding the floor up, the top lift beside the
+   --      floor, flush with it, and the lowest furthest out.  With fewer rings than lifts the outermost
+   --      takes what is left.  A corner of the strip is what the side that asks more of it says.
+   --    * **It waits for its path**: a column whose ground beyond is a path's column still to lay has
+   --      nothing planned (the square's strips wait so: Set_Strip_Wait).
+   --    * **The band builds it, as the square's walls are built**: the earth over a ledge dug off, then
+   --      stone laid from its lowest row up (Column_Work, the square's own worker), a ring only once the
+   --      ring nearer the floor has nothing more to do and the floor beside it is made: by whoever lays
+   --      a stockpile's walls now, a stone a bout, the digging in the same bout.
+   --    * **A column beyond the wall, and every column of the strip where no wall is wanted, is the
+   --      path's to lay at the path's own row** (Set_Path_Verge), whatever its own ground's height: the
+   --      pathway is that much wider there.  One with no path beyond it is left as the land lies.
+   --    * The edge of a floor held up is no longer clad: the top lift stands in the strip beside it.
+   --  Read from the ground each time; nothing of the plan is kept.  Asked of the zone: its floor's row,
+   --  its frame and how many rings it keeps; never its kind.
+   --  Set_Wall_Steps (False), --no-wall-steps: a stockpile put down keeps a strip of one ring and is walled
+   --  sheer, as on the morning of 2026-12-12.  Said when it is put down and kept with it; the switch
+   --  itself is not saved.
+   --
+   --  **The stable too** (2026-12-13; his answer of 2026-12-12: "Yes same with stable, the zone would move
+   --  away from the path, but like the stockyard"): a stable built flat keeps the same strip, one to three
+   --  rings (to four since that night, Set_Deep_Strips) as its banks will have lifts, its box that much further from its path, and its walls are stepped
+   --  in it by the same plan and the same workers, once it stands.  It has no pathway round it (as the
+   --  stockyard has none): beyond its wall the strip is its front path's to lay along its front, and is left
+   --  as the land lies on its other sides.  Its walls were clad sheer on its own edge and in the land beside
+   --  it, a path's own ground where a path ran there (a footpath over the stone).
+   --  Set_Stable_Rim (False), --no-stable-rim: put down against its path and walled so, as before.  Said
+   --  when it is put down and kept with it (the bits a stockpile's strip is saved by); not saved itself.
+   procedure Set_Stable_Rim (On : Boolean);
+   function Stable_Rim return Boolean;
+   --  At placement only. A metre of solid bank to be faced in stone
+   --  can close the pen in place of two timber rails and their posts.
+   procedure Set_Pen_Banks (On : Boolean);
+   function Pen_Banks return Boolean;
+   --  **A strip is as wide as its wall has lifts, to four** (2026-12-13, night; rule 3 of the rule set: "for
+   --  each 1m of retaining wall step inwards .25", John, 2026-11-20, with no most in it; the most of three
+   --  rings was mine, and so is this of four).  The limit of three metres (Set_Pile_Fall) is of the fall across a stockpile's own
+   --  ground; the land beside it can stand higher still.  Found with the front search (Set_Front_Search), which
+   --  put down a stockpile at the awkward square at 1160 1090 whose bank asks four lifts of three rings: 16
+   --  block columns of its wall steeper than a ring a lift, 7 sheer for more than a lift.  And the stockyard's
+   --  banks, whose walls are the next to be stepped, ask four lifts or more on 32 block columns of the
+   --  seventeen test stockyards (colony_run --sheer-stats).  With the rule the forecast goes on to a fourth
+   --  ring where three are not enough; a strip that three rings hold is as it was.  **Tried at five first**:
+   --  on his hillside with the limit of three metres off, where five lifts are asked, a strip of five rings
+   --  had no stone sheer (34 block columns with three rings) and left earth showing on nine block columns
+   --  beside the stockpile's ground and one side of it bare; with four, 13 sheer and no earth.  The ground
+   --  between a path and a zone is the path's to lay as far as such a strip is wide (Verge_Reach), for that
+   --  strip's block columns alone.  Saved with the zone in the two bytes its rings were saved in (the fourth
+   --  ring by the bit of 32,768, which no frame had: a value's range widened, no blob's change).
+   --  Set_Deep_Strips (False), --no-deep-strips: three rings at the most, as before.  Said when a zone is put
+   --  down and kept with it; not saved itself.
+   Rim_Most_B     : constant := 4;   --  the most rings a strip is kept (four lifts: four metres of bank)
+   Rim_Most_Was_B : constant := 3;   --  (and before 2026-12-13, night: Set_Deep_Strips)
+   procedure Set_Deep_Strips (On : Boolean);
+   function Deep_Strips return Boolean;
+   Rim_Slack_B : constant := 1;      --  blocks of bank allowed for in the forecast over what the land shows
+   procedure Set_Wall_Steps (On : Boolean);
+   function Wall_Steps return Boolean;
+   --  Join corner stairs to the bank, finish the steps between paths,
+   --  follow the nearest lip on diagonals and pack dips behind stone.
+   --  A comparison rule for new work. Existing edits remain in saves.
+   procedure Set_Wall_Joins (On : Boolean);
+   function Wall_Joins return Boolean;
+   --  **A hovel's walls are stepped** (2026-12-14; rule 3 of the rule set: "the retaining wall is stepped like
+   --  the sqaure, it is the rule for ALL retaining walls", John, 2026-12-12).  A house's site walls itself on
+   --  its own rim: a block column of stone from its floor to the top of the land beside it, however high
+   --  (John, 2026-11-12: "dirt around the back of a blueprint is dug away and a retaining wall is built").  In
+   --  the game as it is played 50 block columns of the hovels east of the square stood so for more than a
+   --  lift, five blocks (colony_run --sheer-stats): 25 of their sides against the next hovel's site, 23
+   --  against the housing zone's own land, 3 against a path.  With the rule a wall of more than a lift takes a
+   --  second block column, as the square's takes a second ring, by the one rule of a strip's column
+   --  (Strip_Column):
+   --    * **against the zone's own land that is no house's site** (behind a hovel, beside the last of a row):
+   --      the rim column is the first lift, a metre, and the land's column beside it holds the rest: it is
+   --      brought to the height of the ground beyond it, stone from the first lift's top up.  Where the site
+   --      is held up over lower land, the rim column is the last lift and the column beside it a ledge of
+   --      stone a lift or less under the floor.
+   --    * **between two hovels' sites more than a lift apart**: the first lift stands on the lower site's rim
+   --      column and the rest is the higher site's rim column, whichever was begun first.  (Within a lift the
+   --      wall is the earlier house's, as before.)
+   --  Read from the world each time, as a site is: nothing of it is kept, and what is built reads as built.
+   --  The land's column is taken while its own ground stands more than a lift over the floor or lies more
+   --  than a lift under it, or is a ledge of laid stone with more than a lift between the floor and the ground
+   --  beyond; its plan is made from the ground beyond it alone, which this wall never moves, so a wall built
+   --  and planned again asks nothing more.
+   --  Left as they were: a wall against a path (the column beyond it is the path's: "Don't run the pathway
+   --  over the stone"), against land that is not the zone's own, beside a tree's foot, where another house's
+   --  site lies beside the same column or the one beyond it, and what a wall wants over two lifts (the second
+   --  column takes what is left, as a strip's last ring does).  A storehouse's site, the stockyard, is not
+   --  stepped by this: its walls are the next piece.
+   --  Set_Site_Steps (False), --no-site-steps: a site walled on its own rim however high, as before.  Not saved.
+   Site_Rings_B : constant := 2;     --  the block columns a hovel's wall may take: its rim's and one of the land's
+   procedure Set_Site_Steps (On : Boolean);
+   function Site_Steps return Boolean;
+   --  **A hovel's wall is stepped inward where the column beyond its rim is not its to take** (2026-12-14;
+   --  the same rule 3, and John, 2026-11-20: "from lower ground for each 1m of retaining wall step inwards
+   --  .25").  Set_Site_Steps left two walls as they were: one against a path, whose column beyond is the
+   --  path's (John, 2026-12-11: "Don't run the pathway over the stone"; 2026-11-12: "the .25m next to the
+   --  path will be reserved for a retaining wall"), and what a wall between two hovels wants over two lifts.
+   --  With this rule their further lifts stand on the site's own yard, inward from its rim, a block column a
+   --  lift, by the one rule of a strip's column (Strip_Column: the lift nearest the floor is the first ring):
+   --    * where the land beyond is held back (a path above the yard), the rim column stands to the top and
+   --      the columns in from it are ledges a lift apart, the lowest nearest the floor;
+   --    * where the site is held up (a path or land below the yard, the lower of two hovels' sites), the rim
+   --      column is the lowest lift, a lift over the ground beyond, and the columns in from it step up to
+   --      the floor's edge.  Between two hovels the first lift stands on the lower site's rim, as before, and
+   --      the others on the higher site's yard, counted from that lift's top.
+   --  Only block columns of plain yard are taken: of the site, not of its door's way, and not under the house
+   --  or its eaves as it stands or as it is drawn, so the one open column before its walls stays.  With one
+   --  such column, the rim's (the yard beside and behind a hovel that reaches to no neighbour), the wall is
+   --  as it was.  Site_In_Rings_B columns at the most; a wall of more lifts than its yard has columns has
+   --  what is left in its rim column, as a strip's last ring has.  Where the land's column beyond the rim is
+   --  the wall's to take (Set_Site_Steps) it is taken as before, and nothing stands inward.
+   --  Read from the world each time: the ground beyond the rim, which this wall never moves, and the two
+   --  houses' designs.
+   --  Set_Site_Inward (False), --no-site-inward: those walls on the rim alone, as before.  Not saved.
+   Site_In_Rings_B : constant := 4;  --  the block columns of its yard a hovel's wall may take, its rim's among them
+   procedure Set_Site_Inward (On : Boolean);
+   function Site_Inward return Boolean;
+   --  Reserve a second lift at new, narrow street fronts where
+   --  the next setback fits. A boxed-in lot keeps its first fit.
+   procedure Set_Site_Setback (On : Boolean);
+   function Site_Setback return Boolean;
+   --  Leave up to one natural step above a pair of full lifts.
+   procedure Set_Site_Crown (On : Boolean);
+   function Site_Crown return Boolean;
+   --  **A stockyard keeps a strip for its walls** (2026-12-14, evening; rule 3 of the rule set: "the retaining
+   --  wall is stepped like the sqaure, it is the rule for ALL retaining walls", John, 2026-12-12; rule 1: no
+   --  wall takes room from a zone's ground).  A stockyard's ground is its storehouse's site, all of it places:
+   --  its banks were walled on its own rim, a block column of stone from its floor to the top of the land
+   --  beside it however high, by its storehouse's builders.  At the ten test stockyards put down whole 718 of
+   --  1,818 block columns topped with stone stood so for more than a lift, up to four metres (colony_run
+   --  --sheer-stats).  With the rule a stockyard put down whole keeps the strip a stockpile and a stable keep
+   --  (Set_Wall_Steps), as many rings as its banks will have lifts, to four, its box that much further from
+   --  its path:
+   --    * **its floor is its path's row still** (Floor_By_Path), read across the strip at the two ends of its
+   --      front, and the strip's width is forecast from that floor (Rim_Forecast: by the land on its path's
+   --      line as it lies);
+   --    * **its walls stand in the strip**, stepped by the one rule of a strip's column (Strip_Column), and
+   --      its own rim holds no wall where the strip does;
+   --    * **its storehouse's builders make them** with the rest of its ground, of the stone carried to the
+   --      storehouse (For_Site visits the strip's columns, Plan_Of answers for them by the strip's own plan,
+   --      Rim_Plan_Of, from the storehouse's floor): nothing of a stockyard's strip is the band's, whose work
+   --      on a zone's walls asks Zone_Floor and is given none for a stockyard;
+   --    * **before its way in the strip is no wall's**: it lies at the path's row, the path's to lay (rule 2:
+   --      "horses an carts need level access to paths and zones where they enter"), its flank stone where the
+   --      wall beside it lies lower, that wall's end within a lift of it; the stair, where there is one, begins
+   --      at the yard's edge as ever, and the yard's own column between the stair and the strip beside it is
+   --      the wall's still (it was that side's wall and the stair's outer flank: a slot at the floor otherwise);
+   --    * **it does not wait for its path**, as a stockpile's strip and the square's do: its plan reads the
+   --      ground beyond it as that lies, and a wall built before a path is laid there is planned again by the
+   --      path as laid (its builders can take down what they laid; a storehouse held up for a path nobody
+   --      comes to lay would be a colony with none);
+   --    * **it is kept whole until its storehouse is begun**: its floor is its storehouse's, read when that is
+   --      begun (the colony's second morning at the soonest), and until then nothing of the strip has a plan:
+   --      no path lays it and nothing is put on it;
+   --    * it has no pathway round it: beyond its wall the strip is its front path's to lay along its front;
+   --      on its other sides it is left as the land lies, but **a column of plain earth that stands more than
+   --      a block off the row its plan has it at, or beside the yard's ground more than a block off the floor,
+   --      is brought to that row by the builders** (the plan reads the ground beyond the strip; the strip's own
+   --      land can stand higher than both).
+   --  A block column that is of the storehouse's site by its design is the site's, whatever the strip's list
+   --  has (laid out along a path at 45 degrees the two part by a column here and there).  **And a block column
+   --  of the yard's own ground that the site's design does not reach**, which happens there too, is listed
+   --  with the strip and made with it: level with the floor, and where the strip beside it holds land back,
+   --  that wall's first ledge (left as the land lay it was a trench a block column wide between the yard and
+   --  its wall; made level with the floor all along, a pocket at a corner that three builders starved in).
+   --  **The strip's width is forecast from the ground under the front's nearest point**, a tree's crown over
+   --  it or not (a stockyard held under a tree was forecast one ring for a bank of three lifts).  **A column
+   --  whose land beyond is not found** within the depth a wall goes, ground the colony does not hold, is none
+   --  of the strip's: its site's rim is walled there as with no strip.
+   --  Left: a stair's own steps stand over the yard's floor beside the flight, on its inner side, as they did
+   --  (nine block columns of two corner stairs at the ten: no bank's wall, and a ledge there would take the
+   --  yard's floor).  One zoned between two corners (the scripts' way; the player's with Set_Yard_Box off)
+   --  keeps no strip and is walled as before.
+   --  Read from the ground each time; nothing of the plan is kept, and no blob changes (the strip's rings are
+   --  saved with the zone in the bits a stockpile's and a stable's are).
+   --  Set_Yard_Rim (False), --no-yard-rim: put down against its path and walled on its own rim, as before.
+   --  Said when it is put down and kept with it; not saved itself.
+   procedure Set_Yard_Rim (On : Boolean);
+   function Yard_Rim return Boolean;
+   --  **Nobody stands on the stepped walls of a stockyard laid out along a path at 45 degrees**
+   --  (2026-12-14, with the rule above; Castle.Nav.Set_Shut).  The walking map's cells are half a metre
+   --  square to the grid.  A step of more than two blocks that runs aslant has no floor along its foot, a
+   --  cell there having one block column of the higher ground among three of the lower: so a flight of
+   --  ledges a lift apart is walked down, cell by cell into the yard, only where each ledge is just two rows
+   --  of block columns wide.  At a corner of the strip, and where the yard's own ground widens the first
+   --  ledge by a row, a cell of a ledge lies a cell away from the next level down: it is dropped onto from
+   --  the ledge above, a metre, and never left.  Of 767 stockyards built on the spot at the census's ten
+   --  places 14 had such spots, 25 in all, every one aslant (colony_run --yard-pits; squarely a ledge is one
+   --  block column wide and its cells run out where the bank does: none).
+   --  With the rule, from when the storehouse is walked where it is drawn (its ground made, and its yard's
+   --  walls with it: Walked_Drawn), a cell with three or more of its four block columns in the strip of a
+   --  stockyard aslant that keeps two rings or more, or in its own ground that its site does not reach, has
+   --  no floor: nobody walks over it, stands on it or drops onto it, and whoever is sent to a place on it is
+   --  sent to the nearest floor.  The strip before the way in is left out.  Until the storehouse's ground is
+   --  made the strip is walked as it lies, by the builders who make it.
+   --  Set_Wall_Shut (False), --no-wall-shut: walked as its blocks lie.  Not saved.
+   procedure Set_Wall_Shut (On : Boolean);
+   function Wall_Shut return Boolean;
+   --  (for the tools, colony_run --column: what block column (Bx, By) is to a stockyard's strip, in words;
+   --  none of any: "")
+   function Strip_Says (Bx, By : Integer) return String;
+   --  (a measure, counted when asked: stockpile Z's strip, the block columns of nobody's ground beside its
+   --  own, its corners with them, off every path's strip; of one put down without, the columns squarely
+   --  beside its ground, its paths' own among them)
+   type Rim_Count is record
+      Columns : Natural := 0;       --  its block columns,
+      Banked  : Natural := 0;       --  of them: the land more than Retain_Over_B over its floor (its wall's),
+      Stone   : Natural := 0;       --  of those: stone to their top, the top with it,
+      Path_Over : Natural := 0;     --  a path's footpath for their top (the pathway run over the stone),
+      Rock    : Natural := 0;       --  rock, a boulder or ore with no earth in it (no wall is laid in rock),
+      Earth   : Natural := 0;       --  or earth showing still;
+      Trodden : Natural := 0;       --  of the rest: laid as a path's ground,
+      Left    : Natural := 0;       --  or as the land lies
+      Islands : Natural := 0;       --  (counted apart: nobody's block columns inside its own box, ground the
+      Islands_Over : Natural := 0;  --  zoning left out; and those of them more than Retain_Over_B over its floor)
+      --  (of one whose walls are stepped, Set_Wall_Steps: its strip's columns as its plan has them)
+      Rings   : Natural := 0;       --  the rings it keeps
+      Walls   : Natural := 0;       --  columns of its wall,
+      Walls_Done : Natural := 0;    --  of them: with nothing more to dig or lay,
+      Undone_X, Undone_Y : Integer := 0;     --  (the first of the others, and what it wants: its ground's top, the
+      Undone_Top, Undone_Plan, Undone_Stone : Integer := 0;   --  top its plan has, its plan's lowest row of stone)
+      Lifts   : Natural := 0;       --  the most lifts in its wall,
+      Short   : Natural := 0;       --  columns that stand steeper than a ring a lift: more lifts than rings,
+      Waits   : Natural := 0;       --  columns with nothing planned yet: their path still to lay,
+      Beyond  : Natural := 0;       --  columns beyond the wall or where none is wanted: a path's to lay,
+      Beyond_Laid : Natural := 0;   --  of them: laid as a path's ground (the path fills what the wall leaves),
+      Beyond_Off  : Natural := 0;   --  (of those: at another row than the ground straight out beyond them,
+      Beyond_Off_Most : Natural := 0;   --  the most rows one is off: that one's block column, the row it is
+      Off_X, Off_Y, Off_Own, Off_Plan : Integer := 0;     --  laid at and the row of the ground beyond it),
+      Beyond_Land : Natural := 0;   --  and those left as the land lies
+      Beyond_Held : Natural := 0;   --  (of those: rock, a boulder, or earth with a trunk or a bush on it;
+      Bare_X, Bare_Y : Integer := 0;                      --  the first of the others)
+      Sheer   : Natural := 0;       --  **stone that stands sheer for more than a lift**: columns of its strip or
+                                    --  its own edge, stone, more than Square_Lift_B over a column squarely beside
+      Sheer_Most : Natural := 0;    --  (the most blocks one stands so,
+      Sheer_X, Sheer_Y : Integer := 0;     --  and that one's block column)
+      Trees   : Natural := 0;       --  (trees standing with a block column of their trunk on a column of its wall)
+   end record;
+   function Pile_Rim_Count (Z : Positive) return Rim_Count;
    Flat_Most_B : constant := 24;       --  (six metres: the deepest cut at the 58 was eighteen)
+   --  Which reading gave a stockpile's level.
+   type Flat_Reading is
+     (Beside_Path,     --  (dragged) the middle of its ground's block columns beside a path
+      All_Ground,      --  (dragged, or put down whole with none of its ground in its front's first half metre)
+                       --  the middle of all its ground: none of it lies beside a path
+      Front_Row,       --  (put down whole) the middle of its ground's first half metre from its front path
+      Front_Path);     --  (put down whole) raised to its front path's highest row: about level, only holes filled
    type Flat_Note is record
       Zone      : Natural := 0;        --  the stockpile last made one level (0: none yet)
       Level_M   : Float := 0.0;        --  the height its things lie at
       By_Path   : Boolean := False;    --  taken from its ground beside a path (else: from all its ground)
+      Reading   : Flat_Reading := All_Ground;   --  and how
       Columns   : Natural := 0;        --  the block columns of its ground,
       Left      : Natural := 0;        --  those of them left as they lie (for good, or until a tree or the cart is gone),
       Cut_Most  : Natural := 0;        --  the deepest cut and
@@ -3555,6 +7018,9 @@ package Castle.Colony is
       Moved     : Natural := 0;        --  and the blocks cut off or put under in all
       Bushes    : Natural := 0;        --  bushes that stood on it, moved up or down with their ground
       Shut      : Natural := 0;        --  its places closed: a block column in them is never moved (rock, water)
+      By_Band   : Boolean := False;    --  nothing of it was moved as it was put down: it is the band's to make
+      To_Make   : Natural := 0;        --  (Set_Pile_Labour), so many block columns of it,
+      To_Move   : Natural := 0;        --  and so many blocks to cut off or put under (Cut_Most and Fill_Most: to be)
    end record;
    --  What a block column of a stockpile's ground is to its level.
    type Flat_Column is
@@ -3576,9 +7042,62 @@ package Castle.Colony is
    procedure Flat_Column_At (Bx, By : Integer; Zone : out Natural; Level_M : out Float; Kind : out Flat_Column);
    function Last_Flat return Flat_Note;
    function Piles_Flattened return Natural;
-   function Last_Flat_Said return String;     --  that note in a line, for a log ("made one level: ...")
+   function Last_Flat_Said return String;     --  that note in a line, for a log ("made one level: ...", or, the
+                                              --  band's to make, "to be made one level by the band: ...")
+   --  (a measure, for the checks: how many times one walking a way was told to find it again because a
+   --  stockpile's ground was made level under it, Settle_On; not saved)
+   function Flat_Replans return Natural;
+   --  What is on board and who is working at the cart. A hand turn
+   --  keeps its handler while the horse is out and the shafts are down.
+   type Cart_Task is
+     (No_Task, Load_Cart, Unload_Cart, Fetch_Crock, Bring_Crock, Back_To_Team, Take_Crock, Meal_Break, Serve_Camp,
+      Turn_There, Turn_At_End, Seek_Room,
+      Unhitch, Lead_Round, Take_Shafts, Swing_By_Hand, Return_To_Horse, Hitch_Again);
+   type Cart_Report is record
+      Handler : Natural;
+      Action  : Cart_Task;
+      Goods   : Per_Kind;
+      Stew    : Natural;  --  on the bed
+      In_Hand : Natural;  --  points of stew with the handler
+      Site    : Natural;  --  house currently receiving freight, zero at a yard
+   end record;
+   function Report_On_Cart (K : Positive) return Cart_Report;
+
+   --  Workers may take a draft team from camp for a distant order
+   --  until the stable or stockyard takes over. The comparison switch
+   --  affects new trips only. Walking counts individual timber errands
+   --  for construction, including the walk to the stack.
+   procedure Set_Early_Hauls (On : Boolean);
+   type Early_View is record
+      Cart, Horse, Handler, Site, Pile, Leg, Phase : Natural := 0;
+      Reserved, Held, Walking, Searches : Natural := 0;
+      Berth : Vec3 := (0.0, 0.0, 0.0);
+   end record;
+   function Early_Haul return Early_View;
+
+   --  One trip between hands and bed, including the time before
+   --  ownership changes. Reading this view never reserves a load.
+   type Rail_View is record
+      Cart : Natural := 0;
+      Kind : Item_Kind := Nothing;
+      Count : Natural := 0;
+      Stowing : Boolean := False;
+      Progress : Float range 0.0 .. 1.0 := 0.0;
+   end record;
+   function At_Rail (I : Positive) return Rail_View;
+   --  Total includes the quantity currently in hand at either end
+   --  of the stroke. Use it to reconstruct a partly opened tie.
+   type Pile_Transfer is record
+      Place, Site, Slot : Natural := 0;  --  one stockpile place or one house
+      Kind : Item_Kind := Nothing;
+      Total, Amount : Natural := 0;
+      Stowing : Boolean := False;
+      Progress : Float range 0.0 .. 1.0 := 0.0;
+   end record;
+   function At_Loading_Pile (I : Positive) return Pile_Transfer;
    function Cart return Cart_View;
-   function Cart_On (X, Y : Float) return Boolean;   --  (metres) its bed is over that ground
+   function Cart_On (X, Y : Float) return Boolean;   --  (metres) its bed is over that ground (any cart's)
+   function Cart_Here (X, Y : Float) return Natural; --  which cart's bed is over that ground (0: none)
    function Cart_Beside return Vec3;                 --  where one stands to take from it
    procedure Set_Cart_Salt (Lb : Natural);           --  (scripted starts and checks: what is left in it)
    --  For a tool that founds one colony after another in the same world (colony_run --square-scan):
@@ -3588,6 +7107,11 @@ package Castle.Colony is
    procedure Take_Cart_Away;
    function Deer_Salted return Natural;              --  deer butchered with salt for all their meat, all told
    function Deer_Unsalted return Natural;            --  and with less than that
+   type Fresh_View is record
+      Stored, Carried, Aboard : Natural := 0;   --  pounds, excluding salted meat
+      Oldest_Tick : Natural := 0;                --  tick of butchery, zero if none
+   end record;
+   function Fresh_Meat return Fresh_View;
    function Meat_Lost return Natural;                --  pounds of meat not kept for want of salt, all told
    function Hit_Chance (Metres : Float) return Float;
 

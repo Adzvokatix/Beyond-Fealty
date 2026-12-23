@@ -5,41 +5,25 @@ Procedural voxel world for the castle colony game, in Ada 2022.
 
 ## The project
 
-Castle Game is a colony game on a generated voxel world. The player says
-where (a homestake, paths, stockpiles, a camp, reserves and protections);
-the people decide what and when, feed themselves, and say why when they
-can't. Today a band of thirteen arrives with the lord's cart, gathers,
-fells, hunts, cooks, builds its hovels and lives through the seasons at a
-camp, its stockpile ten metres square, placed once, its last ten places
-kept for loads in hand; and, from the second morning, a storehouse raised
-on a stockyard the player zones beside a path (its ground levelled, a
-door in each end, its yard fenced with a gateway beside each end and
-coverings along the back; beside a path at 45 degrees the yard is laid
-out along the path, its storehouse drawn turned to lie along it), kept by
-a stockman, its shelves and barrels
-made by a carpenter, the stores moved into it when it stands. Its houses
-have doors that open, trusses in their gables and tie beams under a full
-thatch; its paths are levelled as they are laid; housing can be taken out
-again, and a hovel nobody owns razed. Point at a person, a stockpile, the camp or a deer
-and a tooltip says what it is and is doing, and a right click offers what
-may be done with it. People have skills that grow with the work they do
-(stage 5b). Housing, trades, an
-economy and lordship are ahead (the phases are in the framework).
+Castle Game is a colony game on a generated voxel world. The player
+chooses where to settle, places roads and zones, and sets priorities.
+Residents find work, borrow tools, deliver supplies and build together.
+Select a person or place to see the current task and what it needs.
 
-<img width="2560" height="1440" alt="swappy-20261121-220829" src="https://github.com/user-attachments/assets/c924f5e7-ac4f-4254-b100-02c070554c50" />
-<img width="2560" height="1440" alt="swappy-20261121-220831" src="https://github.com/user-attachments/assets/974ff76c-03e9-4a88-ade3-5a4a18c88197" />
-<img width="2560" height="1440" alt="swappy-20261121-221305" src="https://github.com/user-attachments/assets/cedb78ae-2130-458e-962a-924499d61704" />
-<img width="2560" height="1440" alt="swappy-20261121-221607" src="https://github.com/user-attachments/assets/9feb4496-5076-4d64-98c4-369d191a0a9b" />
-<img width="2560" height="1440" alt="swappy-20261121-221609" src="https://github.com/user-attachments/assets/a5d3e0d1-5632-4233-8d0e-3843706d467a" />
+The standard start brings thirteen people. The optional `--households`
+opening brings 27 residents in 15 households. Both use temporary storage
+at the square until the stockyard opens. A carpenter supplies fittings
+for stores and homes. Timber crews share scaffolding, and workers keep
+occupied stalls in service while a shed grows. On farmsteads the hay cut
+comes before the dressing and sowing of fallow ground.
 
+## Where to start
 
-Where to read:
-
-- `docs/production/Production_Framework.md`: what must stay true, the phases, how a stage is run.
-- `docs/production/Production_plan.md`: which stage is live and what was deferred.
-- `docs/handoffs/`: one note per session; the newest says what comes next.
-- `CLAUDE.md`: the standing rules for work in this repo.
-- `docs/systems/`: one README per system, as the code has it. This file keeps only what spans them.
+- [Current state](docs/production/State.md) and [latest handoffs](docs/handoffs/) give the working baseline and checks.
+- [Development map](docs/production/Development_map_0_19.md) tracks playable milestones against [design 0.19](docs/design/castle_game_data.json).
+- [Production framework](docs/production/Production_Framework.md) covers design principles and project phases.
+- [Contributor notes](CLAUDE.md) and [conventions](docs/conventions/) cover shared work, building and testing.
+- The [systems guides](docs/systems/) describe each subsystem.
 
 | System | README | Packages (Castle.*) | Check |
 |---|---|---|---|
@@ -54,9 +38,18 @@ Where to read:
 | Routes | `docs/systems/routes.md` | Nav, Marks | `path_check` |
 | The colony | `docs/systems/colony.md` | Colony, Actions, Scenario | `colony_check`; `colony_run` on the real world |
 | Food and needs | `docs/systems/needs.md` | Colony | `colony_check` |
+| The design document as tables | `docs/systems/design.md` | Design (made from `docs/design/castle_game_data.json` by `tools/mechanics_tables.py`), Rows (what stands in the build tied to its row, by hand, held by the compiler), Job_Ladder, Goods, Recipes (what the colony reads of the rows: who may take up a trade, where a thing is kept, what a fitting is made of) | `tools/design_tables.sh` (`design_dump`) |
 | Habitation | `docs/systems/habitation.md` | Buildings, Colony (housing); Buildings.Layout and Iso for the older preview | `colony_check`, `pick_check`; `tools/reference_check.sh` (stage 6's log) |
 
 A change in how a system behaves updates its README in the same commit.
+
+### Try the household opening
+
+Run `./bin/castle_game --seed 1` and place the square. The lord and priest
+ride ahead of 25 villagers and three loaded carts. The 27 residents need
+15 homes. Point at a resident to see their household. Use `--band 13` to
+start with the smaller party. For a scripted site use `--households
+--square 1222 1050 0` to see the whole [caravan](docs/systems/colony.md#the-caravan).
 
 ## Build and run
 
@@ -98,13 +91,17 @@ natively on Wayland, so Sway is fine.
 ./bin/castle_game --seed 7 --at 900 1400 --view 240 --novsync
 ```
 
+Use `--long-lod` to move the three outer terrain transitions 25% farther
+out while keeping the full-detail radius. `--no-full-trees` restores
+the previous tree size, lighting and distant leaf coverage.
+
 Options: `--seed N`, `--at X Y` (start focus, metres), `--view M` (stream
 radius, metres), `--size W H`, `--float` (a window that can't be resized:
 Sway and other tiling compositors float it at exactly `--size` instead of
 tiling it; the app id is `castle` for window rules), `--workers N`,
 `--novsync`, `--no-lod` (no far view: nothing drawn past the view and the haze whole at its edge, the picture as it was before the far view: `docs/systems/rendering.md`, "The far view"), and of the far view's parts `--no-far-shadows` (nothing past the view's edge casts or takes the sun's shadow), `--no-far-mirror` (far water mirrors the sky alone), `--no-ground-haze` (no haze on the ground and none at the map's rim), `--haze X` (the ground haze X times as thick), `--rim M` (the map's rim goes into the haze over M metres, 12 as built), `--no-floor` (holes in the land show the sky), `--no-low-horizon` (the sun and the moon cut off at eye level, not gone down behind the map's edge), `--no-round-boulders` (a boulder's edges and corners in steps), `--no-boulder-feet` (a boulder standing on the ground instead of spreading into it), `--no-whole-map` (a stack's blocks are dropped with its mesh, as before 2026-11-14: the game holds every stack's blocks and streams the meshes alone, `docs/systems/world.md`, "The whole map held"), `--msaa N`
 (default 4, 0 to switch off),
-`--cam YAW PITCH DIST`, `--clouds C` (force cloud cover 0-1), `--day D` (0-59) and `--time HOUR` (0-24) to start at,
+`--cam YAW PITCH DIST`, `--light-hour H` (set lighting only, 0–24), `--clouds C` (force cloud cover 0-1), `--day D` (0-59) and `--time HOUR` (0-24) to start at,
 `--timescale H` (game hours per real second, default 1/60: a game minute a
 second), `--weather clear|cloudy|rain|snow|storm` and `--snow METRES` (force
 what you see, not the climate), `--mist AMOUNT` and `--wet AMOUNT` (0-1: force how much mist lies and how wet the
@@ -233,6 +230,7 @@ src/castle-rays.*          a ray walked into the blocks (the loaded world's, or 
 src/castle-pick.*          what a ray points at: a person, a deer, a zone, else the block; reach
 src/castle-cloth.*         cloth: a sheet of particles hung from points or laid over a body, stepped by drawn time (the cloaks)
 src/castle-cutaway.*       roofs cleared on the camera's ray: which, how much, faded by drawn time (drawing and pointing only)
+src/castle-doors.*         a door's leaf from points handed in: wanted open or shut, its swing, where it lies (the stable's leaf; drawing only)
 src/castle-props.*         things set down in the world, drawn as figures: basket, log, sheaf, stone, clod of earth, bucket, the camp's
 src/castle-fire.*          a fire as it is seen: flames, sparks and smoke out of small pieces, and where its light comes from
 src/castle-deer.*          deer: classes, boxes and painted coats on the fifteen bones, the four-legged pose
@@ -245,7 +243,8 @@ tools/village_preview.adb  the first habitation prototype: a village drawn from 
 tools/terrain_stats.adb    heights, mountain slopes and cliff faces, for tuning the terrain
 tools/colony_run.adb       the colony on the real world with no window, on fixed steps: gates, measurements, the reference run
                            (--nav-stats: what the colony's steps, the walking map and the routes cost;
-                           --prove-dry: every dry way the pieces of ground call out of reach searched for whole)
+                           --prove-dry: every dry way the pieces of ground call out of reach searched for whole;
+                           --path-stats: every stretch of path, what was ordered against what was laid)
 tools/reference_run.sh     the reference run's command line
 tools/reference_check.sh   the 41-day reference run eight ways (all of them a band of six on a stockpile of 10 m by 5 m with no overflow and no storehouse, as they were measured: --band 6 --stockpile-least 0 --no-overflow --last-places 0 --one-to-a-bush --no-storehouse in reference_run.sh, and --no-top-cut for the eighth; seven with --no-beds --pace 1: nothing else off; --deer-scatter; and with it --all-hands --no-level; --paths-built; --no-labour; --no-demand; --no-skills; and one with beds, housing, a porter, a second stockpile, the band's pace of today, the cook's hold, the lord's cart and ladders; the seven also with --no-cook-hold --no-curing), each its kept log, line for line
 tools/demo_stage5a.sh, demo_stage5b.sh   the stage demos, recorded with a scripted pointer (need ffmpeg)
@@ -270,7 +269,7 @@ tools/look_cost.sh         what a frame costs the GPU at twelve fixed views (the
 tools/stockyard_sites.sh   seventeen stockyards since 2026-11-22 (its own header says each; the first eleven:) eighteen days each (four of them with the storehouse of 12 m by 8 m, the rest with the storehouse of before, --storehouse 10 5 4.5: ground the larger one is refused on; five put down whole, twenty metres square with their path: --stockyard-box; all four hundred places, the storehouse fronting its own path; at every one the lord's cart brought before the storehouse and its salt carried in, and every block column the storehouse's own blocks stand in its stockyard's ground); the first six: three square to the grid (beside a path aslant up the reference hillside as it was found; the largest, 25 m a side, there; beside a path at 45 degrees on the flat with --no-yard-turn) and three laid out along a path at 45 degrees (on the flat; the least on ground that falls 3 m; the largest): fails if a storehouse does not stand or anyone starved, and for those along a path if any of the ground is off its level or anyone stood in a wall as the storehouse is drawn
 tools/yard_corners.py      the two corners that zone a stockyard along a path at 45 degrees (for colony_run's --stockyard)
 tools/turned_streets.sh    hovels turned to a path at 45 degrees, on the flat, on rising ground and up a steep hillside, eleven days each (every member's state printed each hour): fails if fewer than four stand, anyone died or was said to be starving (the empty bellies are counted and said), any ground a hovel is drawn on is off its level or grown over, anyone else stood on it for long, anyone was in a wall of one as it is drawn, or a bed is not got to by its door (NO_WALK=1: hovels walked as they stand, as before 2026-11-20)
-tools/square_sites.sh      the square a colony is founded on, at real places: squares founded and made over a grid at ten places, their walls and stairs with them, and each scanned for pits and for a way to its fire (colony_run --square-scan), two of the places again with the paths laid last metre first and with the walls built when half the paths are laid (no square may stand otherwise); fourteen awkward sites twelve days each; a square saved half built (its floor, its walls) and run on from the save; a square founded round its tree; stockpiles with trees in them saved and run on: fails on a pit, a fire out of reach, anyone starved, a wall left unfinished, or a run that ends otherwise than the straight one (about four minutes)
+tools/square_sites.sh      the square a colony is founded on, at real places: squares of the size of the day (fifteen metres since 2026-12-10) founded and made over a grid at ten places (28 m within 140 m: a square's made ground stays, so the grid keeps two from touching), their walls and stairs with them, and each scanned for pits as far as its path's corners and for a way to its fire (colony_run --square-scan), two of the places again with the paths laid last metre first and with the walls built when half the paths are laid (no square may stand otherwise; one must with --no-strip-rock); the square by the river and three squares made alone, each with the rule that mended it and without (--no-stand-home, --no-rock-hollow, --no-slice-left: the fault must be gone with it and found without); fourteen awkward sites twelve days each with a stockpile on every side (the square of eleven metres) and sixteen with the square of fifteen and none; a square saved half built (its floor, its walls) and run on from the save; a square founded round its tree; stockpiles with trees in them saved and run on: fails on a pit, a fire out of reach, anyone starved, a wall left unfinished, or a run that ends otherwise than the straight one (about six minutes)
 tools/herd_places.sh       where herds are put down, at real places: a colony founded at each of 400 stakes and its two herds looked at (colony_run --herd-scan); none on a tree's trunk, none where a deer cannot walk off; and the same count with the rule off, which must still find some
 tools/stress.sh            the stress test: years of the colony, a band of forty-eight, wide views, a long pan, the debug build
                            through a year (docs/production/Stress_test.md has what it found)
@@ -280,10 +279,11 @@ tools/demo_falls.sh        records the falls demo (a lake cut onto a hillside an
 tools/frame_change.py      how much a recording changes from frame to frame (needs numpy and Pillow)
 tools/ui_check.adb         the interface layer without a window
 tools/dynamics_check.adb   the filters against theory: overshoot, stability, frame-rate independence
+tools/wear_check.adb       spare tool selection, service and saved wear without a world
 tools/serf_check.adb       serfs: 36,000 builds, symmetry, standing, IK, walking
 tools/path_check.adb       routes on made-up ground with known answers; timing on seed 1
 tools/colony_check.adb     the berry loop on a made-up meadow, through a save and back
-tools/deer_check.adb       deer: builds, IK, the stepper's gaits (no sliding, footfall, frame-rate independence); on a made-up hillside and cliff, one piece
+tools/deer_check.adb       deer and the horse: builds, IK (the legs' bend away from the world's origin), the stepper's gaits (no sliding, footfall, frame-rate independence); on a made-up hillside and cliff, one piece
 tools/pick_check.adb       pointing at things: the person in front of the zone in front of the block; walls, reach
 tools/test_world.*         the made-up world path_check, colony_check and pick_check share
 tools/colony_v7.bin, _v10 to _v16.bin   colony blobs of older formats, for colony_check to load
@@ -297,9 +297,20 @@ tools/today_run.sh, today_check.sh   the game as it is played (every rule at its
 tools/scratch_build.sh     the working copy built in another directory (nothing compiled or linked in the working copy)
 tools/check_section.sh     one section of colony_check alone, cut out and built in a scratch copy
 tools/belly.py, logsame.sh member-hours with an empty belly in a run's log; two runs' logs line for line across a blob bump
-tools/gate.sh              the gate: a commit proved from a clean copy of it (both builds, the nine checks in debug, the reference
-                           check, the three site scripts in both builds, the stress runner); three quarters of an hour
-tools/mechanics_check.py   John's design document against itself and, through tools/mechanics_map.json, against the code's lists
+tools/gate.sh              focused checks on current edits, or the full parallel gate on a clean commit (see Verification below)
+tools/mechanics_check.py   John's design document against itself and, through src/castle-rows.ads (tools/mechanics_ties.py reads it), against the code's lists
+tools/mechanics_tables.py  John's design document made into src/castle-design.ads (the tables the game is built with); --check, --dump
+tools/design_tables.sh     the tables committed are the document's, and as compiled (design_dump) say what the document says
+tools/mechanics_goods.py   the goods (where the stockyard keeps each thing, its stand-in) read from the document and set beside
+                           the table the build compiled (design_dump --goods; src/castle-goods.ads)
+tools/mechanics_plans.py   the buildings' plans as compiled (design_dump --plans), to the block, set beside the kept lines
+                           (docs/production/reference_runs/building_plans.txt) and what the document says of them
+tools/mechanics_zones.py   the zones that stand (design_dump --zones) held to their ties, to the sizes the document's words give
+                           and each building to the zone its row is in
+tools/mechanics_recipes.py the recipes (who makes each and of which kinds; what the carpenter's shelf and barrel are made of) read from
+                           the document and set beside the table the build compiled (design_dump --recipes; src/castle-recipes.ads)
+tools/mechanics_ladder.py  the ladder (who may take up a trade, by which skill, the building it waits for) read from the document
+                           and set beside the table the build compiled (design_dump --ladder; src/castle-job_ladder.ads)
 tools/docs_check.py        every option, path and identifier the living documents name, looked for in the sources, and the other way
 tools/switch_census.py     every switch: its default, its option, which part of the gate runs it which way (docs/systems/switches.md)
 tools/unused_entities.py   what a specification declares and nothing uses, from the compiler's cross-references
@@ -314,7 +325,7 @@ docs/production/           State.md (where the project stands: one page), the fr
 docs/systems/              one README per system; switches.md lists every switch
 docs/conventions/          what past sessions learned and John ruled, a file a part of the game (CLAUDE.md has the index)
 docs/handoffs/             Handoff_YYYY_MM_DD_topic.md, one per session
-docs/design/               detailed_mechanics.json (John's design of the colony, its people and its economy) and
+docs/design/               castle_game_data.json (John's design of the colony, its people and its economy) and
                            Mechanics_crosswalk.md (it beside the build); the design report, the organized design, jobs, the
                            asset guide, the generation spec and the design conversations it was drawn from; the palette
                            (color_palette.txt is the source of every colour)
@@ -323,3 +334,81 @@ docs/reference/            REFERENCES.md (the papers, kept outside git in CASTLE
 
 Outside the repo: `CASTLE_GAME/releases/` holds the stage zips and demo
 videos, `CASTLE_GAME/papers/` the reference PDFs and video.
+
+## Verification
+
+Run these commands from the active checkout. A focused run snapshots current edits and nonignored new files, builds just the needed executables, and leaves the game in your checkout alone.
+
+| Change | Command |
+|---|---|
+| Gate runner and scheduling | `tools/gate.sh --only gate_checks` |
+| Design data and roster | `tools/gate.sh --only data` (Python only) |
+| Move parked carts clear, cancel an order and reload mid-turn | `tools/gate.sh --only cart_clearance` |
+| Clear loose logs, fill the yard and fell trees beside a new lane | `tools/gate.sh --only timber_clearance` |
+| Families, beds, jobs and reload | `tools/gate.sh --only households,households.debug` |
+| Build homes through the first winter and compare reloads (long, optional) | `tools/gate.sh --only winter_compact,winter_scattered --jobs 2` |
+| Compiled design tables | `tools/gate.sh --only design` |
+| Bodies and animation | `tools/gate.sh --only serf_check` |
+| Terraced house sites, narrow lots and steep banks | `tools/gate.sh --only site_walls` or `./bin/debug/colony_check --site-walls-only` |
+| Timber plans, doors and posts | `tools/gate.sh --only bay_check` or `tools/gate.sh --only building` |
+| Camp construction, residents and mid-build replay | `tools/gate.sh --only lumber_yard` |
+| Hillside terraces, a porter delivering thatch and detached frames | `tools/gate.sh --only camp_terrace,edit_check` |
+| Timber and straw in hand, including the first frame after loading | `tools/gate.sh --only load_grip` or `./bin/debug/serf_check --load-grip-only` after a local build |
+| Riding, saddle storage, harness changes and split pastures | `tools/gate.sh --only riding,deer_check,pastures` |
+| Cart approach and parking at a diagonal stable, with either cart arriving first | `tools/gate.sh --only stable_entry,turned_stable` |
+| Stable crew spacing, roof clearance and extending two stalls to five | `tools/gate.sh --only building_crew,building_tools,stable_growth` |
+| Builder tools, ladder footing and material use through a reload | `tools/gate.sh --only building_tools,building_work` |
+| Tools for each duty, a saved exchange and water deliveries | `tools/task_tools.sh` for the first two days, `tools/task_tools.sh --storehouse` for the longer run |
+| Borrowing and returning tools, ladder setup, climbing and reassignment | `tools/gate.sh --only task_tools,building_tools` |
+| Spare tools, ties, service and invalid wear in debug and release | `tools/gate.sh --only wear_check,wear_release` |
+| Tool wear, delivery and the cook's hands | `tools/gate.sh --only job_kit,cook_hands,kit_delivery` or `./bin/debug/colony_check --kit-only` and `./bin/debug/serf_check --hands-only` |
+| Carpenter's shed, interrupted upgrades and hillside access | `tools/gate.sh --only work_shed,building_tools` |
+| Enclosed workroom, timber rack, shutters and walking routes | `tools/gate.sh --only workroom,building_tools,path_check` |
+| Table and stool deliveries, interruptions and meals on straight and diagonal streets | `tools/gate.sh --only trestle_tables,building_tools` |
+| Shelves, overnight kit, camp bunkmates and changes of job | `tools/gate.sh --only bedside_shelves,cook_hands,building_tools` |
+| Timber delivery to the workbench, trestle and rack, including cancellation and reloads | `tools/gate.sh --only workshop_supply` |
+| Trace a delayed table through the reserve, woodcutters, lumber yard and deliveries | `tools/gate.sh --only timber_demand` |
+| Spare furniture, reservations, recovery and moving stock to a replacement yard | `tools/gate.sh --only furniture_store` |
+| Stockyard and craft quarter benches, tool shortages, moving a workshop and reloads | `tools/gate.sh --only kit_workshop` |
+| Path connections and retaining walls | `tools/gate.sh --only path_check,site_steps` |
+| Stockyard or cook | `tools/gate.sh --only fresh_meat,corner_store` or `tools/gate.sh --only storage` |
+| Paddock walls, fence posts and access on a slope | `tools/gate.sh --only pen_banks` |
+| Check four stockyard staircases and the return paths | `tools/gate.sh --only yard_stairs` |
+| Orchard harvest, tree protection and a change of purpose | `tools/gate.sh --only orchard,orchard_sites` |
+| Farmstead orders, seed deliveries, cooking and thatching | `tools/gate.sh --only farm_orders,farmstead` |
+| Check three winters, rotation and the seed left on two farms (long, optional) | `tools/gate.sh --only farm_years` |
+| Check a specific commit with assertions in a scenario | `tools/gate.sh --only road.debug HEAD` |
+| List all names, or preview a selection | `tools/gate.sh --list` or `tools/gate.sh --only building,storage --list` |
+
+For a single section of the large colony check, use a reusable scratch build. For example, `MODE=debug tools/check_section.sh /tmp/castle-colony-section "the homestake, a path, a stockpile:" "two gatherers, four waiting:"` runs up to the second heading. Include any earlier section that sets up the state you need. For the stockyard retaining-wall group, `tools/gate.sh --only yard_rim` runs its built-in debug checks. Use `tools/gate.sh --only colony_check` for the complete sequence.
+
+The debug build keeps assertions and runtime checks on every unit. In `castle-design.ads` and `colony_check.adb` GCC exceeds its variable tracking limit and retries. Skipping the discarded pass only affects debugger metadata in those two files.
+
+After a batch of related commits, run `tools/gate.sh --periodic`. It runs the full suite on HEAD if no successful full gate covers the preceding four first-parent commits within the last seven days. A previously passed HEAD is already covered. A failed or interrupted full run comes due again. Receipts live in the ignored `obj/gate-history/` directory. A new checkout starts due. Before a release or at a milestone handoff, use `tools/gate.sh HEAD` to force a fresh full gate. To exercise all uncommitted work together, use `tools/gate.sh --worktree`.
+
+Scenarios run in release unless selected with their listed `.debug` variant. Standalone Ada checks run in debug. The full gate builds all mains in both modes and runs the standard suite, including reference replays, stress and the cross-build flora comparison. At eight or more available CPUs, two independent checks run concurrently by default. Smaller machines use one. Use `--jobs 1` to leave capacity for development or raise the limit on a dedicated machine. The release and debug builds can also overlap and share a compiler budget of up to twelve CPUs.
+
+Some scripts start many simulations at once. Inside the gate, `CASTLE_RUN_WORKERS` gives each `colony_run` one terrain worker on fewer than 16 CPUs and two otherwise. Stress uses one or four so its comparisons with two and three workers stay meaningful. Explicit `--workers N` options take precedence. Running the game or a scenario directly keeps its usual defaults.
+
+The runner prints the snapshot directory at startup. Follow `gate.log` there for completion times and the name of each check log. Use `--out DIR` to choose an empty destination. Report the selection or full gate, source and result when handing work over.
+
+### Resume an interrupted full gate
+
+Use the commit from the first line of the original `gate.log`. Keep the old directory intact.
+
+```sh
+tools/gate.sh 744b0d8 --resume-from /tmp/castle-first --out /tmp/castle-next --jobs 3
+```
+
+The runner checks the old source files against a fresh archive of the same commit.
+It copies completed passes with matching, nonempty logs. Failed, unfinished
+and missing checks run again. For each mode, a `FULL_BUILD` line in `gate.log`
+records a successful build of all mains after the warning check. When the
+commit, toolchain and build log match, the runner builds only the mains still
+needed. Missing or invalid records trigger a full rebuild of that mode.
+Every build starts in a clean directory with fresh objects and executables.
+
+If this run also stops, resume from the newest directory. It keeps the
+verified full build logs alongside any partial builds. Only a successful full
+run counts toward the periodic schedule. Focused and working-tree runs cannot
+supply passes.

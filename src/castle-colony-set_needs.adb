@@ -10,9 +10,12 @@ begin
          declare
             M : Member renames Band (I);
          begin
-            if M.State in To_Eat | Eating | To_Bed | Sleeping | To_Seat then
+            if M.State in To_Drink | Drinking | To_Eat | Eating | To_Bed | Sleeping | Bedside | To_Seat then
+               M.Shelved := EQ.Empty;
                if M.State in To_Eat | To_Seat then
                   Unreserve_Food (M);
+               elsif M.State in To_Drink | Drinking then
+                  M.Cell := 0;
                end if;
                M.Ration := 0;
                M.From_Pot := False;

@@ -36,6 +36,11 @@ package Castle.Cloth is
    procedure Hang (C : Cloth_Id; Top : Row_Points; Down : Vec3);
    --  Its top row put at Top and the rest hung straight from it along Down
    --  (a unit vector), still: as it is put on, or after a jump.
+   type Grid is array (1 .. Nu, 1 .. Nv) of Vec3;
+   procedure Drape (C : Cloth_Id; Shape : Grid; Slack : Float := 0.0);
+   --  Fit a pinned sheet to moving supports. Keep free motion within
+   --  Slack metres of each fold, zero to fit exactly on the first frame.
+
    procedure Lay (C : Cloth_Id; Corner, Across, Down : Vec3);
    --  Flat, still and unpinned: its first row from Corner along Across (the
    --  whole width), the rest along Down (the whole length).  Woken.

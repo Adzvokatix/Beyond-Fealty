@@ -15,5 +15,5 @@ begin
    end loop;
    Cells := N_Cells - First;
    New_Stockpile_Zone (First + 1);            --  one zoning, one zone
-   Flatten_Pile (N_Zones);                    --  (and one level: Set_Pile_Flat)
+   Pile_Ground.Flatten_Pile (N_Zones);        --  (and one level: Set_Pile_Flat)
 end Zone_Stockpile;

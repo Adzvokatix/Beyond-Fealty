@@ -12,8 +12,12 @@ project Castle is
       when "release" => for Exec_Dir use "bin";
    end case;
    for Main        use ("worldgen_preview.adb", "probe.adb", "village_preview.adb",
-                        "terrain_stats.adb", "lod_stats.adb", "climate_year.adb", "camera_check.adb", "edit_check.adb", "water_check.adb", "water_sim_check.adb", "fall_find.adb", "ui_check.adb", "water_probe.adb", "dynamics_check.adb", "serf_check.adb", "path_check.adb", "colony_check.adb", "deer_check.adb", "pick_check.adb", "flora_stats.adb", "colony_run.adb",
-                        "castle_game.adb");
+                        "terrain_stats.adb", "lod_stats.adb", "climate_year.adb", "camera_check.adb", "edit_check.adb", "water_check.adb", "water_sim_check.adb", "fall_find.adb", "ui_check.adb", "water_probe.adb", "dynamics_check.adb", "serf_check.adb", "path_check.adb", "colony_check.adb", "deer_check.adb", "pick_check.adb", "flora_stats.adb", "colony_run.adb", "design_dump.adb",
+                        "bay_check.adb", "home_check.adb", "wear_check.adb", "habitat_check.adb", "wildlife_check.adb", "bird_check.adb", "snow_check.adb",
+                        "hunting_ground_check.adb",
+                        "fishing_bank_check.adb", "fishing_ground_check.adb", "fishing_tackle_check.adb",
+                        "lake_shore_check.adb", "fisher_hut_check.adb", "hut_fitting_check.adb",
+                        "fish_stock_check.adb", "angling_check.adb", "castle_game.adb");
 
    --  -ffp-contract=off: never fuse a*b+c into FMA.  World generation must
    --  give the same world for the same seed on every machine and build.
@@ -24,6 +28,12 @@ project Castle is
          when "debug" =>
             for Default_Switches ("Ada") use Common &
               ("-O1", "-g", "-gnata", "-gnato", "-gnatVa", "-fstack-check");
+            --  GCC exhausts its variable tracking budget on the generated tables
+            --  and the large colony test. Skip the discarded pass on those two units.
+            for Switches ("castle-design.ads") use Compiler'Default_Switches ("Ada") &
+              ("-fno-var-tracking-assignments");
+            for Switches ("colony_check.adb") use Compiler'Default_Switches ("Ada") &
+              ("-fno-var-tracking-assignments");
          when "release" =>
             for Default_Switches ("Ada") use Common &
               ("-O3", "-gnatn", "-gnatp", "-march=x86-64-v3", "-funroll-loops");

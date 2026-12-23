@@ -153,6 +153,7 @@ package body Castle.Streaming is
 
    task body Worker is
       Work : constant Stack_Work_Access := new Stack_Work;
+      Picture : Stack_Work_Access;  --  only for visible stacks with Full_Trees
       Far  : Castle.Lod.Scratch_Access;        --  (made when the first far tile is asked of this worker)
       J    : Job;
       Ok   : Boolean;
@@ -180,31 +181,54 @@ package body Castle.Streaming is
             declare
                T0 : constant Time := Clock;
                R  : constant Result_Access := new Result;
-            begin
-               Generate (The_World, J.CX, J.CY, Work.all);
-               declare
-                  Rim : Castle.Edits.Rim_Access;
+               Rim : Castle.Edits.Rim_Access;
+
+               Draw : Stack_Work_Access := Work;
+               Both : constant Boolean := Build_Meshes and then J.Mesh and then Full_Trees;
+               procedure Finish_Stack (Stack : Stack_Work_Access; Gen : out Natural) is
+                  Old_Skin : constant Skin_Grid := Stack.Skin;
                begin
-                  declare
-                     Old_Skin : constant Skin_Grid := Work.Skin;
-                  begin
-                     Castle.Edits.Apply (J.CX, J.CY, Work, R.Gen, Rim);
-                     Deepen (The_World, J.CX, J.CY, Work.all, Old_Skin);
-                  end;
+                  Castle.Edits.Apply (J.CX, J.CY, Stack, Gen, Rim);
+                  Deepen (The_World, J.CX, J.CY, Stack.all, Old_Skin);
                   if J.View /= null then
-                     Castle.Water.Apply (J.View.all, Work.all);
+                     Castle.Water.Apply (J.View.all, Stack.all);
                   end if;
-                  R.Summary := new Castle.Water.Ground_Summary;
-                  Castle.Water.Summarize (Work.all, R.Summary.all);
-                  R.Water_Ver := J.Water_Ver;
-                  if Build_Meshes and then J.Mesh then
-                     Build (The_World, J.CX, J.CY, Work.all, R.M, Rim, J.View);
+               end Finish_Stack;
+            begin
+               if Both then
+                  if Picture = null then
+                     Picture := new Stack_Work;
                   end if;
-                  R.Meshed := J.Mesh;
-                  Castle.Edits.Free (Rim);
-               end;
+                  Generate (The_World, J.CX, J.CY, Work.all, Grow => Grow_Tree'Access, Picture => Picture);
+               else
+                  Generate (The_World, J.CX, J.CY, Work.all);
+               end if;
+               Finish_Stack (Work, R.Gen);
+               R.Summary := new Castle.Water.Ground_Summary;
+               Castle.Water.Summarize (Work.all, R.Summary.all);
+               R.Water_Ver := J.Water_Ver;
                R.Packed := new Castle.Chunks.Chunk_Stack;
                Pack (Work.all, R.Packed.all);
+               if Build_Meshes and then J.Mesh then
+                  --  Pack the original forest first. Only the mesh sees
+                  --  the taller crowns. Keep the first generation number
+                  --  so an edit during either pass still asks for a retry.
+                  if Both and then Work.Forest then
+                     declare
+                        Mesh_Gen : Natural;
+                     begin
+                        Castle.Edits.Free (Rim);
+                        Draw := Picture;
+                        Finish_Stack (Draw, Mesh_Gen);
+                     end;
+                  end if;
+                  Build (The_World, J.CX, J.CY, Draw.all, R.M, Rim, J.View);
+               end if;
+               R.Meshed := J.Mesh;
+               Castle.Edits.Free (Rim);
+               if Build_Meshes and then J.Mesh and then R.Gen > 0 then
+                  Castle.Mesher.Add_Frame (The_World, J.CX, J.CY, Draw, R.M);
+               end if;
                R.CX := J.CX;
                R.CY := J.CY;
                R.Millis := Float (To_Duration (Clock - T0)) * 1000.0;
@@ -213,6 +237,7 @@ package body Castle.Streaming is
          end if;
          Castle.Water.Free (J.View);
       end loop;
+      Castle.Chunks.Free (Picture);
    exception
       when E : others =>
          Put_Line (Standard_Error, "stream worker stopped: " & Exception_Information (E));

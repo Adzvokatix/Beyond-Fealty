@@ -1,5 +1,7 @@
 with Ada.Numerics.Elementary_Functions; use Ada.Numerics.Elementary_Functions;
 
+with Castle.Nav;
+
 package body Castle.Zone_Marks is
 
    use Castle.Colony;
@@ -196,17 +198,97 @@ package body Castle.Zone_Marks is
       Show_Lines (Line (1 .. N), C, Of_Ground => False);
    end Show_Path_Line;
 
-   procedure Show_Lot (Corner : Lot_Corners; Z : Float; C : Castle.Marks.Colour; Width : Float := 0.08) is
+   procedure Show_Path_Stops (From, To : Vec3; C : Castle.Marks.Colour := Refused_C; Whole : Boolean := False) is
+      Line : Col_Lines (1 .. 4_096);
+      N    : Natural := 0;
+      procedure Each (X, Y, Zr, Metre : Integer; Class : Path_Class) is
+         pragma Unreferenced (Metre);
+      begin
+         if Zr >= 0 and then (Whole or else Path_Stops (Class)) then
+            Add (Line, N, X, Y, Zr);
+         end if;
+      end Each;
+   begin
+      For_Line_Columns (From, To, Each'Access);
+      Show_Lines (Line (1 .. N), C, Of_Ground => False);
+   end Show_Path_Stops;
+
+   procedure Show_Path_Removal (X, Y : Float; C : Castle.Marks.Colour := Refused_C) is
+      Line : Col_Lines (1 .. 8_192);
+      N    : Natural := 0;
+      procedure Each (Bx, By, Zr : Integer) is
+      begin
+         if Zr >= 0 and then N < Line'Last then
+            Add (Line, N, Bx, By, Zr);
+         end if;
+      end Each;
+   begin
+      For_Path_Removal (X, Y, Each'Access);
+      Show_Lines (Line (1 .. N), C, Of_Ground => False);
+   end Show_Path_Removal;
+
+   procedure Show_Lot (Corner : Lot_Corners; Z : Float; C : Castle.Marks.Colour; Width : Float := 0.08;
+                       Bay : Castle.Buildings.Bay_End := Castle.Buildings.No_Bay; Follow_Ground : Boolean := False) is
+      use type Castle.Buildings.Bay_End;
+      function Along (K, Toward : Positive) return Vec3 is
+         P : Vec3 := Corner (K);
+      begin
+         if (K in 1 | 4 and then Bay = Castle.Buildings.Left_Bay)
+           or else (K in 2 | 3 and then Bay = Castle.Buildings.Right_Bay)
+         then
+            P := P + Normalize (Corner (Toward) - P) * (0.25 * Float (Castle.Buildings.Bay_B));
+         end if;
+         return (P.X, P.Y, Z);
+      end Along;
+
+      procedure Edge (A, B : Vec3) is
+         N : constant Positive := Integer'Max (1, Integer (4.0 * Sqrt (Dot (B - A, B - A))));
+         P, Q : Vec3 := A;
+      begin
+         if not Follow_Ground then
+            Castle.Marks.Strip (A, B, Width, C);
+            return;
+         end if;
+         --  The finished floor would be partly buried on a slope.
+         --  Follow the grass in quarter-metre steps until digging starts.
+         for K in 1 .. N loop
+            Q := A + (B - A) * (Float (K) / Float (N));
+            Q.Z := Lift_Edge + 0.025 + Castle.Nav.Surface_Z ((P.X + Q.X) * 0.5, (P.Y + Q.Y) * 0.5);
+            P.Z := Q.Z;
+            Castle.Marks.Strip (P, Q, Width, C);
+            P := Q;
+         end loop;
+      end Edge;
    begin
       for K in Corner'Range loop
          declare
-            A : constant Vec3 := Corner (K);
-            B : constant Vec3 := Corner (if K = Corner'Last then Corner'First else K + 1);
+            Next : constant Positive := K mod 4 + 1;
+            A : constant Vec3 := Along (K, (K + 2) mod 4 + 1);
+            B : constant Vec3 := Along (K, Next);
          begin
-            Castle.Marks.Strip ((A.X, A.Y, Z), (B.X, B.Y, Z), Width, C);
+            if A /= B then
+               Edge (A, B);
+            end if;
+            Edge (B, Along (Next, K));
          end;
       end loop;
    end Show_Lot;
+
+   procedure Show_Survey (V : Housing_Survey) is
+      Ink : constant Castle.Marks.Colour := (0.75, 0.98, 1.0, 0.87);
+   begin
+      for K in 1 .. V.Outlook.Plots loop
+         declare
+            F : Home_Outline renames V.Homes (K);
+            D : constant Vec3 := Normalize (F.Walls (4) - F.Walls (1));
+            P : Vec3 := F.Door;
+         begin
+            Show_Lot (F.Walls, P.Z, Ink, 0.11, F.Bay, Follow_Ground => True);
+            P.Z := Castle.Nav.Surface_Z (P.X, P.Y) + Lift_Edge + 0.03;
+            Castle.Marks.Strip (P, P + D * 0.58, 0.83, Ink);
+         end;
+      end loop;
+   end Show_Survey;
 
    procedure Show_Houses (C : Castle.Marks.Colour := House_Plan) is
    begin
@@ -217,7 +299,7 @@ package body Castle.Zone_Marks is
          begin
             if V.Phase /= Standing then
                --  (where it is drawn: one turned to a path at 45 degrees, turned)
-               Show_Lot (V.Drawn, Z, C, 0.1);
+               Show_Lot (V.Drawn, Z, C, 0.1, V.Bay);
                --  its door: a short line out from the front wall
                declare
                   --  the way in: from its front wall toward its back

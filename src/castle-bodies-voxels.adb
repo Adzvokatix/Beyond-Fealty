@@ -80,7 +80,8 @@ package body Castle.Bodies.Voxels is
                    Integer'Min (Skin_W - 1, U0 + Integer'Min (Wf - 1, Integer (Float'Floor (Float'Min (0.9999, Float'Max (0.0, Sx)) * Float (Wf))))));
    end Texel;
 
-   procedure Build (R : Rig; Skin : Skin_Pixels; L : out Voxel_Look; Brief_Mesh : Boolean := True) is
+   procedure Build (R : Rig; Skin : Skin_Pixels; L : out Voxel_Look;
+                    Brief_Mesh : Boolean := True; Fingers : Boolean := False) is
       function Index_Of (C : U32) return VM.U8 is
          Best : Natural := 1;
          Best_D : Integer := Integer'Last;
@@ -112,7 +113,98 @@ package body Castle.Bodies.Voxels is
          return VM.U8 (Best);
       end Index_Of;
       Took : array (1 .. Max_Boxes) of Boolean := [others => False];
+      procedure Sculpt_Hand (B : Bone; P : in out VM.Part) is
+         Base : U32 := 0;
+         function Shade (Percent : Positive) return VM.U8 is
+            Colour : U32 := 16#FF00_0000#;
+         begin
+            for C in 0 .. 2 loop
+               declare
+                  V : constant U32 := Interfaces.Shift_Right (Base, C * 8) and 255;
+               begin
+                  Colour := Colour or Interfaces.Shift_Left (U32'Min (255, V * U32 (Percent) / 100), C * 8);
+               end;
+            end loop;
+            return Index_Of (Colour);
+         end Shade;
+         Flesh, Crease, Tip : VM.U8;
+         Shift : Natural := 0;
+
+         --  The left hand, mirrored for the right. Fingers curl towards
+         --  +X, index towards +Y. Bounds include both end cells.
+         procedure Pad (X0, X1, Y0, Y1, Z0, Z1 : Integer; Colour : VM.U8) is
+         begin
+            for X in X0 .. X1 loop
+               for Y in Y0 .. Y1 loop
+                  for Z in Z0 .. Z1 loop
+                     P.G ((if B = Hand_L then X else -1 - X) - P.Ox, Y - P.Oy, Z + Shift - P.Oz) := Colour;
+                  end loop;
+               end loop;
+            end loop;
+         end Pad;
+         Ends : constant array (0 .. 3) of Integer := [-16, -18, -19, -18];
+      begin
+         for K in 1 .. R.Count loop
+            if R.Boxes (K).On = B then
+               if Base = 0 then
+                  Base := Texel (R.Boxes (K), Skin, (0.0, 0.0, -1.0));
+               end if;
+               Took (K) := True;
+            end if;
+         end loop;
+         Flesh := Shade (100);
+         Crease := Shade (86);
+         Tip := Shade (110);
+         P := (G => P.G, Ox => -7, Oy => -6, Oz => -20, Nx => 14, Ny => 13, Nz => 40);
+         Pad (-7, 6, -6, 6, -20, 19, 0);
+
+         --  Relaxed. A 10 cm palm runs into the cuff. Stagger the
+         --  knuckles and bend the last joint inwards a little.
+         Pad (-3, 2, -4, 4, -5, 1, Flesh);
+         Pad (-4, 2, -6, 5, -10, -3, Flesh);
+         Pad (-3, 3, 2, 5, -8, -4, Flesh);
+         for I in Ends'Range loop
+            declare
+               Y : constant Integer := -6 + 3 * I;
+               Z : constant Integer := Ends (I);
+            begin
+               Pad (-4, 0, Y, Y + 1, -12, -9, Flesh);
+               Pad (-3, 0, Y, Y + 1, Z + 3, -13, Crease);
+               Pad (-3, 0, Y, Y + 1, Z + 4, -13, Flesh);
+               Pad (-2, 1, Y, Y + 1, Z, Z + 2, Flesh);
+               Pad (-2, -2, Y, Y + 1, Z + 1, Z + 2, Tip);
+            end;
+         end loop;
+         Pad (2, 4, 3, 6, -10, -5, Flesh);
+         Pad (4, 6, 2, 5, -13, -9, Flesh);
+         Pad (5, 6, 4, 5, -12, -10, Tip);
+
+         --  Closed. The shaft passes along Y through (0, 0, -6).
+         --  Four knuckles underneath, fingertips up the inside, the
+         --  thumb crossing back over the index from the other side.
+         Shift := Grip_Offset;
+         Pad (-4, 3, -5, 4, -3, 1, Flesh);
+         Pad (-6, -4, -6, 5, -10, -2, Flesh);
+         Pad (-5, -3, -6, 5, -10, -3, Flesh);
+         for I in Ends'Range loop
+            declare
+               Y : constant Integer := -6 + 3 * I;
+               Z : constant Integer := (if I = 0 then -7 else -5);
+            begin
+               Pad (-6, -3, Y, Y + 1, -11, -8, Flesh);
+               Pad (-5, 3, Y, Y + 1, -12, -10, Flesh);
+               Pad (-2, -2, Y, Y + 1, -12, -12, Crease);
+               Pad (3, 5, Y, Y + 1, -11, Z, Flesh);
+               Pad (5, 5, Y, Y + 1, Z - 2, Z - 1, Tip);
+            end;
+         end loop;
+         Pad (-3, 4, 3, 6, -3, -1, Flesh);
+         Pad (3, 6, 2, 5, -5, -2, Flesh);
+         Pad (4, 6, -1, 2, -6, -4, Flesh);
+         Pad (6, 6, 0, 1, -6, -5, Tip);
+      end Sculpt_Hand;
    begin
+      L.Hands := [others => (others => 0)];
       L.N := 0;
       L.Drawn_N := 0;
       L.Bytes_N := 0;
@@ -145,7 +237,9 @@ package body Castle.Bodies.Voxels is
                   end;
                end if;
             end loop;
-            if not Any then
+            if Fingers and then Any and then B in Hand_L | Hand_R then
+               Sculpt_Hand (B, P);
+            elsif not Any then
                P.Nx := 0;  P.Ny := 0;  P.Nz := 0;
                P.Ox := 0;  P.Oy := 0;  P.Oz := 0;
             else
@@ -205,7 +299,31 @@ package body Castle.Bodies.Voxels is
                   VM.Mesh (P, Bone'Pos (B), L.Quads, L.N);
                end if;
                L.Per_Bone (B) := L.N - N0;
-               VM.Mesh (P, Bone'Pos (B), L.Drawn, L.Drawn_N, By_Colour => False);
+               if Fingers and then Any and then B in Hand_L | Hand_R then
+                  --  The two shapes are disjoint. Keep each one's quads in
+                  --  a contiguous run, ready to choose at submission time.
+                  declare
+                     H : Hand_Range renames L.Hands (if B = Hand_L then Left else Right);
+                  begin
+                     H.First := L.Drawn_N + 1;
+                     H.Closed := H.First;
+                     VM.Mesh (P, Bone'Pos (B), L.Drawn, L.Drawn_N, By_Colour => False);
+                     for K in H.First .. L.Drawn_N loop
+                        if Integer (Interfaces.Shift_Right (L.Drawn (K).A, 12) and 63) + P.Oz < 3 then
+                           declare
+                              Q : constant VM.Quad := L.Drawn (K);
+                           begin
+                              L.Drawn (K) := L.Drawn (H.Closed);
+                              L.Drawn (H.Closed) := Q;
+                              H.Closed := H.Closed + 1;
+                           end;
+                        end if;
+                     end loop;
+                     H.Last := L.Drawn_N;
+                  end;
+               else
+                  VM.Mesh (P, Bone'Pos (B), L.Drawn, L.Drawn_N, By_Colour => False);
+               end if;
                VM.Count (P, S, F);
                L.Solid := L.Solid + S;
                L.Surface := L.Surface + F;

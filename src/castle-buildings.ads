@@ -58,6 +58,8 @@ package Castle.Buildings is
    Wood_Per_Block : constant := 0.1;    --  (the preview's count) wood units per plank, shingle or log block
 
    type Wall_Side is (Front, Back, Left, Right);   --  left = the u = 0 wall
+   type Bay_End is (No_Bay, Left_Bay, Right_Bay);
+   Bay_B : constant := 4;  --  one metre of projection, with a 45 degree return at each end
 
    --  What a building is.  The storehouse (John, 2026-11-17: "the builders
    --  will build a stockhouse, compact the land of the stockpile, build a
@@ -78,7 +80,10 @@ package Castle.Buildings is
    --  a gateway beside each end in the line of its inside (back) wall, from
    --  its corner out; coverings along the back fence.  (Until then: its
    --  end, with its one door, toward the path, on a stockpile's lot.)
-   type Building_Kind is (Hovel, Storehouse);
+   type Building_Kind is (Hovel, Storehouse, Shelter, Granary);
+   --  (Shelter: the stable's building, a horse shelter: never a house of the colony's list, built by
+   --  the band block by block as the stable's pen is; Granary: a farm's raised crib, nobody's home and
+   --  never gone into (Granary_Design); on the end: saved by position)
    Store_W_B      : constant := 40;     --  10 m along its front, the side toward the path
    Store_D_B      : constant := 20;     --  5 m back
    --  (those two, with Store_Yard_B before it, are the storehouse of before 2026-11-21 and of every
@@ -111,7 +116,9 @@ package Castle.Buildings is
       Bottom : Integer   := 0;   --  above the floor
       Height : Integer   := 2;
    end record;
-   type Opening_List is array (1 .. 5) of Opening;
+   Max_Stalls : constant := 5;
+   type Opening_List is array (1 .. Max_Stalls + 2) of Opening;
+   type Part_List is array (1 .. Max_Stalls) of Integer;
 
    Max_Reach_B : constant := 32;    --  a house's ground reaches at most this far past its own yard to either side,
                                     --  to meet the ground of the house beside it (a gap no lot would fit in)
@@ -138,13 +145,17 @@ package Castle.Buildings is
                                         --  begun before it beside it, so that the two are one terrace and the
                                         --  walls behind them one wall (the colony's to say)
       Ridge_Along_U : Boolean := True;
+      Gable_Courses : Boolean := False;  --  fill three rows at a time from a working deck
       Shared_Left   : Boolean := False;
       Shared_Right  : Boolean := False;
       Openings      : Opening_List;     --  the door is Openings (1)
-      Open_N        : Natural := 0;
+      Open_N        : Natural range 0 .. Opening_List'Last := 0;
       Woodpile      : Natural := 0;     --  0 none, 1 left side, 2 right side
       Dist          : Float   := 0.0;   --  walking distance from the stake (m)
       Cut, Fill     : Natural := 0;     --  blocks of earth moved
+      Lumber_Camp   : Boolean := False;  --  two residents in a timber hovel at a lumber yard
+      Bay           : Bay_End := No_Bay;
+      Fitted        : Boolean := False; --  detached hovel with a terrace under its drawn footprint
       Kind          : Building_Kind := Hovel;
       Floor         : Material := Footpath;   --  what its floor is laid in (beaten earth; a storehouse's plank)
       Yard_U0, Yard_U1, Yard_V0, Yard_V1 : Integer := 0;
@@ -196,13 +207,20 @@ package Castle.Buildings is
                                         --  it is seen.  (A storehouse drawn turned is always walked so.)
       Piv_U, Piv_V  : Float := 0.0;     --  a storehouse's, with Turn: what it is turned about, in its frame
                                         --  (near its middle: the colony's to say, so that its yard as it is
-                                        --  laid out lies on its stockyard's places)
+                                        --  laid out lies on its stockyard's places); and a stable's building's
+                                        --  (Shelter) or a granary with Turn. A fitted hovel may give a
+                                        --  nonzero pivot here to turn about a fixed lot centre.
       Way_End       : Natural range 0 .. 2 := 0;
                                         --  a storehouse's: where its stockyard's way in from its path is.  0: at
                                         --  the middle of its front, across the staging, as every stockyard's
                                         --  was until 2026-11-21; 1, 2: at the end of the stockyard's front where
                                         --  its design's U counts least, or most, in a corner of the zone (the
                                         --  colony's to say when it begins the storehouse, and kept with it)
+      Boarded_Stalls : Boolean := False; --  post-and-plank walls and low divisions between horses
+      Parts         : Natural range 0 .. Max_Stalls := 0;
+      Part_V        : Part_List := [others => 0];
+                                        --  partitions across the stable at these places along V
+                                        --  (the first always separates the passage from the horses)
    end record;
 
    --  **A storehouse drawn turned (Yard_Turned) has its yard laid out for
@@ -226,8 +244,8 @@ package Castle.Buildings is
    function Pivot_V (H : House) return Float;
 
    --  A house drawn turned (Turn): the turn is about the middle of its first
-   --  opening (its door) in the line of its front wall's middle (a
-   --  storehouse's: about (Piv_U, Piv_V), its doors being in its ends).  U and V
+   --  opening (its door) in the line of its front wall's middle unless
+   --  it has its own pivot (Piv_U, Piv_V, above). U and V
    --  are places of its frame in blocks (0, 0 the middle of its front left
    --  corner block), fractions allowed.
    procedure Back_Turn (H : House; U, V : Float; Qu, Qv : out Float);
@@ -249,7 +267,16 @@ package Castle.Buildings is
    --  The least depth (exterior, blocks) that gives Min_Floor_B of floor
    --  inside walls a block thick, for a house W wide.
 
-   function Design (Seed : Castle.Hash.U64; Level : Natural := 0) return House;
+   --  The two gable lines in the house's own frame. A canted end steps
+   --  in from its two corners. Each diagonal joins two ordinary posts.
+   function Gable_U (H : House; High : Boolean; V : Integer) return Integer;
+   function Inside_Frame (H : House; U, V : Float; Margin : Float := 0.0) return Boolean;
+   --  Along one return from eave post to end post, in half steps. Zero
+   --  outside it and at either shared post. Used to draw partial courses.
+   function Bay_Step (H : House; U, V : Integer) return Natural;
+
+   function Design (Seed : Castle.Hash.U64; Level : Natural := 0; Lumber_Camp : Boolean := False;
+                    With_Bay : Boolean := False) return House;
    --  The house of that seed: its size, its walls' height, the way its
    --  ridge runs, its door and its windows.  Where it stands (Fx, Fy, the
    --  two axes) and the level of its pad are left as they are by default,
@@ -260,10 +287,56 @@ package Castle.Buildings is
    --  how far it has been improved (0: the hovel; nothing more yet).
 
    function Storehouse_Design (W : Positive := Store_W_B; D : Positive := Store_D_B) return House;
+   --  The stable's building (John, 2026-11-25: "an actual stables, that has pen access, and an area in
+   --  front the stables to park the carts and enter the stables"): a horse shelter for two, built as a
+   --  hovel is (its frame of timber, walls of wattle and daub, a thatched roof, its ridge along its front
+   --  so its gables are at its ends), Shelter_W_B along its front and Shelter_D_B back, its walls
+   --  Shelter_Wall_H_B high, a doorway Shelter_Door_W_B wide in the middle of its front (onto the yard)
+   --  and another in the middle of its back (onto the pen), Shelter_Door_H_B high, no window, a floor of
+   --  beaten earth.  Where it stands is the colony's to say.  First values, his to judge.
+   Shelter_W_B      : constant := 16;     --  4 m
+   Shelter_D_B      : constant := 14;     --  3.5 m
+   Shelter_Wall_H_B : constant := 10;     --  2.5 m (a hovel's), over its doorways' lintels
+   Shelter_Door_W_B : constant := 6;      --  1.5 m: a horse and its leader abreast
+   Shelter_Door_H_B : constant := 9;      --  2.25 m: a horse's ears are 2.0 m up as it is led, 2.11 m with
+                                          --  its head up (Castle.Horses, its neck as Castle.Animals poses
+                                          --  it): a hovel's 2 m doorway would have them in its lintel
+   function Shelter_Design return House;
+   --  A stable grows along V, from its entry to the rear gable. The
+   --  front door and side passage into the pen stay at the same end.
+   --  Each 3 m stall adds a partition and a side opening onto the pen.
+   --  Only the last opening stops short to leave the rear corner post.
+   Stall_Divider_H_B : constant := 6;    --  five 25 cm boards and a cap rail
+   Stall_B    : constant := 12;          --  3 m between partition posts
+   Stalls_W_B : constant := 12;
+   Stalls_D_B : constant := 3 * Stall_B; --  entry and two stalls by default
+   function Stalls_Design (Count : Positive := 2) return House
+     with Pre => Count <= Max_Stalls;
    --  The storehouse: W by D (Store_W_B by Store_D_B unless given), walls Wall_H_B high, its ridge
    --  along its length (gables at its ends), a door Store_Door_W_B wide in
    --  the middle of each end, no windows, a floor of plank.  Where it
    --  stands and its yard are the colony's to say.
+
+   --  The granary's first tier, the design's Raised Crib ("Raised floor keeps vermin and damp out"): a
+   --  small store of posts and planks under thatch, its floor held Crib_Up_B off the ground.  The posts
+   --  of its two long walls stand on the ground and carry a ring of sills with the floor's boards inside
+   --  it, two blocks of open air underneath; the studs of its ends stand on the sill.  Its hatch is
+   --  between the middle posts of its front, the sill of it at about a grown serf's hip: goods are handed
+   --  in and out from the ground and nobody goes inside.  Inside are six places a metre square, three
+   --  along and two deep, at 120 measures each: four for 480 of grain, a wet year's corn from four short
+   --  strips, and one for each kind of seed.  The design gives no sizes: first values.
+   Crib_W_B       : constant := 14;      --  3.5 m along its front, 3 m between its walls
+   Crib_D_B       : constant := 10;      --  2.5 m back, 2 m between them
+   Crib_Wall_H_B  : constant := 7;       --  walls 1.75 m from its floor up
+   Crib_Up_B      : constant := 3;       --  its floor's top 0.75 m over the ground (a climb is 0.5 m at most)
+   Crib_Hatch_W_B : constant := 4;       --  1 m, from post to post
+   Crib_Hatch_H_B : constant := 5;       --  1.25 m
+   function Granary_Design return House;
+   function Raised (H : House) return Natural is (if H.Kind = Granary then Crib_Up_B else 0);
+   --  How many blocks the top of its floor stands over its pad.  Everything over the floor (the walls,
+   --  the openings, the roof) is counted from there.
+   function Eave_B (H : House) return Integer is (Raised (H) + H.Wall_H);
+   --  Its walls' top, in blocks over its pad: where its roof begins.
 
    function Yard_Clashes (H : House) return Natural;
    --  Of a storehouse drawn turned: the blocks of its fence, its gateways
@@ -297,12 +370,16 @@ package Castle.Buildings is
    --  (front, right, back, left); air marks door and windows.  The gables
    --  (Gables), in daub, one end and then the other.  The roof (Roof), in
    --  thatch, strip by strip from one eave over the ridge to the other.
-   --  All its timber comes before any of its daub or thatch.  Last (Dress)
+   --  All its timber comes before any of its daub or thatch.  A raised
+   --  floor (Raised) is timber with the frame (Trim), never Floor, which
+   --  lies on the ground: the posts that carry it, the ring of sills, its
+   --  boards row by row, then the studs that stand on the sill.  Last (Dress)
    --  the roof is trimmed, strip by strip the same way: the top block of
    --  thatch of each of its columns again, now with the state that says it
    --  is dressed and how it lies (Castle.Blocks.Dressed): the same block at
-   --  the same place, so nothing is carried for it.  State is 0 for every
-   --  block but those.  A storehouse's floor is of plank, and after its
+   --  the same place, so nothing is carried for it. Plate braces, panel
+   --  recesses and fitted rafter cuts also travel in the block state.
+   --  A storehouse's floor is of plank, and after its
    --  roof comes its yard: the ground beaten (Beaten: its top block, at the
    --  row under the floor), the fence (Fence) and the coverings (Cover),
    --  each block's row given as if the ground lay at the pad's level: the

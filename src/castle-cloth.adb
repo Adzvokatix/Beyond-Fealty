@@ -13,7 +13,6 @@ package body Castle.Cloth is
    Grip      : constant := 0.0;       --  of its speed along what it touches that a point keeps
    Settle_Steps : constant := 150;    --  let go, it is frozen this many steps on at the latest (five seconds drawn)
 
-   type Grid is array (1 .. Nu, 1 .. Nv) of Vec3;
    type Flags is array (1 .. Nu, 1 .. Nv) of Boolean;
 
    type Sheet is record
@@ -71,6 +70,31 @@ package body Castle.Cloth is
       S.Is_Frozen := False;
       S.Stuck := [others => [others => False]];
    end Hang;
+
+   procedure Drape (C : Cloth_Id; Shape : Grid; Slack : Float := 0.0) is
+      S : Sheet renames Sheets (C);
+   begin
+      for I in 1 .. Nu loop
+         S.Top (I) := Shape (I, 1);
+         for J in 1 .. Nv loop
+            declare
+               D : constant Vec3 := S.P (I, J) - Shape (I, J);
+               L : constant Float := Sqrt (Dot (D, D));
+            begin
+               if Slack <= 0.0 or else J = 1 or else L > Slack then
+                  S.P (I, J) := (if Slack <= 0.0 or else J = 1 then Shape (I, J)
+                                 else Shape (I, J) + D * (Slack / L));
+                  --  Being carried along by a support gives no kick on release.
+                  S.Q (I, J) := S.P (I, J);
+               end if;
+            end;
+         end loop;
+      end loop;
+      S.Held := True;
+      S.Still := 0;
+      S.Is_Frozen := False;
+      S.Stuck := [others => [others => False]];
+   end Drape;
 
    procedure Lay (C : Cloth_Id; Corner, Across, Down : Vec3) is
       S : Sheet renames Sheets (C);

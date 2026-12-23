@@ -1,3 +1,4 @@
+with Ada.Real_Time;
 with Ada.Text_IO;             use Ada.Text_IO;
 with Ada.Unchecked_Deallocation;
 with Interfaces;              use Interfaces;
@@ -11,6 +12,7 @@ with Castle.Bodies;
 with Castle.Colors;
 with Castle.Figures;
 with Castle.Marks;
+with Castle.Snow_Trails.Renderer;
 with Castle.Currents;
 with Castle.Cutaway;
 with Castle.Fields;
@@ -18,9 +20,12 @@ with Castle.Hash;
 with Castle.Dims;             use Castle.Dims;
 with Castle.Far;
 with Castle.GL;               use Castle.GL;
+with Castle.GPU_Timing;
 with Castle.Lod;
 with Castle.PNG;
 with Castle.Textures;
+with Castle.Surface_Ice;
+with Castle.Tiling_Noise;
 
 package body Castle.Render is
 
@@ -54,6 +59,19 @@ package body Castle.Render is
 
    function GLSL_Int (N : Natural) return String is (Natural'Image (N) (2 .. Natural'Image (N)'Last));
 
+   Ice_Look : constant String :=
+     "      float ice = smoothstep(0.0, " & GLSL (Float (Castle.Surface_Ice.Edge)) &
+     ", u_ice * " & GLSL (Float (Castle.Surface_Ice.Gain)) & " - " & GLSL (Float (Castle.Surface_Ice.Spread)) &
+     " * texture(u_noise, v_world.xy / " & GLSL (Float (Castle.Surface_Ice.Period_M)) & ").r);" & LF;
+
+   --  Corner variation shared by the land and the thatch on outbuildings.
+   Vertex_Hash : constant String :=
+     "uint vhash(ivec3 p) {" & LF &
+     "  uint h = uint(p.x) * 0x8da6b343u ^ uint(p.y) * 0xd8163841u ^ uint(p.z) * 0xcb1ab31fu;" & LF &
+     "  h ^= h >> 16u; h *= 0x7feb352du; h ^= h >> 15u;" & LF &
+     "  return h;" & LF &
+     "}" & LF;
+
    --  Vertex pulling: gl_VertexID / 6 is the quad, mod 6 the corner.  The
    --  stack origin arrives as a per-draw attribute (divisor 1, fetched at
    --  the command's baseInstance), so no GL 4.6 draw parameters are needed.
@@ -72,9 +90,11 @@ package body Castle.Render is
      --  before the turn (what clears a roof or a wall goes by the house as it stands on the grid).
      "uniform int u_turns;" & LF &
      "uniform vec4 u_turn_box[" & GLSL_Int (Max_Turns) & "];" & LF &
+     "uniform float u_turn_fitted[" & GLSL_Int (Max_Turns) & "];" & LF &
      "uniform vec4 u_turn_how[" & GLSL_Int (Max_Turns) & "];" & LF &
      "uniform float u_turn_z[" & GLSL_Int (Max_Turns) & "];" & LF &
      "uniform vec4 u_turn_all;" & LF &            --  (the box every turn's box lies in)
+     "uniform int u_turn_clear;" & LF &           --  (1: a floor of plank is cleared of the walls' darkening too)
      "flat out vec2 v_turn;" & LF &
      "out vec3 v_home;" & LF &
      "out vec3 v_world;" & LF &
@@ -89,11 +109,7 @@ package body Castle.Render is
      --  A hash of a corner of the block grid, for moving foliage: by place
      --  alone, so every face that meets a corner moves it alike, in the
      --  picture and in every light's depth map.
-     "uint vhash(ivec3 p) {" & LF &
-     "  uint h = uint(p.x) * 0x8da6b343u ^ uint(p.y) * 0xd8163841u ^ uint(p.z) * 0xcb1ab31fu;" & LF &
-     "  h ^= h >> 16u; h *= 0x7feb352du; h ^= h >> 15u;" & LF &
-     "  return h;" & LF &
-     "}" & LF &
+     Vertex_Hash &
      "float pull_of(uint c) { return c == 1u ? 1.0 : c == 2u ? -1.0 : 0.0; }" & LF &
      --  Surface water: a column's level blended between the last two
      --  ticks, and the height of the surface at a corner of the block grid,
@@ -171,7 +187,8 @@ package body Castle.Render is
      "    if (fb > fa + 1.0e-3) k = corner_b[gl_VertexID % 6];" & LF &
      "  }" & LF &
      "  float h = soft ? 1.0 : float((q.y & 255u) + 1u);" & LF &
-     "  v_mat = (q.y >> 8u) & 255u;" & LF &
+     "  v_mat = (q.y >> 8u) & 127u;" & LF &
+     "  bool framed = (q.y & 0x8000u) != 0u;" & LF &
      "  v_ao = soft ? 255u : (q.y >> 16u) & 255u;" & LF &
      "  v_fr = soft ? 0u : (q.y >> 24u) & 255u;" & LF &
      "  v_face = face;" & LF &
@@ -277,6 +294,42 @@ package body Castle.Render is
      "      return;" & LF &
      "    }" & LF &
      "  }" & LF &
+     --  A field or a path. The same diagonal and heights place the
+     --  crops on these triangles. Tapered sides use the usual face axes.
+     "  else if (!soft && (q.x & 0x81000000u) == 0x81000000u) {" & LF &
+     "    uint bits = (q.y & 255u) | ((q.y >> 16u) << 8u);" & LF &
+     "    vec4 dz = (vec4((uvec4(bits) >> uvec4(0,6,12,18)) & 63u) - 32.0) / 16.0;" & LF &
+     "    if (face < 2) p = vec3(float(x + 1 - face), float(y) + k.x, float(z) + k.y);" & LF &
+     "    else if (face < 4) p = vec3(float(x) + k.x, float(y + 3 - face), float(z) + k.y);" & LF &
+     "    else {" & LF &
+     "      p = vec3(x,y,z) + vec3(k,1.0);" & LF &
+     "      float dx = mix(dz.y - dz.x, dz.z - dz.w, k.y);" & LF &
+     "      float dy = mix(dz.w - dz.x, dz.z - dz.y, k.x);" & LF &
+     "      v_bend.xyz = normalize(vec3(-dx,-dy,1.0)) - vec3(0,0,1);" & LF &
+     "      uint tone = (q.x >> 20u) & 15u;" & LF &
+     "      if (tone != 0u || (bits & 0x0c30c3u) != 0u) {" & LF &
+     "        uint j = k.y < 0.5 ? uint(k.x) : 3u - uint(k.x);" & LF &
+     "        uint rise = (((tone >> j) & 1u) << 2u) | ((bits >> (j * 6u)) & 3u);" & LF &
+     "        v_bend.w = -1.0 - float(rise / 2u) / 3.0;" & LF &
+     "      }" & LF &
+     "    }" & LF &
+     "    p.z += mix(mix(dz.x,dz.y,k.x), mix(dz.w,dz.z,k.x), k.y);" & LF &
+     "    v_ao = 255u; v_fr = 0u;" & LF &
+     "  }" & LF &
+     --  The same two endpoints bound the diagonal wall and the
+     --  triangular top. Swap them on a reflection to keep the winding.
+     "  else if (!soft && (q.x & 0x80000000u) != 0u) {" & LF &
+     "    vec2 c = vec2(float((q.x >> 20u) & 1u), float((q.x >> 21u) & 1u));" & LF &
+     "    vec2 n = 1.0 - 2.0 * c;" & LF &
+     "    vec2 a = c + vec2(n.x, 0.0), b = c + vec2(0.0, n.y);" & LF &
+     "    if (n.x != n.y) { vec2 tmp = a; a = b; b = tmp; }" & LF &
+     "    if (face == 4) {" & LF &
+     "      p = vec3(x,y,z) + vec3(mix(c, mix(a,b,k.y), k.x), 1.0);" & LF &
+     "    } else {" & LF &
+     "      p = vec3(x,y,z) + vec3(mix(a,b,k.x), k.y);" & LF &
+     "      v_bend.xyz = vec3(normalize(n), 0.0) - vec3(1,0,0);" & LF &
+     "    }" & LF &
+     "  }" & LF &
      "  else if (face < 2) p = vec3(float(x + 1 - face), float(y) + k.x * w, float(z) + k.y * h);" & LF &
      "  else if (face < 4) p = vec3(float(x) + k.x * w, float(y + 3 - face), float(z) + k.y * h);" & LF &
      "  else               p = vec3(float(x) + k.x * w, float(y) + k.y * h, float(z + 5 - face));" & LF &
@@ -300,6 +353,10 @@ package body Castle.Render is
      "      else pp = vec3(float(x) + kk.x, float(y) + kk.y, float(z + 5 - face));" & LF &
      "      uint cd = (bits >> uint(6 * i)) & 63u;" & LF &
      "      uint cz = (cd >> 4u) & 3u;" & LF &
+     --  Move a diagonal verge to the next course before hashing the
+     --  straw ends. Both courses then use the same inset and rag.
+     "      if ((cd & 3u) == 3u) pp.y -= pull_of((cd >> 2u) & 3u);" & LF &
+     "      if ((cd & 12u) == 12u) pp.x -= pull_of(cd & 3u);" & LF &
      "      cn[i] = pp + vec3(0.25 * pull_of(cd & 3u), 0.25 * pull_of((cd >> 2u) & 3u)," &
      " cz == 2u ? -1.0 : cz == 3u ? -0.5 : cz == 1u ? 1.0 : 0.0);" & LF &
      --  (a corner of a roof's ragged edge, bit 20 + its number: it hangs a
@@ -370,10 +427,12 @@ package body Castle.Render is
      "  v_home = g * 0.25;" & LF &
      --  (what a building is made of: its frame, its daub, its thatch, its plank; the ground in its
      --  box, and what grows there, stays)
-     "  if (u_turns > 0 && (v_mat == " & GLSL_Int (Castle.Blocks.Material'Pos (Castle.Blocks.Log))
+     "  bool own = v_mat == " & GLSL_Int (Castle.Blocks.Material'Pos (Castle.Blocks.Log))
      & "u || v_mat == " & GLSL_Int (Castle.Blocks.Material'Pos (Castle.Blocks.Daub))
      & "u || v_mat == " & GLSL_Int (Castle.Blocks.Material'Pos (Castle.Blocks.Thatch))
-     & "u || v_mat == " & GLSL_Int (Castle.Blocks.Material'Pos (Castle.Blocks.Plank)) & "u)) {" & LF &
+     & "u || v_mat == " & GLSL_Int (Castle.Blocks.Material'Pos (Castle.Blocks.Plank)) & "u;" & LF &
+     "  bool turned = false;" & LF &
+     "  if (u_turns > 0 && own) {" & LF &
      --  (a tile of the far view too: its cells are 2, 4 ... blocks a side, so a cell is asked by its
      --  middle, and its height by its top, a cell's foot lying under the pad it stands on)
      "    float cs = float(1 << a_origin.w);" & LF &
@@ -382,6 +441,8 @@ package body Castle.Render is
      "    for (int i = 0; i < u_turns; i++) {" & LF &
      "      vec4 tb = u_turn_box[i];" & LF &
      "      if (gb.x >= tb.x && gb.x < tb.z && gb.y >= tb.y && gb.y < tb.w && gb.z >= u_turn_z[i]) {" & LF &
+     --  An oak behind a fitted house can share a column with a post in its blueprint.
+     "        if (framed != (u_turn_fitted[i] > 0.5)) continue;" & LF &
      --  (a cell of a far tile that holds the ground under a wall with the wall's foot, and was made
      --  of the wall's stuff: turned away it left a groove where the house stands, the outline of
      --  the house that is not there again.  It stays, as turf at the pad's level.)
@@ -395,10 +456,17 @@ package body Castle.Render is
      "        vec2 d = g.xy - th.xy;" & LF &
      "        g.xy = th.xy + vec2(th.z * d.x - th.w * d.y, th.w * d.x + th.z * d.y);" & LF &
      "        v_turn = th.zw;" & LF &
+     "        turned = true;" & LF &
      "        break;" & LF &
      "      }" & LF &
      "    }" & LF &
-     "  } else if (u_turns > 0 && face == 4 && !soft) {" & LF &
+     "  }" & LF &
+     --  (**a floor of plank too** (John, 2026-12-06, of a storehouse at 45 degrees: "they appear as small
+     --  squares when the storehouse is being built, and then lines when it is built"): a storehouse's floor
+     --  is of the building's own stuff, so it came through the branch above, was not turned (it lies under
+     --  the pad), and never came here: it kept the darkening of every post and wall that stands on it where
+     --  the blocks stand, a lattice of them aslant across the floor as it is drawn.  Turn_Floor_Clear.)
+     "  if (!turned && (!own || u_turn_clear != 0) && u_turns > 0 && face == 4 && !soft) {" & LF &
      --  (the ground a turned building stands on: the mesher darkened it along the walls that
      --  stand there, and those are drawn elsewhere: the outline of a house that is not there;
      --  in a tile of the far view too, a cell asked by its middle and its top)
@@ -408,6 +476,7 @@ package body Castle.Render is
      "    if (gb.x >= u_turn_all.x && gb.x < u_turn_all.z && gb.y >= u_turn_all.y && gb.y < u_turn_all.w) {" & LF &
      "      for (int i = 0; i < u_turns; i++) {" & LF &
      "        vec4 tb = u_turn_box[i];" & LF &
+     "        if (u_turn_fitted[i] > 0.5) continue;" & LF &
      "        if (gb.x >= tb.x && gb.x < tb.z && gb.y >= tb.y && gb.y < tb.w" & LF &
      "            && gb.z >= u_turn_z[i] - 1.5 && gb.z < u_turn_z[i] - 0.5 + cs) {" & LF &
      "          v_ao = 255u;" & LF &
@@ -848,7 +917,7 @@ package body Castle.Render is
      "    col = mix(" & GLSL (Castle.Colors.Storm_Blue) & ", " & GLSL (Castle.Colors.Royal_Indigo) & ", 0.5) * light;" & LF &
      "    col = mix(col, sky_at(reflect(-v, n), lit, 0.0), mix(" & GLSL (Float (Far_Mirror)) & ", 0.9, fres));" & LF &
      "    if (u_ice > 0.0) {" & LF &
-     "      float ice = smoothstep(0.0, 0.15, u_ice * 1.6 - 0.6 * texture(u_noise, v_world.xy / 23.0).r);" & LF &
+     Ice_Look &
      "      col = mix(col, mix(vec3(0.74, 0.84, 0.92), vec3(0.92, 0.94, 0.98)," & LF &
      "                         ice * smoothstep(0.0, 0.05, snow_depth(v_world.z))) * light, ice);" & LF &
      "    }" & LF &
@@ -1343,6 +1412,7 @@ package body Castle.Render is
    --  the box, O and E the face's texel origin and extent in the net, N its
    --  normal.
    Box_Face_Source : constant String :=
+     Vertex_Hash &
      "struct Box { vec4 lo; vec4 size; uvec4 info; };" & LF &      --  lo.w: rounding; size.w: taper
      "struct Bone { vec4 x; vec4 y; vec4 z; };" & LF &
      "layout(std430, binding = 8) readonly buffer Fig_Bones { Bone bones[]; };" & LF &
@@ -1358,16 +1428,61 @@ package body Castle.Render is
      "  else             { p = vec3(sz.x - st.x * sz.x, sz.y - st.y * sz.y, 0.0);  o = vec2(D + W, 0.0);        e = vec2(W, D); n = vec3(0, 0, -1); }" & LF &
      "}" & LF &
      "float rim(float c, float r) { return c < 0.5 ? 0.0 : c < 1.5 ? r : c < 2.5 ? 1.0 - r : 1.0; }" & LF &
+     --  Match Castle.Figures.Straw_Grid. Only the outermost cells
+     --  round over. Pad the last batch with zero-area triangles.
+     "float course(float i, float n, float r) {" & LF &
+     "  if (r <= 0.001) return i/n;" & LF &
+     "  if (i == 0.0 || i == n) return i/n;" & LF &
+     "  return r + (1.0-2.0*r) * (i-1.0)/(n-2.0);" & LF &
+     "}" & LF &
+     "void straw_cell(int id, uint grid, out int f, out vec2 c, out vec2 steps) {" & LF &
+     "  ivec3 m = ivec3((uvec3(grid) >> uvec3(8,13,18)) & 31u);" & LF &
+     "  int q = id/6 + 54 * int(grid >> 23u);" & LF &
+     "  int axis = 0;" & LF &
+     "  if (q >= 2*m.y*m.z) { q -= 2*m.y*m.z; axis = 1; }" & LF &
+     "  if (axis == 1 && q >= 2*m.x*m.z) { q -= 2*m.x*m.z; axis = 2; }" & LF &
+     "  ivec2 s = axis == 0 ? m.yz : axis == 1 ? m.xz : m.xy;" & LF &
+     "  int cells = s.x*s.y;" & LF &
+     "  f = axis*2 + q/cells;" & LF &
+     "  steps = vec2(s);" & LF &
+     "  q %= cells;" & LF &
+     "  c = f >= 6 ? vec2(0) : vec2(q % s.x, q / s.x) + corner[id % 6];" & LF &
+     "  f = min(f, 5);" & LF &
+     "}" & LF &
+     --  Sample one height field in plan, including the lapped rolls,
+     --  hips and valleys. Meeting edges agree even across two looks.
+     "float straw_drop(ivec2 p) {" & LF &
+     "  return float(vhash(ivec3(p * 4,0) + ivec3(7,29,3)) & 1023u) / 1023.0;" & LF &
+     "}" & LF &
+     "vec3 dress(vec3 w, Box k, vec3 p) {" & LF &
+     "  if (k.info.y > 255u) {" & LF &
+     "    vec2 q = w.xy * 4.0;" & LF &
+     "    ivec2 a = ivec2(floor(q));" & LF &
+     "    vec2 t = smoothstep(vec2(0), vec2(1), fract(q));" & LF &
+     "    float u = mix(straw_drop(a), straw_drop(a+ivec2(1,0)), t.x);" & LF &
+     "    float v = mix(straw_drop(a+ivec2(0,1)), straw_drop(a+ivec2(1,1)), t.x);" & LF &
+     --  Keep the straw seated on its rafters. The upper face of a
+     --  mat is +Y. A roll laid along the yard's eave has +Z up.
+     "    vec3 up = bones[k.info.x].z.xyz;" & LF &
+     "    float depth = up.z > up.y ? p.z/k.size.z : p.y/k.size.y;" & LF &
+     "    float drop = clamp((mix(u,v,t.y)-0.5)*1.35 + 0.5, 0.0, 1.0);" & LF &
+     "    w.z += depth * (1.0 - drop) * " & GLSL (Float (Castle.Mesher.Thatch_Surface_Drop) * 0.25) & ";" & LF &
+     "  }" & LF &
+     "  return w;" & LF &
+     "}" & LF &
      "void box_vertex(int id, Box k, float W, float D, float H," & LF &
      "                out vec3 p, out vec2 o, out vec2 e, out vec2 st, out vec3 n) {" & LF &
      "  int f = (id / 54) % 6;" & LF &
      "  int cell = (id / 6) % 9;" & LF &
      "  vec2 c = corner[id % 6] + vec2(float(cell % 3), float(cell / 3));" & LF &
+     "  vec2 steps;" & LF &
+     "  if (k.info.y > 255u) straw_cell(id, k.info.y, f, c, steps);" & LF &
      "  vec3 sz = k.size.xyz;" & LF &
      "  float r = k.lo.w;" & LF &
      "  vec2 ext = (f < 2) ? sz.yz : (f < 4) ? sz.xz : sz.xy;" & LF &
      "  vec2 rr = min(vec2(r) / max(ext, vec2(1.0e-4)), vec2(0.5));" & LF &
-     "  st = vec2(rim(c.x, rr.x), rim(c.y, rr.y));" & LF &
+     "  if (k.info.y > 255u) st = vec2(course(c.x,steps.x,rr.x), course(c.y,steps.y,rr.y));" & LF &
+     "  else st = vec2(rim(c.x, rr.x), rim(c.y, rr.y));" & LF &
      "  box_face(f, st, sz, W, D, H, p, o, e, n);" & LF &
      "  if (r > 0.001) {" & LF &
      "    vec3 q = clamp(p, vec3(r), max(sz - vec3(r), vec3(r)));" & LF &
@@ -1403,7 +1518,7 @@ package body Castle.Render is
      "  if (((k.info.w >> 25u) & 3u) != 0u) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }" & LF &
      "  vec3 p; vec2 o; vec2 e; vec2 st; vec3 n;" & LF &
      "  box_vertex(gl_VertexID % 324, k, 1.0, 1.0, 1.0, p, o, e, st, n);" & LF &
-     "  vec3 w = bone_point(bones[k.info.x], (k.lo.xyz + p) * 0.05);" & LF &
+     "  vec3 w = dress(bone_point(bones[k.info.x], (k.lo.xyz + p) * 0.05), k, p);" & LF &
      "  gl_Position = u_viewproj * vec4(w - u_camera, 1.0);" & LF &
      "}" & LF;
 
@@ -1428,16 +1543,18 @@ package body Castle.Render is
      "flat out vec4 v_rect;" & LF &
      "flat out float v_glow;" & LF &
      "flat out float v_thin;" & LF &
+     "flat out int v_straw;" & LF &
      "void main() {" & LF &
      "  Box k = boxes[gl_VertexID / 324];" & LF &
      "  float W = float(k.info.w & 255u), D = float((k.info.w >> 8u) & 255u), H = float((k.info.w >> 16u) & 255u);" & LF &
      "  vec3 p; vec2 o; vec2 e; vec2 st; vec3 n;" & LF &   --  point in the box, face's texel origin and extent
      "  box_vertex(gl_VertexID % 324, k, W, D, H, p, o, e, st, n);" & LF &
      "  Bone b = bones[k.info.x];" & LF &
-     "  v_world = bone_point(b, (k.lo.xyz + p) * 0.05);" & LF &
+     "  v_world = dress(bone_point(b, (k.lo.xyz + p) * 0.05), k, p);" & LF &
      "  v_n = b.x.xyz * n.x + b.y.xyz * n.y + b.z.xyz * n.z;" & LF &
      "  vec2 net = vec2(float(k.info.z & 65535u), float(k.info.z >> 16u)) + o;" & LF &
-     "  v_tex = vec3(net + st * e, float(k.info.y));" & LF &
+     "  v_tex = vec3(net + st * e, float(k.info.y & 255u));" & LF &
+     "  v_straw = k.info.y > 255u ? 1 : 0;" & LF &
      "  v_rect = vec4(net + 0.002, net + e - 0.002);" & LF &   --  never sample past the face's own texels
      "  v_glow = float((k.info.w >> 25u) & 1u);" & LF &
      "  v_thin = float((k.info.w >> 27u) & 1u);" & LF &
@@ -1452,6 +1569,7 @@ package body Castle.Render is
      "flat in vec4 v_rect;" & LF &
      "flat in float v_glow;" & LF &
      "flat in float v_thin;" & LF &
+     "flat in int v_straw;" & LF &
      "uniform int u_a2c;" & LF &
      "layout(binding = 8) uniform sampler2DArray u_skin;" & LF &
      "uniform vec2 u_skin_size;" & LF &
@@ -1461,8 +1579,12 @@ package body Castle.Render is
      "void main() {" & LF &
      "  vec2 t = clamp(v_tex.xy, v_rect.xy, v_rect.zw);" & LF &
      "  vec4 c = texture(u_skin, vec3(t / u_skin_size, v_tex.z));" & LF &
-     "  if (c.a < 0.5) discard;" & LF &
      "  vec3 n = normalize(v_n);" & LF &
+     "  if (v_straw != 0) {" & LF &
+     "    vec3 fn = cross(dFdx(v_world), dFdy(v_world));" & LF &
+     "    if (dot(fn,fn) > 1.0e-18) n = normalize(mix(n, faceforward(normalize(fn), -n, fn), 0.86));" & LF &
+     "  }" & LF &
+     "  if (c.a < 0.5) discard;" & LF &
      "  vec3 amb = mix(u_gnd_amb, u_sky_amb, 0.5 + 0.5 * n.z);" & LF &
      "  float sun = max(dot(n, u_lamp), 0.0);" & LF &
      "  float lit = (sun > 0.0) ? sunlit(v_world, n) * cloud_shade(v_world) : 1.0;" & LF &
@@ -1666,12 +1788,12 @@ package body Castle.Render is
      "layout(binding = 10) uniform sampler2D u_scene_z;" & LF &
      "uniform mat4 u_viewproj;" & LF &
      "uniform int u_reflect;" & LF &
-     "uniform vec3 u_far_view;" & LF &      --  the far view: where the stacks' ring ends (0: no far view); its cross-fade;
-                                            --  where the stacks begin to give way
+     "uniform vec4 u_far_view;" & LF &      --  view radius (0 without LOD), fade span, start of fade, end of shelter
      "uniform vec3 u_zp;" & LF &            --  the camera's planes: 2 n f, f + n, f - n
      "layout(binding = 20) uniform sampler2D u_stack_flag;" & LF &    --  a stack whose own mesh is loaded
      "layout(binding = 21) uniform sampler2D u_far_have;" & LF &      --  how far in each level of the far view is, over each 16 m
      "uniform uvec2 u_ground;" & LF &
+     Castle.Snow_Trails.Renderer.Shader &
      "uniform int u_a2c;" & LF &
      "uniform vec3 u_camera;" & LF &
      "uniform int u_variants;" & LF &
@@ -1709,11 +1831,45 @@ package body Castle.Render is
      "uniform float u_turn_z[" & GLSL_Int (Max_Turns) & "];" & LF &
      "uniform vec4 u_turn_all;" & LF &
      "uniform vec4 u_turn_walls[" & GLSL_Int (Max_Turns) & "];" & LF &
+     "uniform float u_turn_bay[" & GLSL_Int (Max_Turns) & "];" & LF &
      "uniform int u_turn_floor;" & LF &
      "uniform float u_turn_mat[" & GLSL_Int (Max_Turns) & "];" & LF &       --  (each turned house's floor)
+     "uniform float u_turn_laid[" & GLSL_Int (Max_Turns) & "];" & LF &      --  (1: and it is laid, all of it)
+     "uniform int u_turn_grain;" & LF &                                     --  (the floor whose grain goes with the house; -1: none)
+     --  (the box of each turned house's blocks, as the vertex shader has it; whether the ground is
+     --  darkened at its feet as it is drawn; and where a block of it stands on its pad's row, a layer a
+     --  house, a texel a block column of its box: Refresh_Turn_Feet)
+     "uniform vec4 u_turn_box[" & GLSL_Int (Max_Turns) & "];" & LF &
+     "uniform int u_turn_shade;" & LF &
+     "layout(binding = 25) uniform sampler2DArray u_turn_foot;" & LF &
      --  (the eye as each cleared house stands: one drawn turned is seen through its turn)
      "uniform vec4 u_roof_e[" & GLSL_Int (Castle.Cutaway.Max_Roofs) & "];" & LF &
      "out vec4 o_color;" & LF &
+     --  **The darkening at the feet of a house drawn turned** (John, 2026-12-06: "it's the shadows on the
+     --  ground that don't align with the footers of the timbers and walls, they go the wrong direction").
+     --  The mesher darkens the ground along every block that stands on it, where the block stands; a
+     --  turned house's blocks are drawn elsewhere, so that darkening is cleared (u_turn_clear) and made
+     --  here instead, by the mesher's own rule (Castle.Mesher, Corners), from where the house's blocks
+     --  stand on its pad's row, asked at the place taken back through the turn: it lies along the posts
+     --  and walls as they are drawn, as a house square to the grid has it.
+     "float turn_foot(int i, ivec2 c) {" & LF &
+     "  ivec2 o = c - ivec2(floor(u_turn_box[i].xy));" & LF &
+     "  if (o.x < 0 || o.y < 0 || o.x >= " & GLSL_Int (Turn_Foot_B) & " || o.y >= " & GLSL_Int (Turn_Foot_B) & ") return 0.0;" & LF &
+     "  return texelFetch(u_turn_foot, ivec3(o, i), 0).r > 0.5 ? 1.0 : 0.0;" & LF &
+     "}" & LF &
+     "float turn_corner(int i, ivec2 c, ivec2 s) {" & LF &
+     "  float s1 = turn_foot(i, c + ivec2(s.x, 0));" & LF &
+     "  float s2 = turn_foot(i, c + ivec2(0, s.y));" & LF &
+     "  float cn = turn_foot(i, c + s);" & LF &
+     "  return (s1 + s2 > 1.5) ? 0.0 : (3.0 - (s1 + s2 + cn)) / 3.0;" & LF &
+     "}" & LF &
+     "float turn_shade(int i, vec2 q) {" & LF &
+     "  ivec2 c = ivec2(floor(q));" & LF &
+     "  vec2 f = q - vec2(c);" & LF &
+     "  if (turn_foot(i, c) > 0.5) return 1.0;" & LF &          --  (under a block of it: not seen)
+     "  return mix(mix(turn_corner(i, c, ivec2(-1, -1)), turn_corner(i, c, ivec2(1, -1)), f.x)," & LF &
+     "             mix(turn_corner(i, c, ivec2(-1, 1)), turn_corner(i, c, ivec2(1, 1)), f.x), f.y);" & LF &
+     "}" & LF &
      Sky_Source &
      Sunlit_Source &
      "const vec3 normals[6] = vec3[6](vec3(1,0,0), vec3(-1,0,0), vec3(0,1,0)," &
@@ -1876,6 +2032,9 @@ package body Castle.Render is
      "  float far_d = (u_far_view.x > 0.0) ? length(v_world.xy - u_focus.xy) : 0.0;" & LF &
      "  if (u_far_view.x > 0.0 && (v_lod > 0 || far_d > u_far_view.z)) {" & LF &
      "    float c = log2(max(far_d, 1.0) / u_far_view.x);" & LF &
+     "#ifdef LONG_LOD" & LF &
+     "    if (c > 0.0) c = max(0.0, c - log2(" & GLSL (Castle.Lod.Long_Scale) & "));" & LF &
+     "#endif" & LF &
      "    int wl = clamp(int(floor(c)) + 1, 0, " & GLSL_Int (Castle.Lod.Max_Level) & ");" & LF &
      "    if (v_lod < wl) discard;" & LF &
      --  (a level is loaded here, for this pixel, if its share is over the
@@ -1953,10 +2112,30 @@ package body Castle.Render is
      "        vec4 w = u_turn_walls[i];" & LF &
      "        vec2 in2 = min(q - w.xy, w.zw - q);" & LF &
      "        float inn = min(in2.x, in2.y);" & LF &          --  blocks in from the walls' outer faces
+     --  At a bay the short wall meets the long ones along two diagonals.
+     "        int edge = int(u_turn_bay[i]) - 1;" & LF &
+     "        if (edge >= 0) {" & LF &
+     "          float along = vec4(q - w.xy, w.zw - q)[edge];" & LF &
+     "          float across = in2[1 - (edge & 1)];" & LF &
+     "          inn = min(inn, 0.70710678 * (along + across - " & GLSL_Int (Castle.Buildings.Bay_B) & ".0));" & LF &
+     "        }" & LF &
      "        int fl = int(u_turn_mat[i]);" & LF &
-     "        if (inn >= 0.0) {" & LF &
+     --  (**Until its floor is laid, only the blocks of it that are** (John, 2026-12-06: "the wood floor at
+     --  the 45 degree build shows up before the boards are laid, and then they do the board laying animation
+     --  over the top of it"; Turn.Laid).  **And a floor with a grain is drawn with the grain as the house
+     --  lies** (Turn_Floor_Grain: a storehouse's boards ran as the grid does, aslant across a house at 45
+     --  degrees): the place itself, not its texel's middle, is taken back through the turn, and the block
+     --  and the texel the pattern is asked of are that place's.  What is floor is still said texel by
+     --  texel, so the floor's edge is where it was.)
+     "        if (inn >= 0.0 && (u_turn_laid[i] > 0.5 || int(v_mat) == fl)) {" & LF &
      "          refloored = true;" & LF &                --  (and no fringe of turf worn into it: it is a floor)
      "          f_mat = uint(fl);" & LF &
+     "          if (fl == u_turn_grain) {" & LF &
+     "            vec2 dc = pb.xy - th.xy;" & LF &
+     "            vec2 qc = th.xy + vec2(th.z * dc.x + th.w * dc.y, th.z * dc.y - th.w * dc.x);" & LF &
+     "            b.xy = ivec2(floor(qc));" & LF &
+     "            t = clamp(ivec2(fract(qc) * 5.0), ivec2(0), ivec2(4));" & LF &
+     "          }" & LF &
      "          break;" & LF &
      "        } else if (inn > -0.4 && int(f_mat) == fl) {" & LF &
      --  (as the ground beside it is: turf where the mesher marked turf beside this block, else the
@@ -1974,7 +2153,11 @@ package body Castle.Render is
      --  Snow lies where the sky reaches; grass and grain under deep snow
      --  are buried.
      "  float snow = (u_water == 0) ? snow_depth(v_world.z) : 0.0;" & LF &
-     "  float open_sky = (snow > 0.0) ? sky_open(v_world) : 0.0;" & LF &
+     --  Only the near meshes cast into the snow map. Fade their influence
+     --  over one stack, before a retained stack can affect distant tiles.
+     "  float shelter = (u_far_view.x > 0.0) ? smoothstep(0.0, " & GLSL (Castle.Lod.Stack_M)
+     & ", u_far_view.w - far_d) : 1.0;" & LF &
+     "  float open_sky = (snow > 0.0 && shelter > 0.0) ? mix(1.0, sky_open(v_world), shelter) : 1.0;" & LF &
      "  if (in_set(u_plants, f_mat) && snow * open_sky > 0.12) discard;" & LF &
      --  Fade detail out as it shrinks below a pixel: texels first, then
      --  the per-block variants.  Under MSAA, cut-out coverage goes through
@@ -1995,6 +2178,8 @@ package body Castle.Render is
      --  are open there (far off, that much less of it covers the pixel).
      "  bool soft = in_set(u_foliage, f_mat);" & LF &
      "  float lift = v_bend.w;" & LF &
+     --  Fresh broken earth catches the light along the crest.
+     "  if (lift < 0.0) c.rgb *= mix(vec3(0.66,0.65,0.66), vec3(1.42,1.36,1.25), -lift - 1.0);" & LF &
      "  if (soft && u_water == 0) {" & LF &
      "    float thin = " & GLSL (Float (Foliage_Ragged)) & " * lift;" & LF &
      "    float hs = float(hash3(ivec3(b.xy * 5 + t.yx, b.z * 5 + t.x + 31)) & 1023u) / 1023.0;" & LF &
@@ -2070,6 +2255,14 @@ package body Castle.Render is
      "    float t1 = float(th & 1023u) / 1023.0 - 0.5;" & LF &
      "    float t2 = float((th >> 10u) & 1023u) / 1023.0 - 0.5;" & LF &
      "    c.rgb *= (1.0 + 0.16 * t1) * vec3(1.0 + 0.10 * t2, 1.0, 1.0 - 0.10 * t2);" & LF &
+     "#ifdef FULL_TREES" & LF &
+     --  Hold the colour variation on the crown as the wind bends it.
+     "    float clump = texture(u_noise, v_grid.xy / 10.0 + v_grid.z * vec2(0.049,0.071)).r;" & LF &
+     "    float fresh = smoothstep(0.18, 0.84, clump + t1 * 0.22);" & LF &
+     "    float deciduous = in_set(u_broadleaf, f_mat) ? 1.0 : 0.44;" & LF &
+     "    c.rgb = mix(c.rgb, c.g * vec3(0.72,1.01,0.37), deciduous * (0.26 + 0.38 * fresh));" & LF &
+     "    c.rgb *= 0.89 + 0.18 * fresh;" & LF &
+     "#endif" & LF &
      "  }" & LF &
      "  if (in_set(u_broadleaf, f_mat) && u_leaf.x > 0.0) {" & LF &
      "    float tree = float(hash3(b / 12) & 1023u) / 1023.0;" & LF &
@@ -2143,12 +2336,27 @@ package body Castle.Render is
      --  snow, a cliff only gets snow banked at its foot.
      "    if (v_face < 4) {" & LF &
      "      vec3 front = v_world + nw * 0.12;" & LF &
-     "      up = max(up, sky_open(front) * (1.0 - open_at(front - vec3(0.0, 0.0, snow))));" & LF &
-     "      open_sky = max(open_sky, sky_open(front));" & LF &
+     --  Farther out the height field still gives the foot of a slope.
+     --  Estimate the share of a cell between ground and snow level.
+     --  Keep at least a block of tolerance for the metre height grid.
+     "      float banked = 0.0;" & LF &
+     "      if (shelter < 1.0 && in_set(u_ground, f_mat)) {" & LF &
+     "        float h = front.z - textureLod(u_height, front.xy / 2048.0, 0.0).r;" & LF &
+     "        float dz = max(0.25, 0.125 * float(1 << v_lod));" & LF &
+     "        banked = smoothstep(-dz, dz, h) - smoothstep(-dz, dz, h - snow);" & LF &
+     "      }" & LF &
+     "      if (shelter > 0.0) {" & LF &
+     "        float exposed = sky_open(front);" & LF &
+     "        banked = mix(banked, exposed * (1.0 - open_at(front - vec3(0.0, 0.0, snow))), shelter);" & LF &
+     "        open_sky = max(open_sky, mix(1.0, exposed, shelter));" & LF &
+     "      }" & LF &
+     "      up = max(up, banked);" & LF &
      "    }" & LF &
      "    float patchy = smoothstep(0.0, 0.05, snow * (0.5 + texture(u_noise, v_world.xy / 9.0).r));" & LF &
      "    coat = up * open_sky * patchy;" & LF &
-     "    c.rgb = mix(c.rgb, vec3(0.92, 0.94, 0.98), coat);" & LF &
+     "    vec3 mantle = vec3(0.92, 0.94, 0.98);" & LF &
+     Castle.Snow_Trails.Renderer.Shade &
+     "    c.rgb = mix(c.rgb, mantle, coat);" & LF &
      "  }" & LF &
      --  Wet (see the spec): as wet as the rain reaches it (under a roof or a
      --  crown, Wet_Sheltered of that); earth, sand and bark soak it up and
@@ -2156,7 +2364,9 @@ package body Castle.Render is
      "  float wet = 0.0, rained_on = 0.0;" & LF &
      "#ifdef WET" & LF &
      "  if (u_water == 0 && u_wet > 0.0) {" & LF &
-     "    rained_on = (snow > 0.0 && v_face == 4) ? open_sky : open_1(v_world + nw * 0.06 + vec3(0.0, 0.0, 0.15));" & LF &
+     "    rained_on = 1.0;" & LF &
+     "    if (shelter > 0.0) rained_on = (snow > 0.0 && v_face == 4) ? open_sky" & LF &
+     "      : mix(1.0, open_1(v_world + nw * 0.06 + vec3(0.0, 0.0, 0.15)), shelter);" & LF &
      "    wet = u_wet * (1.0 - coat) * mix(" & GLSL (Float (Wet_Sheltered)) & ", 1.0, rained_on);" & LF &
      "    float l = dot(c.rgb, vec3(0.3, 0.59, 0.11));" & LF &
      "    c.rgb = mix(vec3(l), c.rgb, 1.0 + " & GLSL (Float (Wet_Rich)) & " * wet)" & LF &
@@ -2177,6 +2387,19 @@ package body Castle.Render is
      "    }" & LF &
      "    float ao = mix(mix(k.x, k.y, uva.x), mix(k.w, k.z, uva.x), uva.y);" & LF &
      "    ao = mix(ao, dot(k, vec4(0.25)), m2);" & LF &
+     --  (the ground at a turned house's pad: darkened at the house's feet as it is drawn, turn_shade)
+     "    if (u_turn_shade != 0 && u_turns > 0 && v_face == 4 && v_lod == 0" & LF &
+     "        && pb.x >= u_turn_all.x && pb.x < u_turn_all.z && pb.y >= u_turn_all.y && pb.y < u_turn_all.w) {" & LF &
+     "      for (int i = 0; i < u_turns; i++) {" & LF &
+     "        if (abs(float(b.z) - (u_turn_z[i] - 1.0)) > 0.5) continue;" & LF &
+     "        vec4 th = u_turn_how[i];" & LF &
+     "        vec2 dc = pb.xy - th.xy;" & LF &
+     "        vec2 qc = th.xy + vec2(th.z * dc.x + th.w * dc.y, th.z * dc.y - th.w * dc.x);" & LF &
+     "        vec4 tb = u_turn_box[i];" & LF &
+     "        if (qc.x >= tb.x - 1.0 && qc.x < tb.z + 1.0 && qc.y >= tb.y - 1.0 && qc.y < tb.w + 1.0)" & LF &
+     "          ao = min(ao, turn_shade(i, qc));" & LF &
+     "      }" & LF &
+     "    }" & LF &
      "    float occl = 0.45 + 0.55 * ao;" & LF &
      "    amb *= occl;" & LF &
      "    lit *= mix(1.0, occl, 0.35);" & LF &
@@ -2195,6 +2418,13 @@ package body Castle.Render is
      "    c.rgb *= hue / " & GLSL (Castle.Colors.Storm_Blue) & ";" & LF &
      "  }" & LF &
      "  vec3 col = c.rgb * (amb + u_lamp_col * sun * lit + firelight(v_world, nl));" & LF &
+     "#ifdef FULL_TREES" & LF &
+     "  if (in_set(u_crowns, f_mat)) {" & LF &
+     "    float back = pow(max(dot(normalize(v_world - u_eye), u_sun), 0.0), 3.0);" & LF &
+     "    float light = (0.075 + 0.25 * back) * (0.32 + 0.68 * lit) * smoothstep(0.0, 0.20, u_sun.z);" & LF &
+     "    col += c.rgb * ((0.38 + 0.10 * nl.z) * u_sky_amb + u_lamp_col * light);" & LF &
+     "  }" & LF &
+     "#endif" & LF &
      "  float alpha = c.a * roof_q;" & LF &
      --  What is wet shines: it mirrors the sky, the more the flatter it is
      --  seen (rock, planks and leaves more than turf and earth), and glints
@@ -2327,7 +2557,7 @@ package body Castle.Render is
      --  frozen stream is not striped with running water.)
      "    float iced = 0.0;" & LF &
      "    if (u_ice > 0.0) {" & LF &
-     "      float ice = smoothstep(0.0, 0.15, u_ice * 1.6 - 0.6 * texture(u_noise, v_world.xy / 23.0).r);" & LF &
+     Ice_Look &
      "      vec3 light = amb + u_lamp_col * sun * lit;" & LF &
      "      vec3 ice_c = mix(vec3(0.74, 0.84, 0.92), vec3(0.92, 0.94, 0.98)," & LF &
      "                       ice * smoothstep(0.0, 0.05, snow_depth(v_world.z))) * light;" & LF &
@@ -2369,7 +2599,10 @@ package body Castle.Render is
      "}" & LF;
 
    function World_Fragment (Wet : Boolean) return String is
-     ("#version 450 core" & LF & (if Wet then "#define WET" & LF else "") & World_Fragment_Body);
+     ("#version 450 core" & LF & (if Wet then "#define WET" & LF else "")
+      & (if Castle.Snow_Trails.Renderer.Enabled then "#define SNOW_TRAILS" & LF else "")
+      & (if Full_Trees then "#define FULL_TREES" & LF else "")
+      & (if Castle.Lod.Long_Lod then "#define LONG_LOD" & LF else "") & World_Fragment_Body);
 
    --  Shadows from the sun (see the spec): for each of the two held
    --  directions, a depth map of the land and one of the figures.
@@ -2431,6 +2664,7 @@ package body Castle.Render is
       Strength : Float := 0.0;
       Reach    : Float := Fire_Reach_M;
       Colour   : Vec3 := (1.0, 0.55, 0.22);
+      Secondary : Boolean := False;
    end record;
    Max_Given : constant := 512;
    Given     : array (1 .. Max_Given) of Light_Given;
@@ -2543,11 +2777,11 @@ package body Castle.Render is
    --  loaded ones listed, and for every 16 m of the map which levels are
    --  loaded over it (bit L: level L), as the shader has it.
    Far_Side : constant := Chunks_XY / 2;            --  tiles a side at level 1; 16 m cells a side
-   type Face_Counts is array (0 .. 5) of Natural;
+   type Face_Counts is array (Castle.Lod.Draw_Group) of Natural;
    type Far_Slot is record
       Loaded           : Boolean := False;
       S_Start, S_Count : Natural := 0;
-      By_Face          : Face_Counts := [others => 0];   --  its solid quads, which come face by face (+X, -X, +Y, -Y, +Z, -Z)
+      By_Face          : Face_Counts := [others => 0];   --  +X, -X, +Y, -Y, +Z, -Z, then half blocks
       Born             : Natural := 0;                   --  the frame it came in
       Coming           : Boolean := False;               --  still taking its pixels
       W_Start, W_Count : Natural := 0;
@@ -2686,6 +2920,7 @@ package body Castle.Render is
    --  four frames after it was issued.
    type Query_Ring is array (0 .. 3) of aliased UInt;
    Queries     : Query_Ring := [others => 0];
+   Query_Start : array (Queries'Range) of Ada.Real_Time.Time;
    Issued      : Natural := 0;
    Last_GPU_Ms : Float := 0.0;
 
@@ -3031,6 +3266,140 @@ package body Castle.Render is
       Turn_Floor_On := On;
    end Set_Turn_Floor;
 
+   --  Where the blocks of each turned house stand on its pad's row: a layer a house of one texture, a
+   --  texel a block column of its box (from its box's corner; Turn_Foot_B each way at the most).
+   type Foot_Place is record
+      Bx0, By0, W, H, Row : Integer := 0;
+      Fitted : Boolean := False;
+   end record;
+   Foot_Places : array (1 .. Max_Turns) of Foot_Place;
+   Foot_Stale  : array (1 .. Max_Turns) of Boolean := [others => False];
+   type Foot_Bytes is array (0 .. Turn_Foot_B * Turn_Foot_B - 1) of aliased Unsigned_8;
+   type Foot_Maps is array (1 .. Max_Turns) of Foot_Bytes;
+   type Foot_Maps_Access is access Foot_Maps;
+   Foot_Kept : Foot_Maps_Access;
+   Foot_N    : Natural := 0;        --  (how many turns were last set)
+   Foot_Next : Positive := 1;       --  (whose is read again next)
+   Foot_Tex  : UInt := 0;
+
+   procedure Refresh_Turn_Feet (Stands : not null access function (Bx, By, Bz : Integer; Fitted : Boolean) return Boolean) is
+      procedure Read (K : Positive) is
+         P   : Foot_Place renames Foot_Places (K);
+         Now : Foot_Bytes := [others => 0];
+      begin
+         for J in 0 .. P.H - 1 loop
+            for I in 0 .. P.W - 1 loop
+               if Stands (P.Bx0 + I, P.By0 + J, P.Row, P.Fitted) then
+                  Now (J * Turn_Foot_B + I) := 255;
+               end if;
+            end loop;
+         end loop;
+         if Foot_Stale (K) or else Now /= Foot_Kept (K) then
+            Foot_Kept (K) := Now;
+            Foot_Stale (K) := False;
+            Texture_Sub_Image_3D (Foot_Tex, 0, 0, 0, int (K - 1), Turn_Foot_B, Turn_Foot_B, 1, Red, Unsigned_Byte,
+                                  Foot_Kept (K) (0)'Address);
+         end if;
+      end Read;
+   begin
+      if Foot_Tex = 0 or else Foot_N = 0 or else not Turn_Floor_Shade then
+         return;
+      end if;
+      for K in 1 .. Foot_N loop
+         if Foot_Stale (K) then
+            Read (K);
+         end if;
+      end loop;
+      Foot_Next := (if Foot_Next >= Foot_N then 1 else Foot_Next + 1);
+      Read (Foot_Next);
+   end Refresh_Turn_Feet;
+
+   --  The shader turns the timber while the ground stays put. Keep
+   --  both in the visibility test, even for stacks loaded after a turn.
+   type Extent is record
+      X0, Y0 : Float := Float'Last;
+      X1, Y1 : Float := Float'First;
+   end record;
+   Extra : array (0 .. Chunks_XY - 1, 0 .. Chunks_XY - 1) of Extent;
+   Expanded : array (1 .. Chunks_XY * Chunks_XY) of Coord;
+   Count_Expanded : Natural := 0;
+
+   procedure Set_Turn_Bounds (T : Turn_List) is
+      use Ada.Numerics.Elementary_Functions;
+      function Chunk (M : Float) return Integer is (Integer (Float'Floor (M / 8.0)));
+   begin
+      for K in 1 .. Count_Expanded loop
+         Extra (Expanded (K).CX, Expanded (K).CY) := (others => <>);
+      end loop;
+      Count_Expanded := 0;
+      for R of T loop
+         if R.Radians /= 0.0 then
+            declare
+               --  Rotate the centre and project both half-widths.
+               --  Include two blocks beyond the walls for roof edges.
+               Pad : constant := 0.5;
+               C : constant Float := Cos (R.Radians);
+               S : constant Float := Sin (R.Radians);
+               Dx : constant Float := (R.X0 + R.X1) * 0.5 - R.Pivot.X;
+               Dy : constant Float := (R.Y0 + R.Y1) * 0.5 - R.Pivot.Y;
+               X : constant Float := R.Pivot.X + C * Dx - S * Dy;
+               Y : constant Float := R.Pivot.Y + S * Dx + C * Dy;
+               W : constant Float := (R.X1 - R.X0) * 0.5 + Pad;
+               H : constant Float := (R.Y1 - R.Y0) * 0.5 + Pad;
+               U : constant Float := abs C * W + abs S * H;
+               V : constant Float := abs S * W + abs C * H;
+            begin
+               for I in Integer'Max (0, Chunk (R.X0 - Pad)) .. Integer'Min (Chunks_XY - 1, Chunk (R.X1 + Pad)) loop
+                  for J in Integer'Max (0, Chunk (R.Y0 - Pad)) .. Integer'Min (Chunks_XY - 1, Chunk (R.Y1 + Pad)) loop
+                     declare
+                        E : Extent renames Extra (I, J);
+                     begin
+                        if E.X0 > E.X1 then
+                           Count_Expanded := Count_Expanded + 1;
+                           Expanded (Count_Expanded) := (I, J);
+                        end if;
+                        E.X0 := Float'Min (E.X0, X - U);
+                        E.Y0 := Float'Min (E.Y0, Y - V);
+                        E.X1 := Float'Max (E.X1, X + U);
+                        E.Y1 := Float'Max (E.Y1, Y + V);
+                     end;
+                  end loop;
+               end loop;
+            end;
+         end if;
+      end loop;
+   end Set_Turn_Bounds;
+
+   procedure Stack_Bounds (CX, CY : Natural; Lo, Hi : out Vec3) is
+      E : Extent renames Extra (CX, CY);
+      X : constant Float := Float (CX) * 8.0;
+      Y : constant Float := Float (CY) * 8.0;
+   begin
+      Lo := (Float'Min (X, E.X0), Float'Min (Y, E.Y0), 0.0);
+      Hi := (Float'Max (X + 8.0, E.X1), Float'Max (Y + 8.0, E.Y1), 0.0);
+   end Stack_Bounds;
+
+   procedure Draw_Bounds (C : Coord; S : Slot; Lo, Hi : out Vec3) is
+   begin
+      Stack_Bounds (C.CX, C.CY, Lo, Hi);
+      Lo.Z := Float (S.Z_Lo) * 0.25;
+      Hi.Z := Float (S.Z_Hi + 1) * 0.25;
+   end Draw_Bounds;
+
+   procedure Update_Turns
+     (Previous : in out Turn_Cache; T : Turn_List;
+      Send : not null access procedure (Frame : Turn_List) := Set_Turns'Access)
+   is
+   begin
+      --  The original posts stay fixed when a shed grows. Its far
+      --  boundary may be the only coordinate that changed.
+      if Previous.Count /= T'Length or else Previous.Items (1 .. T'Length) /= T then
+         Send (T);
+         Previous.Items (1 .. T'Length) := T;
+         Previous.Count := T'Length;
+      end if;
+   end Update_Turns;
+
    procedure Set_Turns (T : Turn_List) is
       use Ada.Numerics.Elementary_Functions;
       type UInt_List is array (1 .. 3) of UInt;
@@ -3039,10 +3408,14 @@ package body Castle.Render is
       Box, How, Walls : Vec4_Array := [others => [others => 0.0]];
       Z   : F_Array := [others => 0.0];
       Mat : F_Array := [others => 0.0];
+      Bay : F_Array := [others => 0.0];
+      Fitted : F_Array := [others => 0.0];
+      Laid : F_Array := [others => 1.0];
       N   : constant Natural := Natural'Min (T'Length, Max_Turns);
       type Vec4_F is array (1 .. 4) of Float32;
       Every : Vec4_F := [Float32'Last, Float32'Last, Float32'First, Float32'First];
    begin
+      Set_Turn_Bounds (T (T'First .. T'First + N - 1));
       for K in 1 .. N loop
          declare
             R : Turn renames T (T'First + K - 1);
@@ -3052,7 +3425,23 @@ package body Castle.Render is
             How (K, 1) := Float32 (R.Pivot.X * 4.0);  How (K, 2) := Float32 (R.Pivot.Y * 4.0);
             How (K, 3) := Float32 (Cos (R.Radians));  How (K, 4) := Float32 (Sin (R.Radians));
             Z (K) := Float32 (R.Z0 * 4.0);
+            --  (where its blocks stand is read again when its box is another: Refresh_Turn_Feet)
+            declare
+               Now : constant Foot_Place :=
+                 (Bx0 => Integer (Float32'Floor (Box (K, 1))), By0 => Integer (Float32'Floor (Box (K, 2))),
+                  W   => Integer'Min (Turn_Foot_B, Integer (Float32'Ceiling (Box (K, 3))) - Integer (Float32'Floor (Box (K, 1)))),
+                  H   => Integer'Min (Turn_Foot_B, Integer (Float32'Ceiling (Box (K, 4))) - Integer (Float32'Floor (Box (K, 2)))),
+                  Row => Integer (Float'Rounding (R.Z0 * 4.0)), Fitted => R.Fitted);
+            begin
+               if Now /= Foot_Places (K) then
+                  Foot_Places (K) := Now;
+                  Foot_Stale (K) := True;
+               end if;
+            end;
             Mat (K) := Float32 (Castle.Blocks.Material'Pos (R.Floor));
+            Bay (K) := Float32 (Bay_Edge'Pos (R.Bay));
+            Fitted (K) := (if R.Fitted then 1.0 else 0.0);
+            Laid (K) := (if R.Laid or else not Turn_Floor_Laid then 1.0 else 0.0);
             Walls (K, 1) := Float32 ((R.X0 + R.Margin) * 4.0);  Walls (K, 2) := Float32 ((R.Y0 + R.Margin) * 4.0);
             Walls (K, 3) := Float32 ((R.X1 - R.Margin) * 4.0);  Walls (K, 4) := Float32 ((R.Y1 - R.Margin) * 4.0);
             --  (as far from its pivot as any corner of its box: wherever it is drawn lies within that)
@@ -3068,16 +3457,25 @@ package body Castle.Render is
             end;
          end;
       end loop;
+      Foot_N := N;
       for P of UInt_List'(World_Prog (False), World_Prog (True), Shadow_Program) loop
          if P /= 0 then
             Program_Uniform_1i (P, Location ("u_turns", P), int (N));
             Program_Uniform_1i (P, Location ("u_turn_floor", P),
                                 (if Turn_Floor_On then int (Castle.Blocks.Material'Pos (Castle.Blocks.Footpath)) else -1));
+            Program_Uniform_1i (P, Location ("u_turn_clear", P), (if Turn_Floor_Clear then 1 else 0));
+            Program_Uniform_1i (P, Location ("u_turn_shade", P),
+                                (if Turn_Floor_Shade and then Turn_Floor_Clear and then Foot_Tex /= 0 then 1 else 0));
+            Program_Uniform_1i (P, Location ("u_turn_grain", P),
+                                (if Turn_Floor_Grain then int (Castle.Blocks.Material'Pos (Castle.Blocks.Plank)) else -1));
             if N > 0 then
                Program_Uniform_4fv (P, Location ("u_turn_box", P), Sizei (N), Box'Address);
+               Program_Uniform_1fv (P, Location ("u_turn_fitted", P), Sizei (N), Fitted'Address);
                Program_Uniform_4fv (P, Location ("u_turn_how", P), Sizei (N), How'Address);
                Program_Uniform_1fv (P, Location ("u_turn_z", P), Sizei (N), Z'Address);
                Program_Uniform_1fv (P, Location ("u_turn_mat", P), Sizei (N), Mat'Address);
+               Program_Uniform_1fv (P, Location ("u_turn_bay", P), Sizei (N), Bay'Address);
+               Program_Uniform_1fv (P, Location ("u_turn_laid", P), Sizei (N), Laid'Address);
                Program_Uniform_4fv (P, Location ("u_turn_all", P), 1, Every'Address);
                Program_Uniform_4fv (P, Location ("u_turn_walls", P), Sizei (N), Walls'Address);
             end if;
@@ -3091,18 +3489,18 @@ package body Castle.Render is
    end Clear_Lights;
 
    procedure Add_Light (At_P : Vec3; Strength : Float; Reach_M : Float := Fire_Reach_M;
-                        Colour : Vec3 := (1.0, 0.55, 0.22)) is
+                        Colour : Vec3 := (1.0, 0.55, 0.22); Secondary : Boolean := False) is
    begin
       if Strength > 0.0 and then Reach_M > 0.0 and then Given_N < Max_Given then
          Given_N := Given_N + 1;
-         Given (Given_N) := (At_P, Strength, Reach_M, Colour);
+         Given (Given_N) := (At_P, Strength, Reach_M, Colour, Secondary);
       end if;
    end Add_Light;
 
    function Lights_In_View return Natural is (Lights_Seen);
 
    --  This frame's lights for the shaders: those whose reach comes into the
-   --  view, the nearest to the focus first and Max_Lights at most; the one
+   --  view, nearest primary then nearest secondary, Max_Lights at most; the one
    --  that casts (the nearest, if its reach suits the depth maps); and
    --  which of them reach each cell.
    procedure Place_Lights (Focus : Vec3; Fog_Distance : Float) is
@@ -3110,6 +3508,9 @@ package body Castle.Render is
       Dist  : array (0 .. Max_Lights - 1) of Float := [others => 0.0];
       N     : Natural := 0;
       By_Day : constant Float := 1.0 - (1.0 - Fire_By_Day) * Day.Lit;
+      function Before (I : Positive; D : Float; K : Natural) return Boolean is
+        (if Given (I).Secondary = Given (Order (K)).Secondary then D < Dist (K)
+         else not Given (I).Secondary);
    begin
       for I in 1 .. Given_N loop
          declare
@@ -3118,9 +3519,9 @@ package body Castle.Render is
             D  : constant Float := Ada.Numerics.Elementary_Functions.Sqrt (Dx * Dx + Dy * Dy);
             At_K : Natural;
          begin
-            if D < Fog_Distance + Given (I).Reach and then (N < Max_Lights or else D < Dist (N - 1)) then
+            if D < Fog_Distance + Given (I).Reach and then (N < Max_Lights or else Before (I, D, N - 1)) then
                At_K := Natural'Min (N, Max_Lights - 1);
-               while At_K > 0 and then Dist (At_K - 1) > D loop
+               while At_K > 0 and then Before (I, D, At_K - 1) loop
                   Order (At_K) := Order (At_K - 1);
                   Dist (At_K) := Dist (At_K - 1);
                   At_K := At_K - 1;
@@ -3171,7 +3572,7 @@ package body Castle.Render is
       Put_Int ("u_light_n", N);
       --  The nearest to the focus casts, if the depth maps about it reach as
       --  far as its light does.
-      if N > 0 and then Given (Order (0)).Reach <= Fire_Reach_M then
+      if N > 0 and then not Given (Order (0)).Secondary and then Given (Order (0)).Reach <= Fire_Reach_M then
          Fire_At := Given (Order (0)).At_P;
          Fire_K := Given (Order (0)).Strength;
       else
@@ -3392,41 +3793,15 @@ package body Castle.Render is
       --  256 x 256 tiling value noise, five octaves, for the clouds and
       --  the water's ripples.
       declare
-         Size : constant := 256;
+         Size : constant := Castle.Tiling_Noise.Size;
          type Bytes is array (0 .. Size * Size - 1) of aliased Unsigned_8;
          type Bytes_Access is access Bytes;
          procedure Free_B is new Ada.Unchecked_Deallocation (Bytes, Bytes_Access);
          Img  : Bytes_Access := new Bytes;
-         function Lattice (P, I, J : Integer) return Float is
-           (Castle.Hash.Unit_3 (W.Seed + 77, I mod P, J mod P, P));
-         function Smooth_T (T : Float) return Float is (T * T * (3.0 - 2.0 * T));
       begin
          for Y in 0 .. Size - 1 loop
             for X in 0 .. Size - 1 loop
-               declare
-                  V   : Float := 0.0;
-                  Amp : Float := 0.5;
-                  P   : Integer := 4;
-               begin
-                  for Octave in 1 .. 5 loop
-                     declare
-                        Fx : constant Float := Float (X) * Float (P) / Float (Size);
-                        Fy : constant Float := Float (Y) * Float (P) / Float (Size);
-                        I  : constant Integer := Integer (Float'Floor (Fx));
-                        J  : constant Integer := Integer (Float'Floor (Fy));
-                        Tx : constant Float := Smooth_T (Fx - Float (I));
-                        Ty : constant Float := Smooth_T (Fy - Float (J));
-                        A  : constant Float := Lattice (P, I, J) + (Lattice (P, I + 1, J) - Lattice (P, I, J)) * Tx;
-                        B  : constant Float := Lattice (P, I, J + 1)
-                                               + (Lattice (P, I + 1, J + 1) - Lattice (P, I, J + 1)) * Tx;
-                     begin
-                        V := V + Amp * (A + (B - A) * Ty);
-                     end;
-                     Amp := Amp * 0.5;
-                     P   := P * 2;
-                  end loop;
-                  Img (Y * Size + X) := Unsigned_8 (Float'Max (0.0, Float'Min (255.0, V / 0.97 * 255.0)));
-               end;
+               Img (Y * Size + X) := Castle.Tiling_Noise.Texel (W.Seed, X, Y);
             end loop;
          end loop;
          Create_Textures (Texture_2D, 1, Noise_Tex);
@@ -3933,6 +4308,18 @@ package body Castle.Render is
          Texture_Parameter_I (Tex, Texture_Min_Filter, Nearest);
          Texture_Parameter_I (Tex, Texture_Mag_Filter, Nearest);
 
+         --  Where the blocks of each house drawn turned stand on its pad's row (Refresh_Turn_Feet).
+         Foot_Kept := new Foot_Maps'[others => [others => 0]];
+         Create_Textures (Texture_2D_Array, 1, Foot_Tex);
+         Texture_Storage_3D (Foot_Tex, 1, R8, Turn_Foot_B, Turn_Foot_B, Max_Turns);
+         for K in 1 .. Max_Turns loop
+            Texture_Sub_Image_3D (Foot_Tex, 0, 0, 0, int (K - 1), Turn_Foot_B, Turn_Foot_B, 1, Red, Unsigned_Byte,
+                                  Foot_Kept (K) (0)'Address);
+         end loop;
+         Texture_Parameter_I (Foot_Tex, Texture_Min_Filter, Nearest);
+         Texture_Parameter_I (Foot_Tex, Texture_Mag_Filter, Nearest);
+         Foot_Stale := [others => True];
+
          --  Which stacks have a mesh of their own loaded (the far view reads
          --  it; the far land was dropped by it).
          declare
@@ -4271,7 +4658,7 @@ package body Castle.Render is
       S.By_Face := [others => 0];
       if M.Solid /= null then
          for Q of M.Solid.all loop
-            S.By_Face (Integer (Shift_Right (Q.W0, 25) and 7)) := @ + 1;
+            S.By_Face (Castle.Lod.Group_Of (Q)) := @ + 1;
          end loop;
       end if;
       S.Z_Lo := M.Z_Lo;
@@ -4454,6 +4841,10 @@ package body Castle.Render is
       end if;
       if Box_Count > 0 then
          Named_Buffer_Sub_Data (Fig_Box_Buf, 0, Sizeiptr (Box_Count * 48), Boxes (0)'Address);
+         if Thatch_Extra > 0 then
+            Named_Buffer_Sub_Data (Fig_Box_Buf, Intptr (Box_Count * 48), Sizeiptr (Thatch_Extra * 48),
+                                   Boxes (Boxes'Length - Thatch_Extra)'Address);
+         end if;
       end if;
       if Vox_List_Count > 0 then
          Named_Buffer_Sub_Data (Vox_List_Buf, 0, Sizeiptr (Vox_List_Count * 16), Vox_List (0)'Address);
@@ -4516,7 +4907,7 @@ package body Castle.Render is
          Enable (Sample_Alpha_To_Coverage);     --  (every box's alpha is 1 but a thin look's)
       end if;
       if Box_Count > 0 then
-         Draw_Arrays (Triangles, 0, Sizei (Box_Vertices * Box_Count));
+         Draw_Arrays (Triangles, 0, Sizei (Box_Vertices * Draw_Box_Count));
       end if;
       Disable (Sample_Alpha_To_Coverage);
       if Vox_List_Count > 0 then
@@ -4719,7 +5110,7 @@ package body Castle.Render is
          Program_Uniform_Matrix_4fv (Caster_Program, Loc_C_VP, 1, GL_False, V (0)'Address);
          Program_Uniform_3f (Caster_Program, Loc_C_Camera,
                              Float32 (Origin.X), Float32 (Origin.Y), Float32 (Origin.Z));
-         Draw_Arrays (Triangles, 0, Sizei (Castle.Figures.Box_Vertices * Castle.Figures.Box_Count));
+         Draw_Arrays (Triangles, 0, Sizei (Castle.Figures.Box_Vertices * Castle.Figures.Draw_Box_Count));
       end if;
       if Figures and then Castle.Figures.Vox_List_Count > 0 then
          Use_Program (Vox_Caster_Program);
@@ -4742,23 +5133,25 @@ package body Castle.Render is
       K       : Natural := 0;
       N_Solid : Natural := 0;
    begin
+      if Castle.Snow_Trails.Renderer.Enabled then
+         Castle.Snow_Trails.Focus_On (Focus.X, Focus.Y);
+         Castle.Snow_Trails.Renderer.Bind;
+      end if;
       for I in 1 .. Loaded_N loop
          declare
             C  : constant Coord := Loaded_List (I);
             S  : Slot renames Slots (C.CX, C.CY);
-            Lo : constant Vec3 := (Float (C.CX) * 8.0 - Eye.X, Float (C.CY) * 8.0 - Eye.Y,
-                                   Float (S.Z_Lo) * 0.25 - Eye.Z);
-            Hi : constant Vec3 := (Lo.X + 8.0, Lo.Y + 8.0, Float (S.Z_Hi + 1) * 0.25 - Eye.Z);
+            Lo, Hi : Vec3;
+            Gx, Gy : Float;
+         begin
+            Draw_Bounds (C, S, Lo, Hi);
             --  how far its nearest side is from the focus, across the ground: past
             --  Fog_Distance it would be drawn all haze, the sky's own colour, so it
             --  isn't drawn (the colony keeps its ground loaded far from the camera)
-            Gx : constant Float :=
-              Float'Max (0.0, Float'Max (Float (C.CX) * 8.0 - Focus.X, Focus.X - Float (C.CX + 1) * 8.0));
-            Gy : constant Float :=
-              Float'Max (0.0, Float'Max (Float (C.CY) * 8.0 - Focus.Y, Focus.Y - Float (C.CY + 1) * 8.0));
-         begin
+            Gx := Float'Max (0.0, Float'Max (Lo.X - Focus.X, Focus.X - Hi.X));
+            Gy := Float'Max (0.0, Float'Max (Lo.Y - Focus.Y, Focus.Y - Hi.Y));
             if S.S_Count + S.W_Count > 0 and then Gx * Gx + Gy * Gy < Fog_Distance * Fog_Distance
-              and then Box_Visible (F, Lo, Hi)
+              and then Box_Visible (F, Lo - Eye, Hi - Eye)
             then
                Seen := Seen + 1;
                Visible (Seen) := I;
@@ -4878,8 +5271,8 @@ package body Castle.Render is
                         Ny   : constant Float := Float'Max (0.0, Float'Max (Y0 - Focus.Y, Focus.Y - (Y0 + Side)));
                         Fx   : constant Float := Float'Max (abs (X0 - Focus.X), abs (X0 + Side - Focus.X));
                         Fy   : constant Float := Float'Max (abs (Y0 - Focus.Y), abs (Y0 + Side - Focus.Y));
-                        Outer : constant Float := R0 * 2.0 ** L;
-                        Inner : constant Float := R0 * 2.0 ** (Float (L - 1) - Float (Far_Fade));
+                        Outer : constant Float := Castle.Lod.Ring_Radius (R0, L);
+                        Inner : constant Float := Castle.Lod.Ring_Radius (R0, L - 1) * 2.0 ** (-Float (Far_Fade));
                      begin
                         if S.S_Count + S.W_Count > 0
                           and then (L = Castle.Lod.Max_Level or else Nx * Nx + Ny * Ny < Outer * Outer)
@@ -4916,9 +5309,10 @@ package body Castle.Render is
          --  that looks away from the eye wherever in the tile it stands are not
          --  sent (of John's list: back-face chunk culling): seen from outside
          --  and above, half of them or more.  Faces next to each other in the
-         --  order that are both sent go as one draw.
+         --  order that are both sent go as one draw. Let the GPU test
+         --  the last run, whose diagonals can face any of four ways.
          for J in 1 .. Far_Drawn loop
-            exit when K + 6 > Max_Draws;
+            exit when K + Face_Counts'Length > Max_Draws;
             declare
                T     : constant Far_Ref := Far_List (Far_Seen (J));
                S     : Far_Slot renames Far_Slots (T.L, T.TX, T.TY);
@@ -4926,9 +5320,9 @@ package body Castle.Render is
                Cell  : constant Float := Float (2 ** T.L) * 0.25;
                X0    : constant Float := Float (T.TX) * Side;
                Y0    : constant Float := Float (T.TY) * Side;
-               Shows : constant array (0 .. 5) of Boolean :=
+               Shows : constant array (Castle.Lod.Draw_Group) of Boolean :=
                  [Eye.X > X0, Eye.X < X0 + Side, Eye.Y > Y0, Eye.Y < Y0 + Side,
-                  Eye.Z > Float (S.Z_Lo) * Cell, Eye.Z < Float (S.Z_Hi + 1) * Cell];
+                  Eye.Z > Float (S.Z_Lo) * Cell, Eye.Z < Float (S.Z_Hi + 1) * Cell, True];
                At_Q  : Natural := S.S_Start;
                Run_At, Run_N : Natural := 0;
 
@@ -4948,7 +5342,7 @@ package body Castle.Render is
                elsif not Far_Cull then
                   Send (S.S_Start, S.S_Count);
                else
-                  for Fc in 0 .. 5 loop
+                  for Fc in Shows'Range loop
                      if Shows (Fc) and then S.By_Face (Fc) > 0 then
                         if Run_N = 0 then
                            Run_At := At_Q;
@@ -4973,7 +5367,9 @@ package body Castle.Render is
 
       --  (the timer covers the whole frame: the sun's and the snow's maps too)
       declare
-         Slot  : constant UInt := Queries (Issued mod Queries'Length);
+         use type Ada.Real_Time.Time;
+         Index : constant Natural := Issued mod Queries'Length;
+         Slot  : constant UInt := Queries (Index);
          Ready : int := 0;
          Ns    : unsigned_long_long := 0;
       begin
@@ -4981,9 +5377,11 @@ package body Castle.Render is
             Get_Query_Object_Iv (Slot, Query_Result_Available, Ready);
             if Ready /= 0 then
                Get_Query_Object_Ui64v (Slot, Query_Result, Ns);
-               Last_GPU_Ms := Float (Ns) / 1.0E6;
+               Last_GPU_Ms := Castle.GPU_Timing.Sample_Ms
+                 (Ns, Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Query_Start (Index)), Last_GPU_Ms);
             end if;
          end if;
+         Query_Start (Index) := Ada.Real_Time.Clock;
          Begin_Query (Time_Elapsed, Slot);
       end;
 
@@ -5057,8 +5455,8 @@ package body Castle.Render is
                   Ny    : constant Float := Float'Max (0.0, Float'Max (Y0 - Focus.Y, Focus.Y - (Y0 + Side)));
                   Fx    : constant Float := Float'Max (abs (X0 - Focus.X), abs (X0 + Side - Focus.X));
                   Fy    : constant Float := Float'Max (abs (Y0 - Focus.Y), abs (Y0 + Side - Focus.Y));
-                  Outer : constant Float := R0 * Float (2 ** T.L);
-                  Inner : constant Float := R0 * Float (2 ** (T.L - 1));
+                  Outer : constant Float := Castle.Lod.Ring_Radius (R0, T.L);
+                  Inner : constant Float := Castle.Lod.Ring_Radius (R0, T.L - 1);
                begin
                   if S.S_Count > 0
                     and then (T.L = Castle.Lod.Max_Level or else Nx * Nx + Ny * Ny < Outer * Outer)
@@ -5118,9 +5516,9 @@ package body Castle.Render is
                            declare
                               C  : constant Coord := Loaded_List (J);
                               S  : Slot renames Slots (C.CX, C.CY);
-                              Lo : constant Vec3 := (Float (C.CX) * 8.0, Float (C.CY) * 8.0, Float (S.Z_Lo) * 0.25);
-                              Hi : constant Vec3 := (Lo.X + 8.0, Lo.Y + 8.0, Float (S.Z_Hi + 1) * 0.25);
+                              Lo, Hi : Vec3;
                            begin
+                              Draw_Bounds (C, S, Lo, Hi);
                               if S.S_Cast > 0 and then Box_Visible (LF_P, Lo, Hi) then
                                  Cmds (Next) := (Count => Unsigned_32 (S.S_Cast * 6), Instances => 1,
                                                  First => Unsigned_32 (S.S_Start * 6), Base => Unsigned_32 (Next));
@@ -5262,9 +5660,9 @@ package body Castle.Render is
                      declare
                         C  : constant Coord := Loaded_List (I);
                         S  : Slot renames Slots (C.CX, C.CY);
-                        Lo : constant Vec3 := (Float (C.CX) * 8.0, Float (C.CY) * 8.0, Float (S.Z_Lo) * 0.25);
-                        Hi : constant Vec3 := (Lo.X + 8.0, Lo.Y + 8.0, Float (S.Z_Hi + 1) * 0.25);
+                        Lo, Hi : Vec3;
                      begin
+                        Draw_Bounds (C, S, Lo, Hi);
                         if S.S_Cast > 0 and then Box_Visible (SP, Lo, Hi) then
                            Cmds (Next) := (Count => Unsigned_32 (S.S_Cast * 6), Instances => 1,
                                            First => Unsigned_32 (S.S_Start * 6), Base => Unsigned_32 (Next));
@@ -5508,6 +5906,7 @@ package body Castle.Render is
          Bind_Buffer_Base (Shader_Storage_Buffer, 0, Quad_Buf);
          Bind_Buffer (Draw_Indirect_Buffer, Cmd_Buf);
          Bind_Texture_Unit (0, Tex);
+         Bind_Texture_Unit (25, Foot_Tex);
          Bind_Texture_Unit (1, Height_Tex);
          Bind_Texture_Unit (3, Noise_Tex);
          Bind_Texture_Unit (4, Snow_Tex);
@@ -5523,10 +5922,12 @@ package body Castle.Render is
          Program_Uniform_1f (Program, Loc_Fog_Dist, Float32 (Fog_Distance));
          declare
             Wet_Now : constant Boolean := Wetness and then Current.Wet > 0.0;
+            Rings : constant array (1 .. 4) of Float32 :=
+              [(if Far_View then Float32 (Fog_Distance) else 0.0), Float32 (Far_Fade),
+               Float32 (Fog_Distance * Ada.Numerics.Elementary_Functions."**" (2.0, -Float (Far_Fade))),
+               Float32 (Castle.Lod.Shelter_Radius (Fog_Distance))];
          begin
-            Program_Uniform_3f (Program, Far_View_Loc (Wet_Now), (if Far_View then Float32 (Fog_Distance) else 0.0),
-                                Float32 (Far_Fade),
-                                Float32 (Fog_Distance * Ada.Numerics.Elementary_Functions."**" (2.0, -Float (Far_Fade))));
+            Program_Uniform_4fv (Program, Far_View_Loc (Wet_Now), 1, Rings'Address);
             Program_Uniform_3f (Program, Zp_Loc (Wet_Now), Float32 (2.0 * Near_M * Far_Plane),
                                 Float32 (Far_Plane + Near_M), Float32 (Far_Plane - Near_M));
          end;

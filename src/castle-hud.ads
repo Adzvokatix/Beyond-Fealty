@@ -1,5 +1,7 @@
+with Castle.Actions;
 with Castle.Blocks;      use Castle.Blocks;
 with Castle.Climate;
+with Castle.Colony;
 with Castle.Maps;
 with Castle.Math;        use Castle.Math;
 with Castle.Pick;
@@ -36,12 +38,20 @@ package Castle.HUD is
    type Palette_Array is array (1 .. 7) of Material;
    Palette : constant Palette_Array := [Plank, Log, Shingle, Granite, Dirt, Sand, Footpath];
 
-   type Tool_Mode is (Edit, Stake, Path, Stockpile, Camp, Housing, Stockyard, Unzone);
+   type Tool_Mode is (Edit, Stake, Path, Stockpile, Camp, Housing, Stockyard, Unzone, Stable, Look, Remove, Road, Fisher_Hut);
    --  What a left click on the ground does: dig or place (Edit), raise the
    --  homestake, lay a path from the last point, zone a stockpile corner to
    --  corner, zone the camp (the fire where it is clicked), zone housing
    --  corner to corner; Unzone: take housing out again, corner to corner
-   --  (begun from the ground's menu on housing).
+   --  (begun from the ground's menu on housing).  Look: nothing in hand, a
+   --  click on the ground does nothing (what Designate leaves one with).
+   --  Remove: what is clicked is marked to go, or its mark lifted: a
+   --  stockpile (Castle.Actions.Remove_Stockpile), a hovel nobody owns
+   --  (Mark_Hovel), housing from there to a second click (Unzone_Housing);
+   --  a path no zone lies along is taken away (Remove_Path).
+   --  Road: as Path, a road two metres across laid from the last point (Castle.Actions.Lay_Road).
+   --  With Castle.Actions.Designate the colony's tools are held only in the
+   --  zoning state (Tool_State.Designating).
 
    type Band_Tab is (People_Tab, Stores_Tab, Camp_Tab, Orders_Tab, Skills_Tab);
    Band_Rows : constant := 12;       --  people shown at once in the band's list
@@ -53,6 +63,7 @@ package Castle.HUD is
       Brush  : Positive  := 4;       --  blocks: 1 (25 cm), 4 (1 m), 8 (2 m)
       Pick   : Positive  := 1;       --  index into Palette
       Mode   : Tool_Mode := Edit;
+      Designating : Boolean := False;   --  in the zoning state (Castle.Actions.Designate; kept true to Mode by Build)
       Speed  : Natural   := 1;       --  0 paused, 1 .. 3
       Follow : Natural   := 0;       --  the member the eye follows (0: nobody)
       Tab    : Band_Tab  := People_Tab;   --  the band panel's chosen tab
@@ -68,13 +79,17 @@ package Castle.HUD is
       --  refused where it is held ("": it would not), said by the cursor
       Way          : Natural := 0;
       Warn         : Castle.Text.Line;
+      Preview_Bays : Natural := 0;
+      Extending    : Boolean := False;
       --  housing pulled with its path: which rows (0: the side it was begun
       --  on, 1: the other, 2: both: Castle.Colony.Pull_Rows by position)
       Rows         : Natural := 0;
+      Preview_Homes : Castle.Colony.Housing_Survey;
       Last_Done    : Boolean := True;   --  the last order was carried out
       --  what the last order came to, said for a few seconds (and to the log)
       Note       : Castle.Text.Line;
       Note_Bad   : Boolean := False;   --  it was refused
+      Expect_Word : Boolean := False;
       Note_Left  : Float := 0.0;       --  seconds it still shows
       Note_Count : Natural := 0;       --  goes up with each new note
    end record;
@@ -143,8 +158,13 @@ package Castle.HUD is
 
    function Cancel (Tools : in out Tool_State) return Boolean;
    --  Esc: the menu closed, or the path line or the stockpile half drawn
-   --  ended, or a box held to be put down put away.  False: there was
-   --  nothing to cancel.
+   --  ended, or a box held to be put down put away; with Designate, whatever
+   --  tool is in hand put away, then the zoning state left.  False: there
+   --  was nothing to cancel.
+
+   function Zones_Shown (Tools : Tool_State) return Boolean is (not Castle.Actions.Designate or else Tools.Designating);
+   --  The zones' ground, the planned paths and the houses begun are to be
+   --  drawn on the ground: in the zoning state alone (Castle.Actions.Designate).
 
    function Menu_Open return Boolean;
    function Menu_On return Castle.Pick.Thing;   --  what the open menu is about (to mark it in the world)

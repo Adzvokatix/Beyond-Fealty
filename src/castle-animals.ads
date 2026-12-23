@@ -1,6 +1,8 @@
 with Castle.Hash;  use Castle.Hash;
 with Castle.Math;  use Castle.Math;
 with Castle.Deer;
+with Castle.Horses;
+with Castle.Poses;
 
 --  Animals on screen and how they move: for now deer (Castle.Deer).  As
 --  with serfs, movement is presentation: where an animal is meant to be
@@ -26,11 +28,20 @@ package Castle.Animals is
                    return Natural;
    --  Where: a ground point (the middle of the body, between the legs).
    --  0: no room for another.
-   procedure Drive (I : Positive; Where : Vec3; M : Mode);
-   --  Where it is meant to be (a ground point); M: what it does standing.
+   function Spawn_Horse (C : Castle.Horses.Coat; Where : Vec3; Facing : Float; Seed : U64; Winter : Boolean;
+                         Harnessed : Boolean := True)
+                         return Natural;
+   --  A horse (Castle.Horses) in coat C, moved and posed as a deer is, its
+   --  gaits and filters by its size.  0: no room for another.
+   procedure Drive (I : Positive; Where : Vec3; M : Mode; Face : Vec3 := (0.0, 0.0, 0.0);
+                    Harnessed : Boolean := True);
+   --  Where it is meant to be and what it does standing. A nonzero
+   --  Face turns it towards a tie post as it comes to rest. For horses
+   --  set Harnessed on spawn and each drive from the current hitch.
+   --  The halter stays on either way, even when opening a paused save.
    procedure Set_Winter (I : Positive; Winter : Boolean);   --  its coat
    procedure Restyle (I : Positive; C : Castle.Deer.Class);   --  grown into another class
-   procedure Remove (I : Positive);                           --  no longer drawn (its slot stays)
+   procedure Remove (I : Positive);                           --  retire this picture, its slot can be reused
    procedure Clear;
 
    procedure Spawn_Walker (C : Castle.Deer.Class; From, To : Vec3; Speed : Float; Seed : U64; Winter : Boolean);
@@ -87,7 +98,17 @@ package Castle.Animals is
    function Planted (I : Positive; L : Castle.Deer.Leg) return Boolean;
    function Hoof_At (I : Positive; L : Castle.Deer.Leg) return Vec3;   --  the ground point under the hoof
    function Reached (I : Positive) return Boolean;   --  every planted hoof was reached, last solve
-   function Class_Of (I : Positive) return Castle.Deer.Class;
+   function Class_Of (I : Positive) return Castle.Deer.Class;   --  (a horse's: Doe)
+   function Is_Horse (I : Positive) return Boolean;
+   function Band_Point (I : Positive; Left : Boolean) return Vec3;
+   --  A horse's harness, as last animated: the band round its barrel at its
+   --  left or right side (Castle.Horses.Band_Y, Band_Z, Band_Out), where a
+   --  cart's shaft is held.
+   function Halter_Point (I : Positive) return Vec3;
+   --  And the halter under its jaw, where a lead is tied.
    function Pose_Of (I : Positive) return Castle.Deer.Pose;   --  as last animated
+   function Frames_Of (I : Positive) return Castle.Poses.Frames;
+   --  Its bones as Submit draws them from that pose (a horse's legs by
+   --  Castle.Horses.Legs_Fore_Aft, a deer's by Castle.Deer's).
 
 end Castle.Animals;

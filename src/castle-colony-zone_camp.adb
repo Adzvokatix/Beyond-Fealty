@@ -13,6 +13,7 @@ begin
    New_Camp_Zone;
    Take_Plan (Camp_Zone_N);
    if Labour_On then
+      Reserve_Parking (Camp_Moves);
       --  marked: the band builds it
       Zones (Camp_Zone_N).Built := False;
       Zones (Camp_Zone_N).Got := [others => 0];

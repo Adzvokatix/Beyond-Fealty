@@ -6,13 +6,13 @@ begin
       M.Why := Enough_Wood;
       return False;
    end if;
-   if Last_N > 0 and then not Room_To_Set_Out (Wood) then     --  (the stores' last places kept)
+   if not Room_For_Logging then     --  (the stores' last places kept)
       M.Why := Nearly_Full;
       return False;
    end if;
    if Wood_Far_On then
       --  Looking as far as it has to (the spec, Fell_Reach_M).  The trees it may fell,
-      --  the best first (the way there and half the way from the stake, as ever), are each
+      --  the best first, are each
       --  asked of the walking map's pieces of ground alone (Refuse: no search for one out
       --  of reach), Fell_Tries of them at the most in one thought; one there is no way to
       --  is then nobody's to try for Tree_No_Way_S.  So a wood across a river costs a look
@@ -23,7 +23,22 @@ begin
       --  each log) is left as one there is no way to, for Tree_Round_S.
       declare
          Reach  : constant Float := Fell_Reach_M;
-         N      : Natural := 0;                          --  the trees it may try (Fell_Cand, Fell_Score)
+         N      : Natural := 0;
+         Yards  : array (1 .. N_Zones) of Positive;
+         N_Yards : Natural := 0;
+
+         function Nearest_Yard (T : Tree_Info) return Float is
+            D : Float := Float'Last;
+         begin
+            for J in 1 .. N_Yards loop
+               D := Float'Min (D, Lot_Distance (T.Bx, T.By, Zones (Yards (J))));
+            end loop;
+            return D;
+         end Nearest_Yard;
+
+         function Before (A, B : Fell_Option) return Boolean is
+           (if A.At_Yard /= B.At_Yard then A.At_Yard else A.Score < B.Score);
+
          --  why there is none, if there is none: of the trees standing in reach
          No_Way_N, Taken_N, Spared_N : Natural := 0;
          Home_Asked, Home_Way : Boolean := False;
@@ -31,23 +46,37 @@ begin
          Round_N : Natural := 0;                         --  trees tried that had only a long way round
          Tried   : Natural := 0;                         --  trees tried and found without a way, this thought
       begin
+         --  A yard can offer work once there is somewhere to drop a log. Leave an
+         --  inaccessible or full yard out and retain the ordinary trees as a fallback.
+         for Z in 1 .. N_Zones loop
+            if Works_At_Node (Z, M.Job)
+              and then (for some C in 1 .. N_Cells =>
+                          Log_Drop (C, Z) and then not Failed (M, Cell_Base + C))
+            then
+               N_Yards := N_Yards + 1;
+               Yards (N_Yards) := Z;
+            end if;
+         end loop;
          for K in 1 .. N_Trees loop
             declare
                T : Tree_Rec renames Trees (K);
+               Home : constant Float := Flat_Dist (Tree_Base (K), Stake_At);
+               Yard : constant Float := (if T.Down or else Home > Fell_Reach_Max_M then Float'Last
+                                         else Nearest_Yard (T.Info));
             begin
-               if not T.Down and then Flat_Dist (Tree_Base (K), Stake_At) <= Reach
-                 and then (Wood_From = 0.0 or else Flat_Dist (Tree_Base (K), Stake_At) >= Wood_From)
+               if not T.Down and then (Home <= Reach or else Yard <= Yard_Wood_M)
+                 and then (Wood_From = 0.0 or else Home >= Wood_From)
                then
                   --  (one that is not to be felled is counted only if it stands still; it is
                   --  marked as gone only by whoever could have felled it, as it always was)
-                  if (Apples_Safe and then T.Info.Kind = Apple) or else Tick_N < T.No_Way_Till
+                  if Orchards.Keep (K) or else Tick_N < T.No_Way_Till
                     or else (T.Reserved_By /= 0 and then T.Reserved_By /= I)
                     or else Tree_Spared (K)       --  (one left standing on the square the colony was founded on)
                   then
                      if Mat (T.Info.Bx, T.Info.By, T.Info.Bz + 1) in Trunk then
                         if T.Reserved_By /= 0 and then T.Reserved_By /= I then
                            Taken_N := Taken_N + 1;
-                        elsif (Apples_Safe and then T.Info.Kind = Apple) or else Tree_Spared (K) then
+                        elsif Orchards.Keep (K) or else Tree_Spared (K) then
                            Spared_N := Spared_N + 1;
                         else
                            No_Way_N := No_Way_N + 1;
@@ -57,8 +86,9 @@ begin
                      T.Down := True;                  --  gone since it was found
                   else
                      N := N + 1;
-                     Fell_Cand (N) := K;
-                     Fell_Score (N) := Flat_Dist (M.Pos, Tree_Base (K)) + 0.5 * Flat_Dist (Stake_At, Tree_Base (K));
+                     Fell_Cand (N) :=
+                       (Tree => K, At_Yard => Yard <= Yard_Wood_M,
+                        Score => Flat_Dist (M.Pos, Tree_Base (K)) + 0.5 * (if Yard <= Yard_Wood_M then Yard else Home));
                   end if;
                end if;
             end;
@@ -69,13 +99,12 @@ begin
                K    : Positive;
             begin
                for C in Attempt + 1 .. N loop           --  (the best of those not yet tried, to the front)
-                  if Fell_Score (C) < Fell_Score (Best) then
+                  if Before (Fell_Cand (C), Fell_Cand (Best)) then
                      Best := C;
                   end if;
                end loop;
-               K := Fell_Cand (Best);
+               K := Fell_Cand (Best).Tree;
                Fell_Cand (Best) := Fell_Cand (Attempt);
-               Fell_Score (Best) := Fell_Score (Attempt);
                if Route_To (M, Tree_Base (K), Half_W (K) + 0.9, Refuse => True,
                             Budget => Fell_Budget + Integer (Fell_Budget_M * Flat_Dist (M.Pos, Tree_Base (K)))) then
                   Release (M, I);
@@ -134,7 +163,7 @@ begin
                T : Tree_Rec renames Trees (K);
             begin
                if not T.Down and then (T.Reserved_By = 0 or else T.Reserved_By = I)
-                 and then not (Apples_Safe and then T.Info.Kind = Apple)
+                 and then not Orchards.Keep (K)
                  and then not Tree_Spared (K)
                  and then not Failed (M, Tree_Base_Id + K)
                  and then Flat_Dist (Tree_Base (K), Stake_At) <= Work_Radius_M

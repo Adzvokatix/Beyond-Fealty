@@ -131,13 +131,18 @@ package body Castle.Chunks is
      (W     : World;
       CX, CY : Integer;
       Work  : in out Stack_Work;
-      Clear : access function (Bx, By : Integer) return Boolean := null)
+      Clear : access function (Bx, By : Integer) return Boolean := null;
+      Region : Stack_Region := Whole_Stack;
+      Grow   : access function (Bx, By, Bz : Integer) return Boolean := null;
+      Picture : Stack_Work_Access := null)
    is
       X0     : constant Integer := CX * Chunk_B;
       Y0     : constant Integer := CY * Chunk_B;
       Mx0    : constant Integer := X0 / Blocks_Per_Meter;
       My0    : constant Integer := Y0 / Blocks_Per_Meter;
       Border : constant := Blocks_Per_Meter;   --  one brick of neighbours
+      subtype X_Bricks is Brick_Index range Region.X_Lo / Blocks_Per_Meter .. Region.X_Hi / Blocks_Per_Meter;
+      subtype Y_Bricks is Brick_Index range Region.Y_Lo / Blocks_Per_Meter .. Region.Y_Hi / Blocks_Per_Meter;
 
       type Surf_Grid is
         array (-Border .. Chunk_B - 1 + Border, -Border .. Chunk_B - 1 + Border) of Integer;
@@ -146,9 +151,11 @@ package body Castle.Chunks is
       function Clamp_B (B : Integer) return Integer is
         (Integer'Max (0, Integer'Min (Size_B - 1, B)));
    begin
-      --  1. Ground surface of every block column, with a 1 m border.
-      for LX in Surf'Range (1) loop
-         for LY in Surf'Range (2) loop
+      Work.Ridges := [others => [others => 0]];
+      --  1. Whole bricks even for a thin strip, with the same 1 m
+      --  border used to place the skin when generating the whole stack.
+      for LX in 4 * X_Bricks'First - Border .. 4 * X_Bricks'Last + 3 + Border loop
+         for LY in 4 * Y_Bricks'First - Border .. 4 * Y_Bricks'Last + 3 + Border loop
             Surf (LX, LY) := Surface_B (W, Clamp_B (X0 + LX), Clamp_B (Y0 + LY));
          end loop;
       end loop;
@@ -156,8 +163,8 @@ package body Castle.Chunks is
       --  2. Per brick column: where the skin starts (Skin_Depth_M below the
       --     lowest ground in its 3 x 3 brick neighbourhood, so cliff faces
       --     stay in the skin).  Below it nothing is generated.
-      for I in Brick_Index loop
-         for J in Brick_Index loop
+      for I in X_Bricks loop
+         for J in Y_Bricks loop
             declare
                Lo : Integer := Integer'Last;
                Hi : Integer := 0;
@@ -200,8 +207,8 @@ package body Castle.Chunks is
          Ground   : Integer := 0;
          Features : Integer := -1;
       begin
-         for LX in 0 .. Chunk_B - 1 loop
-            for LY in 0 .. Chunk_B - 1 loop
+         for LX in Region.X_Lo .. Region.X_Hi loop
+            for LY in Region.Y_Lo .. Region.Y_Hi loop
                declare
                   I   : constant Brick_Index := LX / Blocks_Per_Meter;
                   J   : constant Brick_Index := LY / Blocks_Per_Meter;
@@ -236,8 +243,28 @@ package body Castle.Chunks is
          end loop;
 
          --  4. Trees, bushes, boulders.
-         Castle.Flora.Decorate (W, X0, Y0, Work.G, Features, Clear);
+         if Picture = null then
+            Castle.Flora.Decorate (W, X0, Y0, Work.G, Features, Work.Forest, Clear, Grow);
+         else
+            --  Share the generation of rock, water and the fine skin.
+            --  Only a stack in reach of a forest needs two sets of trees.
+            Picture.all := Work;
+            Castle.Flora.Decorate (W, X0, Y0, Work.G, Features, Work.Forest, Clear);
+            if Work.Forest then
+               declare
+                  Hi : Integer := -1;
+               begin
+                  Castle.Flora.Decorate (W, X0, Y0, Picture.G, Hi, Picture.Forest, Clear, Grow);
+                  Picture.Air_From := Integer'Max (Ground, Hi + 1);
+               end;
+            end if;
+         end if;
          Work.Air_From := Integer'Max (Ground, Features + 1);
+         if Region /= Whole_Stack then
+            --  The next use of Work must still clear the old columns
+            --  outside this strip, even if the strip is much lower.
+            Work.Air_From := Integer'Max (Work.Air_From, Old_Air);
+         end if;
       end;
    end Generate;
 

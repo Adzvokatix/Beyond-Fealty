@@ -57,7 +57,16 @@ package Castle.Bodies.Voxels is
    type Bone_Counts is array (Bone) of Natural;
    type Palette is array (0 .. 255) of Interfaces.Unsigned_32;      --  RGBA as the skin's; entry 0 is air
 
+   --  Two hand shapes share a part, separated along Z. Both use the
+   --  wrist origin, the same palm centre and a third of the voxel pitch.
+   Hand_Scale : constant := 1.0 / 3.0;
+   Grip_Offset : constant := 18;
+   type Hand_Range is record
+      First, Closed, Last : Natural := 0;  --  drawn quads [First, Closed) [Closed, Last]
+   end record;
+   type Hand_Ranges is array (Side) of Hand_Range;
    type Voxel_Look is record
+      Hands    : Hand_Ranges;
       Quads    : VM.Quad_Array (1 .. Max_Quads);
       N        : Natural := 0;              --  quads in all (two triangles each)
       Per_Bone : Bone_Counts := [others => 0];
@@ -77,7 +86,8 @@ package Castle.Bodies.Voxels is
    end record;
    type Look_Access is access Voxel_Look;
 
-   procedure Build (R : Rig; Skin : Skin_Pixels; L : out Voxel_Look; Brief_Mesh : Boolean := True);
+   procedure Build (R : Rig; Skin : Skin_Pixels; L : out Voxel_Look;
+                    Brief_Mesh : Boolean := True; Fingers : Boolean := False);
    --  Raises Constraint_Error if a part is more than Voxel_Mesh.Side voxels
    --  a side or the quads or the voxels do not fit.  Brief_Mesh False: the
    --  quads merged by colour (Quads, N, Per_Bone) are not made (the game,

@@ -1,18 +1,22 @@
 with Interfaces;
 with Castle.Math;    use Castle.Math;
 with Castle.Hash;
+with Castle.Maps;
+with Castle.Deer_Habitat;
 with Castle.Deer;
 with Castle.Nav;
 
---  The deer round the colony: a few herds, simulated on the colony's clock
---  (Castle.Colony steps them) so the same start gives the same herds.
+--  Deer in contact with people. Castle.Deer_Ranges keeps the original
+--  population, including the groups the player can see before settling.
+--  Once a group is here its members, movements and losses are saved.
+--  The older stake-centred opening stays available for comparison.
 --
 --  Each herd has a node: where the herd is, which way it travels and how it
 --  gets there.  The node grazes a while, then plans a route (Castle.Nav) to
---  another spot 15 to 30 m off and walks it; it keeps at least 32 m from
---  the stake and within 70 m of it (the colony's ground, which stays
---  loaded).  The deer wander round the node: each keeps to a spot of its
---  own a few metres from it, chosen afresh now and then, walks (or trots,
+--  another spot 15 to 30 m off and walks it. In a new world a herd
+--  feeds near its own clearing. A flight can take it farther across
+--  the ground held for the simulation. Each deer wanders round the node,
+--  chooses a new spot a few metres from it now and then, walks (or trots,
 --  if far) to it and grazes, idles or stands alert there.  A deer steps
 --  over the walking map itself, a step at a time: up at most a step, down
 --  at most a metre, never into water too deep to wade.
@@ -88,7 +92,10 @@ package Castle.Herds is
    Fear_M      : constant := 15.0;   --  someone walking this near a deer startles the herd
    Stalked_M   : constant := 7.0;    --  a hunter stalking, this near
    Near_Stake_M : constant := 32.0;  --  herds keep at least this far from the stake (out of the band's way)
-   Range_M     : constant := 70.0;   --  and within this far of it
+   Range_M     : constant := 70.0;   --  a village hunter's reach, also the old herds' limit
+   Feed_M      : constant := 38.0;   --  feeding grounds about each original clearing
+   Encounter_M : constant := 30.0;   --  notice a family before people can startle it
+   Contacts_Per_Hour : constant := 30.0;  --  once per two real seconds at normal speed
    Arrive_Days : constant := 3.0;    --  every so often two deer wander in to join a herd under Full_Herd
    Full_Herd   : constant := 5;
 
@@ -151,14 +158,37 @@ package Castle.Herds is
    procedure Set_Ground (Within : Castle.Nav.Region);
    --  The ground the herds' ways may be looked for on: the colony's own
    --  (Castle.Colony.Set_Ground_Stacks), told at every step.  The herds as
-   --  they were plan on all of it; fleeing together they keep besides to
-   --  the ground within Dry_Reach_M of the stake, which is inside it.
+   --  given an independent home plan on all of it. Legacy groups fleeing
+   --  together keep within Dry_Reach_M of the stake.
 
-   procedure Reset;   --  no herds at all
+   --  The colony supplies only frames already going up. Bound encloses
+   --  the frame in metres about Centre, or is zero for an open lot.
+   --  Ask Drawn_On for the actual walls, including turns and cut corners.
+   --  The list starts at 1 and is indexed like Drawn_On. Rebuilt on load.
+   type Frame is record
+      Centre : Vec3 := (0.0, 0.0, 0.0);
+      Bound  : Float := 0.0;
+   end record;
+   type Frames is array (Positive range <>) of Frame;
+   type Frame_Test is access function (K : Positive; X, Y, Margin : Float) return Boolean;
+   Wall_Clearance_M : constant := Castle.Deer.Head_Reach_M;
+   procedure Set_Frames (List : Frames; Drawn_On : not null Frame_Test)
+     with Pre => List'First = 1 and List'Length <= Castle.Nav.Max_Drawn;
+   function In_Building (X, Y : Float) return Boolean;
+   --  The same bounds for a grazing family before contact and a running deer.
+
+   procedure Open_World (W : Castle.Maps.World; Enabled : Boolean := True);
+   --  Survey once, independently of streamed terrain and the settlement.
+   --  Modes travel with settlements in saves. Enabled selects fresh games.
+   function World_Deer return Boolean;
+   function In_Contact (Id : Castle.Deer_Habitat.Site_Id) return Boolean;
+   function Home_Of (H : Positive) return Natural;  --  0 for an older herd
+
+   procedure Reset;   --  forget encounters, keep the host's map
 
    procedure Found (Stake : Vec3; Seed : Castle.Hash.U64);
-   --  A colony was founded at Stake: herds are placed round it on the next
-   --  Step (when its ground is in), on walkable ground 30 to 55 m off.
+   --  Mark the beginning of the village hunt. Contact resumes on the first
+   --  step with ground. In legacy settlements this places the original pair.
 
    procedure Step (Dt : Float; Hours : Long_Float; Near : People);
    --  One step of the colony's clock.  Near: everyone who might startle
@@ -187,12 +217,14 @@ package Castle.Herds is
    function Alive (K : Positive) return Boolean;
    function Herd_Of (K : Positive) return Natural;
    function Class_Of (K : Positive) return Castle.Deer.Class;
+   function Breeding_Doe (K : Positive) return Boolean;   --  alive and old enough to breed
    function Where (K : Positive; Blend : Float := 1.0) return Vec3;
    --  The ground point under it; Blend: how far from the last step to this
    --  (Castle.Colony.Blend), to draw between steps.
    function Doing (K : Positive) return Castle.Deer.Standing_Mode;   --  when it stands
    function In_Panic (K : Positive) return Boolean;
    function Seed_Of (K : Positive) return Castle.Hash.U64;
+   function Facing (K : Positive) return Float;
 
    ------------------------------------------------------- saves
 

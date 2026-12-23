@@ -4,7 +4,9 @@ function Go_Eat (I : Positive) return Boolean is
    Desperate : constant Boolean := M.Fed < Very_Hungry and then (Failed (M, Fend_Id) or else Winter_Now);
    --  (what the winter store holds and what the cook keeps for the pot are
    --  left alone, but not by the starving with nothing to gather)
-   function Limit (K : Item_Kind) return Natural is (if Desperate then Free_Stock (K) else Raw_Free (K));
+   Limit : constant Per_Kind := Food_Stores.Ready_To_Eat (Desperate);
+   --  (Set_Rely_Food: a stockyard's places are not its to eat from; what lies there is brought to it)
+   Yard_Shut : constant Boolean := not Desperate and then Give_Shut (I, For_Meal);
 begin
    for K of Raw_Order loop
       for Attempt in 1 .. 3 loop
@@ -17,6 +19,7 @@ begin
             for C in 1 .. N_Cells loop
                if Cells (C).Kind = K and then Cells (C).Count > Cells (C).Outgoing
                  and then not Failed (M, Cell_Base + C)
+                 and then not (Yard_Shut and then Cells (C).Zone in 1 .. N_Zones and then Zones (Cells (C).Zone).Yard)
                then
                   declare
                      D : constant Float :=   --  (from an overflow place first)
@@ -30,7 +33,7 @@ begin
                end if;
             end loop;
             exit when Best = 0;
-            if Route_To (M, Cells (Best).Centre, 0.6) then
+            if Route_From_Site (M, Cells (Best).Centre, 0.6) then
                declare
                   C   : Cell renames Cells (Best);
                   Per : constant Positive := Raw_Food (K);
@@ -43,6 +46,7 @@ begin
                   C.Outgoing := C.Outgoing + N;
                end;
                M.State := To_Eat;
+               Note_Take (I, Best, Eat_Use);
                return True;
             end if;
             Remember_Failure (M, Cell_Base + Best);

@@ -150,10 +150,14 @@ package Castle.Flora is
       X0, Y0 : Integer;
       G      : in out Stack_Grid;
       Top    : in out Integer;
-      Clear  : access function (Bx, By : Integer) return Boolean := null);
+      Forest : out Boolean;
+      Clear  : access function (Bx, By : Integer) return Boolean := null;
+      Grow   : access function (Bx, By, Bz : Integer) return Boolean := null);
    --  Top is raised to the highest block row any feature wrote.
    --  Writes every feature block that falls inside the stack whose block
    --  origin is (X0, Y0).  Features whose root satisfies Clear are left out
    --  (felled for a zone; in the game, felled trees will be edits instead).
+   --  Forest marks stacks in reach of a non-apple tree. Only the mesh
+   --  pass supplies Grow, tested once at the trunk for all its parts.
 
 end Castle.Flora;

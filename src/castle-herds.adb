@@ -3,9 +3,13 @@ with Ada.Numerics.Elementary_Functions; use Ada.Numerics.Elementary_Functions;
 with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
 with Castle.Climate;
+with Castle.Deer_Ranges;
+with Castle.Dims;
 
 package body Castle.Herds is
 
+   package Ranges renames Castle.Deer_Ranges;
+   package Habitat renames Castle.Deer_Habitat;
    use Interfaces;
    use Castle.Hash;
    use type Castle.Nav.Outcome;
@@ -27,6 +31,7 @@ package body Castle.Herds is
    type Herd_Mode is (Grazing, Moving, Fleeing);
 
    type Herd_Rec is record
+      Home      : Natural := 0;  --  stable sector ID, including after the loss of a deer
       Used      : Boolean := False;
       Node      : Vec3 := (0.0, 0.0, 0.0);
       Mode      : Herd_Mode := Grazing;
@@ -66,6 +71,8 @@ package body Castle.Herds is
 
    Old_Way   : Boolean := False;         --  Set_Scatter: the herds as they were
    Pending   : Boolean := False;
+   Fresh_World, Wild : Boolean := False;
+   Taken : array (Habitat.Site_Id) of Boolean := [others => False];
    Stake_At  : Vec3 := (0.0, 0.0, 0.0);
    Base_Seed : U64 := 1;
    Now       : Long_Float := 0.0;
@@ -80,6 +87,12 @@ package body Castle.Herds is
 
    ------------------------------------------------------------------ the ground
 
+   package Shelter is
+      procedure Forget;
+      procedure Keep_Clear (List : Frames; Drawn_On : not null Frame_Test);
+      function Blocked (X, Y : Float) return Boolean;
+   end Shelter;
+
    --  The floor at (X, Y) a deer at height Z could step onto: up at most a
    --  step, down at most a metre, walkable (not deep water, not a roof);
    --  the nearest such, metres, or -1.
@@ -89,6 +102,9 @@ package body Castle.Herds is
       Zr   : constant Integer := Integer (Float'Floor (Z * 4.0 + 0.5));
       Best : Integer := Integer'Last;
    begin
+      if Shelter.Blocked (X, Y) then
+         return -1.0;
+      end if;
       Castle.Nav.Floors_At (Integer (Float'Floor (X / Castle.Nav.Cell_M)), Integer (Float'Floor (Y / Castle.Nav.Cell_M)),
                             N, F);
       for I in 1 .. N loop
@@ -136,6 +152,9 @@ package body Castle.Herds is
       N : Natural;
       F : Castle.Nav.Floor_List;
    begin
+      if Shelter.Blocked (X, Y) then
+         return False;
+      end if;
       Castle.Nav.Floors_At (Integer (Float'Floor (X / Castle.Nav.Cell_M)), Integer (Float'Floor (Y / Castle.Nav.Cell_M)),
                             N, F);
       for I in 1 .. N loop
@@ -146,8 +165,27 @@ package body Castle.Herds is
       return False;
    end Dry_Spot;
 
+   --  Keep physical steps on the same ground as route planning. Never let
+   --  extra stacks under the camera make an otherwise impossible escape.
+   function Known (P : Vec3) return Boolean is
+      SX : constant Integer := Integer (Float'Floor (P.X / 8.0));
+      SY : constant Integer := Integer (Float'Floor (P.Y / 8.0));
+   begin
+      return P.X >= 0.0 and then P.Y >= 0.0
+        and then P.X < Float (Castle.Dims.Size_M) and then P.Y < Float (Castle.Dims.Size_M)
+        and then (Ground.Stacks = 0 or else
+                  (SX - Ground.SX) ** 2 + (SY - Ground.SY) ** 2 <= Ground.Stacks ** 2)
+        and then (Ground.R <= 0.0 or else (P.X - Ground.X) ** 2 + (P.Y - Ground.Y) ** 2 <= Ground.R ** 2);
+   end Known;
+
    function In_Range (P : Vec3; Inner : Float := 0.0) return Boolean is
-     (Flat_Dist (P, Stake_At) <= Range_M and then Flat_Dist (P, Stake_At) >= Inner);
+     (if Wild then Known (P)
+      else Flat_Dist (P, Stake_At) <= Range_M and then Flat_Dist (P, Stake_At) >= Inner);
+
+   --  For the new herds the known-ground check already preceded the floor lookup.
+   function May_Step (P, Q : Vec3) return Boolean is
+     (Wild or else (In_Range (Q) and then
+        (Flat_Dist (Q, Stake_At) >= Near_Stake_M - 10.0 or else Flat_Dist (Q, Stake_At) >= Flat_Dist (P, Stake_At))));
 
    --  A step of up to Len along Dir, turning aside up to 90 degrees round
    --  what is in the way; False if no way on was found.
@@ -161,14 +199,9 @@ package body Castle.Herds is
          declare
             V : constant Vec3 := Turned (Dir, A);
             Q : constant Vec3 := (D.Pos.X + V.X * Len, D.Pos.Y + V.Y * Len, D.Pos.Z);
-            Z : constant Float := Floor_Near (Q.X, Q.Y, D.Pos.Z);
+            Z : constant Float := (if Wild and then not Known (Q) then -1.0 else Floor_Near (Q.X, Q.Y, D.Pos.Z));
          begin
-            --  in reach of the stake, and no nearer the colony than Near_Stake_M - 10
-            --  (or at least no nearer than it was)
-            if Z >= 0.0 and then In_Range (Q)
-              and then (Flat_Dist (Q, Stake_At) >= Near_Stake_M - 10.0
-                        or else Flat_Dist (Q, Stake_At) >= Flat_Dist (D.Pos, Stake_At))
-            then
+            if Z >= 0.0 and then May_Step (D.Pos, Q) then
                D.Pos := (Q.X, Q.Y, Z);
                return True;
             end if;
@@ -203,12 +236,10 @@ package body Castle.Herds is
          declare
             V : constant Vec3 := Turned (Dir, S * T);
             Q : constant Vec3 := (D.Pos.X + V.X * Len, D.Pos.Y + V.Y * Len, D.Pos.Z);
-            Z : constant Float := Floor_Near (Q.X, Q.Y, D.Pos.Z, Deep);
+            Z : constant Float := (if Wild and then not Known (Q) then -1.0
+                                   else Floor_Near (Q.X, Q.Y, D.Pos.Z, Deep));
          begin
-            if Z >= 0.0 and then In_Range (Q)
-              and then (Flat_Dist (Q, Stake_At) >= Near_Stake_M - 10.0
-                        or else Flat_Dist (Q, Stake_At) >= Flat_Dist (D.Pos, Stake_At))
-            then
+            if Z >= 0.0 and then May_Step (D.Pos, Q) then
                D.Pos := (Q.X, Q.Y, Z);
                D.Dir := V;
                return True;
@@ -239,7 +270,7 @@ package body Castle.Herds is
    --  From P, stepping as a deer steps (Floor_Near: up a step, down a metre, into no more than
    --  Wade rows of water), ground Leave_M off can be got to: a flood over the walking map's
    --  cells within that of P, a cell taken at the first floor it is reached on.
-   function Can_Leave (P : Vec3; Wade : Natural) return Boolean is
+   function Can_Leave (P : Vec3; Wade : Natural; Held : Boolean := False) return Boolean is
       Cm  : constant Float := Castle.Nav.Cell_M;
       Cx0 : constant Integer := Integer (Float'Floor (P.X / Cm));
       Cy0 : constant Integer := Integer (Float'Floor (P.Y / Cm));
@@ -280,9 +311,10 @@ package body Castle.Herds is
                begin
                   if Ni in -R .. R and then Nj in -R .. R and then Seen (Ni + R, Nj + R) = Unseen then
                      declare
+                        Q : constant Vec3 := ((Float (Cx0 + Ni) + 0.5) * Cm,
+                                              (Float (Cy0 + Nj) + 0.5) * Cm, Seen (C.I + R, C.J + R));
                         Z : constant Float :=
-                          Floor_Near ((Float (Cx0 + Ni) + 0.5) * Cm, (Float (Cy0 + Nj) + 0.5) * Cm,
-                                      Seen (C.I + R, C.J + R), Wade);
+                          (if (Wild or Held) and then not Known (Q) then -1.0 else Floor_Near (Q.X, Q.Y, Q.Z, Wade));
                      begin
                         if Z >= 0.0 then
                            Seen (Ni + R, Nj + R) := Z;
@@ -301,10 +333,42 @@ package body Castle.Herds is
    function Can_Walk_Off (P : Vec3) return Boolean is
      (Can_Leave (P, (if Old_Way then Castle.Nav.Wade_B else Deer_Wade_B)));
 
+   --  A trail cut by building work is no longer a way for stragglers.
+   procedure Break_Trail (H : in out Herd_Rec) is
+   begin
+      H.Mode := Grazing;
+      H.Timer := 20.0;
+      H.Leg := 1;
+      H.Along := 0.0;
+      H.Route.N := 0;
+   end Break_Trail;
+
+   package body Shelter is separate;
+   procedure Set_Frames (List : Frames; Drawn_On : not null Frame_Test) renames Shelter.Keep_Clear;
+   function In_Building (X, Y : Float) return Boolean renames Shelter.Blocked;
+
    ------------------------------------------------------------------ herds
+
+   function World_Deer return Boolean is (Wild);
+   function Home_Of (H : Positive) return Natural is (Herds (H).Home);
+   function In_Contact (Id : Habitat.Site_Id) return Boolean is (Taken (Id));
+
+   procedure Open_World (W : Castle.Maps.World; Enabled : Boolean := True) is
+   begin
+      Ranges.Prepare (W);
+      Fresh_World := Enabled;
+      Reset;
+   end Open_World;
 
    procedure Reset is
    begin
+      Shelter.Forget;
+      Wild := Fresh_World;
+      if Wild then
+         Base_Seed := Ranges.World_Seed;
+         Stake_At := (0.0, 0.0, 0.0);
+      end if;
+      Taken := [others => False];
       N_Herds := 0;
       N_Deer := 0;
       Pending := False;
@@ -320,9 +384,12 @@ package body Castle.Herds is
 
    procedure Found (Stake : Vec3; Seed : U64) is
    begin
-      Reset;
+      if not Wild then
+         Reset;
+         Wild := False;
+      end if;
       Stake_At := Stake;
-      Base_Seed := Seed;
+      Base_Seed := (if Wild then Ranges.World_Seed else Seed);
       Pending := True;
    end Found;
 
@@ -340,7 +407,9 @@ package body Castle.Herds is
    end New_Spot;
 
    --  A deer born into herd H at P (game hours: its birth).
-   procedure Add_Deer (H : Positive; P : Vec3; Male : Boolean; Born : Long_Float; Seed : U64) is
+   procedure Add_Deer (H : Positive; P : Vec3; Male : Boolean; Born : Long_Float; Seed : U64;
+                       Browsing : Boolean := False; Direction : Float := 0.0;
+                       Activity : Castle.Deer.Standing_Mode := Castle.Deer.Graze) is
       Slot : Natural := 0;
    begin
       for K in 1 .. N_Deer loop
@@ -360,6 +429,11 @@ package body Castle.Herds is
                       Seed => Seed, others => <>);
       New_Spot (Deer (Slot), Fawn => Float (Now - Born) < Hours_A_Year);
       Deer (Slot).Act_T := 2.0 + 6.0 * Rnd (Deer (Slot));
+      if Browsing then
+         Deer (Slot).Dir := (Cos (Direction), Sin (Direction), 0.0);
+         Deer (Slot).Act := Activity;
+         Deer (Slot).Spot := (P.X - Herds (H).Node.X, P.Y - Herds (H).Node.Y, 0.0);
+      end if;
    end Add_Deer;
 
    function In_Herd (H : Positive) return Natural is
@@ -372,6 +446,8 @@ package body Castle.Herds is
       end loop;
       return N;
    end In_Herd;
+
+   procedure Meet (Near : People; Opening : Boolean) is separate;
 
    --  The herds, round the stake, once its ground is in.
    procedure Place_Herds is
@@ -392,6 +468,7 @@ package body Castle.Herds is
                   Z : constant Float := Castle.Nav.Surface_Z (P.X, P.Y);
                begin
                   if Z >= 0.0 and then In_Range (P, Near_Stake_M)
+                    and then not Shelter.Blocked (P.X, P.Y)
                     and then (Old_Way or else Dry_Spot (P.X, P.Y, Deer_Wade_B))
                     --  (and a deer can walk off it: not a tree's top, a tall boulder, a pen)
                     and then (not Walk_Off_On
@@ -432,9 +509,10 @@ package body Castle.Herds is
       --  (water blocks it: a place that cannot be got to that dry, on the
       --  ground within Dry_Reach_M of the stake, is not made for at all)
       R : Castle.Nav.Route :=
-        (if Old_Way then Castle.Nav.Plan (H.Node, T, Within => Ground)
-         else Castle.Nav.Plan (H.Node, T, Budget => Herd_Budget, Wade => Wade,
-                               Within => Castle.Nav.Within_M (Stake_At.X, Stake_At.Y, Dry_Reach_M), Refuse => True));
+        (if Old_Way then Castle.Nav.Plan_Unpulled (H.Node, T, Within => Ground)
+         else Castle.Nav.Plan_Unpulled (H.Node, T, Budget => Herd_Budget, Wade => Wade,
+                               Within => (if Wild then Ground else Castle.Nav.Within_M (Stake_At.X, Stake_At.Y, Dry_Reach_M)),
+                               Refuse => True));
    begin
       --  the node never stops in water: a way that ends in it (one that
       --  falls short of where it was going) is cut back to its last dry turn
@@ -627,7 +705,11 @@ package body Castle.Herds is
                      R : constant Float := 15.0 + 15.0 * Rnd (H);
                      T : constant Vec3 := (H.Node.X + R * Cos (A), H.Node.Y + R * Sin (A), H.Node.Z);
                   begin
-                     if In_Range (T, Near_Stake_M) and then Castle.Nav.Surface_Z (T.X, T.Y) >= 0.0
+                     if In_Range (T, Near_Stake_M)
+                       and then (not Wild or else Flat_Dist (T, Ranges.Centre (H.Home)) <= Feed_M
+                                 or else Flat_Dist (T, Ranges.Centre (H.Home))
+                                   < Flat_Dist (H.Node, Ranges.Centre (H.Home)))
+                       and then Castle.Nav.Surface_Z (T.X, T.Y) >= 0.0
                        and then (Old_Way or else Dry_Spot (T.X, T.Y, Deer_Wade_B))
                        and then Go (H, T, 0.8, Deer_Wade_B)
                      then
@@ -641,6 +723,7 @@ package body Castle.Herds is
             declare
                R    : Castle.Nav.Route renames H.Route;
                Move : Float := H.Pace * Dt;
+               Was  : constant Vec3 := H.Node;
             begin
                while Move > 0.0 and then H.Leg < R.N loop
                   declare
@@ -675,6 +758,12 @@ package body Castle.Herds is
                   begin
                      H.Node := P0 + (P1 - P0) * T;
                   end;
+               end if;
+               --  Even an older stored trail or an open human doorway
+               --  cannot lead the herd into a house. Graze outside.
+               if Shelter.Blocked (H.Node.X, H.Node.Y) then
+                  H.Node := Was;
+                  Break_Trail (H);
                end if;
             end;
       end case;
@@ -963,7 +1052,12 @@ package body Castle.Herds is
       Was   : constant Long_Float := Now;
    begin
       Now := Hours;
-      if Pending then
+      if Wild then
+         if Pending or else Long_Float'Floor (Was * Contacts_Per_Hour) /= Long_Float'Floor (Now * Contacts_Per_Hour) then
+            Meet (Near, Pending);
+         end if;
+         Pending := False;
+      elsif Pending then
          Pending := False;
          Place_Herds;
       elsif Was > 0.0 and then Long_Float'Floor (Was / Every) /= Long_Float'Floor (Now / Every) then
@@ -1042,22 +1136,21 @@ package body Castle.Herds is
    function Alive (K : Positive) return Boolean is (Deer (K).Alive);
    function Herd_Of (K : Positive) return Natural is (Deer (K).Herd);
    function Class_Of (K : Positive) return Castle.Deer.Class is
-      Age : constant Float := Float (Now - Deer (K).Born) / Hours_A_Year;
-   begin
-      return (if Age < 1.0 then Castle.Deer.Fawn
-              elsif not Deer (K).Male then Castle.Deer.Doe
-              elsif Age < 2.0 then Castle.Deer.Young_Stag else Castle.Deer.Stag);
-   end Class_Of;
+     (Ranges.Class_At (Deer (K).Male, Deer (K).Born, Now));
+   function Breeding_Doe (K : Positive) return Boolean is
+     (K <= N_Deer and then Adult_Female (Deer (K)));
    function Where (K : Positive; Blend : Float := 1.0) return Vec3 is
      (Deer (K).Prev + (Deer (K).Pos - Deer (K).Prev) * Blend);
    function Doing (K : Positive) return Castle.Deer.Standing_Mode is
      (if Deer (K).Panic > 0.0 then Castle.Deer.Alert else Deer (K).Act);
    function In_Panic (K : Positive) return Boolean is (Deer (K).Panic > 0.0);
    function Seed_Of (K : Positive) return U64 is (Deer (K).Seed);
+   function Facing (K : Positive) return Float is (if Wild then Heading_Of (Deer (K).Dir, 0.0) else 0.0);
 
    ------------------------------------------------------------------ saves
 
-   Save_Version : constant := 2;   --  2: whether the herds scatter as they were; each deer's start
+   Legacy_Version : constant := 2;   --  scattering and individual startle delays
+   Save_Version   : constant := 3;   --  retain which original clearings have joined the simulation
 
    function F32_Bits is new Ada.Unchecked_Conversion (Float, Unsigned_32);
    function Bits_F32 is new Ada.Unchecked_Conversion (Unsigned_32, Float);
@@ -1100,7 +1193,7 @@ package body Castle.Herds is
          Put ((if V then 1 else 0), 1);
       end Put_B;
    begin
-      Put (Save_Version, 1);
+      Put ((if Wild then Save_Version else Legacy_Version), 1);
       Put_B (Pending);
       Put_V (Stake_At);
       Put (Base_Seed, 8);
@@ -1154,6 +1247,11 @@ package body Castle.Herds is
       for K in 1 .. N_Deer loop
          Put_F (Deer (K).Startle);
       end loop;
+      if Wild then
+         for Hi in 1 .. N_Herds loop
+            Put (Unsigned_64 (Herds (Hi).Home), 2);
+         end loop;
+      end if;
       declare
          Result : constant Bytes := Buf (0 .. Size - 1);
       begin
@@ -1195,11 +1293,18 @@ package body Castle.Herds is
       if Version not in 1 .. Save_Version then
          return;
       end if;
+      Wild := Version >= 3;
       Pending := Get_B;
       Stake_At := Get_V;
       Base_Seed := Get (8);
+      if Wild and then (not Ranges.Ready or else Ranges.World_Seed /= Base_Seed) then
+         raise Bad_Save;
+      end if;
       Now := Bits_F64 (Get (8));
       N_Herds := Natural (Get (1));
+      if N_Herds > Max_Herds then
+         raise Bad_Save;
+      end if;
       for Hi in 1 .. N_Herds loop
          declare
             H : Herd_Rec renames Herds (Hi);
@@ -1207,14 +1312,37 @@ package body Castle.Herds is
             H := (others => <>);
             H.Used := Get_B;
             H.Node := Get_V;
-            H.Mode := Herd_Mode'Val (Get (1));
+            declare
+               Code : constant Natural := Natural (Get (1));
+            begin
+               if Code > Herd_Mode'Pos (Herd_Mode'Last) then
+                  raise Bad_Save;
+               end if;
+               H.Mode := Herd_Mode'Val (Code);
+            end;
             H.Timer := Get_F;
             H.Route.N := Natural (Get (2));
+            if H.Route.N > H.Route.Pts'Length then
+               raise Bad_Save;
+            end if;
             for P in 1 .. H.Route.N loop
                H.Route.Pts (P).P := Get_V;
                H.Route.Pts (P).D := Get_F;
             end loop;
-            H.Leg := Positive (Get (2));
+            declare
+               Leg : constant Natural := Natural (Get (2));
+            begin
+               if Leg = 0 then
+                  raise Bad_Save;
+               end if;
+               H.Leg := Leg;
+            end;
+            --  The old scatter rule clears a finished route and retains its last leg.
+            if (H.Route.N > 0 and then H.Leg > H.Route.N)
+              or else (H.Mode /= Grazing and then H.Route.N < 2)
+            then
+               raise Bad_Save;
+            end if;
             H.Along := Get_F;
             H.Pace := Get_F;
             H.Bred_Year := Integer (Get (4)) - 1;
@@ -1224,19 +1352,32 @@ package body Castle.Herds is
          end;
       end loop;
       N_Deer := Natural (Get (1));
+      if N_Deer > Max_Deer then
+         raise Bad_Save;
+      end if;
       for K in 1 .. N_Deer loop
          declare
             D : Deer_Rec renames Deer (K);
          begin
             D.Alive := Get_B;
             D.Herd := Natural (Get (1));
+            if D.Herd not in 1 .. N_Herds then
+               raise Bad_Save;
+            end if;
             D.Male := Get_B;
             D.Born := Bits_F64 (Get (8));
             D.Pos := Get_V;
             D.Prev := Get_V;
             D.Spot := Get_V;
             D.Spot_T := Get_F;
-            D.Act := Castle.Deer.Standing_Mode'Val (Get (1));
+            declare
+               Code : constant Natural := Natural (Get (1));
+            begin
+               if Code > Castle.Deer.Standing_Mode'Pos (Castle.Deer.Standing_Mode'Last) then
+                  raise Bad_Save;
+               end if;
+               D.Act := Castle.Deer.Standing_Mode'Val (Code);
+            end;
             D.Act_T := Get_F;
             D.Panic := Get_F;
             D.Dir := Get_V;
@@ -1258,6 +1399,21 @@ package body Castle.Herds is
          Old_Way := False;
          for K in 1 .. N_Deer loop
             Deer (K).Startle := 0.0;
+         end loop;
+      end if;
+      if Wild then
+         for Hi in 1 .. N_Herds loop
+            declare
+               Id : constant Natural := Natural (Get (2));
+            begin
+               if Id not in Habitat.Site_Id or else Taken (Id) or else not Ranges.Occupied (Id)
+                 or else not Herds (Hi).Used or else Ranges.Family (Id) /= Herds (Hi).Seed
+               then
+                  raise Bad_Save;
+               end if;
+               Taken (Id) := True;
+               Herds (Hi).Home := Id;
+            end;
          end loop;
       end if;
       if Pos /= B'Last + 1 then

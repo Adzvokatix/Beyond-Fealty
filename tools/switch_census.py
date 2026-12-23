@@ -28,6 +28,8 @@ import glob
 import re
 import sys
 
+from gate import task_list
+
 md = "--md" in sys.argv
 
 
@@ -134,11 +136,19 @@ script = {k: read(f"tools/{v}") for k, v in
           (("stress", "stress.sh"), ("yard", "stockyard_sites.sh"), ("turned", "turned_streets.sh"), ("square", "square_sites.sh"))}
 
 
+# The named columns predate the workshop and arrival scenarios. Scan
+# the other shell checks for options when reporting gaps in coverage.
+gate_scripts = {t.command[0] for t in task_list().values() if t.command and t.command[0].endswith(".sh")}
+gate_options = {opt for path in gate_scripts for line in read(path).splitlines()
+                if not line.lstrip().startswith("#") for opt in re.findall(r"--[a-z][a-z0-9-]*", line)}
+
+
 def says(text, opt):
     return re.search(r"(?<![A-Za-z0-9-])" + re.escape(opt) + r"(?![A-Za-z0-9-])", text) is not None
 
 
-check = nocomment(read("tools/colony_check.adb"))
+check_units = ["tools/colony_check.adb", *sorted(glob.glob("tools/colony_check-*.adb"))]
+check = nocomment("\n".join(read(p) for p in check_units))
 m = re.search(r"procedure Reset is\s+begin(.*?)end Reset;", check, re.S)
 reset = m.group(1) if m else ""
 
@@ -216,14 +226,14 @@ say(f"On by default, and no reference run says its option: each log is run with 
 
 def other_way_run(r):
     """Is the value that is not the default run by anything in the gate?"""
-    if r["n_ref"] or any(r["in_script"].values()):
+    if r["n_ref"] or any(r["in_script"].values()) or gate_options.intersection(r["off_opts"]):
         return True
     other = "False" if r["default"] == "on" else "True"
     return (r["n_false"] if other == "False" else r["n_true"]) > 0 or r["n_var"] > 0
 
 
 unproved = [r for r in rows if r["default"] in ("on", "off") and not other_way_run(r)]
-say(f"The other way (the value that is not the default) is run by nothing in the gate ({len(unproved)}):",
+say(f"Alternate settings absent from the scanned scripts and colony_check ({len(unproved)})",
     [f"{r['name']} ({'no option' if not r['off_opts'] else ' '.join(r['off_opts'])})" for r in unproved])
 no_opt = [r for r in rows if not r["opts"]]
 say(f"No option reaches it ({len(no_opt)}):", [r["name"] for r in no_opt])

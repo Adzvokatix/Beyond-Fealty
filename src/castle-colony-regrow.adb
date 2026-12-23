@@ -42,6 +42,9 @@ begin
             --  (not where a house has been begun since: in its doorway, say)
             if Mat (X, Y, Z) = Air and then Mat (X, Y, Z - 1) in Grass | Dirt
               and then not (N_Houses > 0 and then In_A_House (X, Y, Z))
+              and then (for all R of Zones (1 .. N_Zones) =>
+                          (for all S of R.Fields.Strips (1 .. Agr.Limit (R.Fields)) => S.Bed.Turned = 0
+                            or else not Agr.Inside (S, (Center_M (X), Center_M (Y), 0.0))))
             then
                Write_Src (X, Y, Z, (Mat => Wild_Vegetables, State => 0));
                if CX in Sources'Range (1) and then CY in Sources'Range (2) then

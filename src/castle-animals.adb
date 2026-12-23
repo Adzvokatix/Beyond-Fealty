@@ -1,7 +1,6 @@
 with Ada.Numerics;
 with Ada.Numerics.Elementary_Functions; use Ada.Numerics.Elementary_Functions;
 with Castle.Bodies;
-with Castle.Poses;
 with Castle.Figures;
 with Castle.Serfs;
 with Castle.Nav;
@@ -37,6 +36,12 @@ package body Castle.Animals is
                 Stride => 1.5, Lift => 0.14),
       Bound => (Duty => 0.25, Offset => [Hind_L => 0.0, Hind_R => 0.06, Fore_L => 0.48, Fore_R => 0.56],
                 Stride => 3.0, Lift => 0.22)];
+   --  The horse has a longer body than its leg reach alone would
+   --  suggest. Leave room for a longer swing between hoof plants. The
+   --  walk retains the four beats, with two or three hooves bearing.
+   Horse_Walk : constant Gait_Spec :=
+     (Duty => 0.63, Offset => Specs (Walk).Offset, Stride => 0.76, Lift => 0.058);
+
    --  The stance a leg covers (Duty x Stride) has to fit its reach: a
    --  standing deer's legs are nearly straight, so a moving one carries its
    --  body a little lower, as low as its planted hooves need (see Animate).
@@ -51,6 +56,7 @@ package body Castle.Animals is
    type Hoof_State is record
       Pos      : Vec3 := (0.0, 0.0, 0.0);  --  the ground point under it, planted or in the air
       Swinging : Boolean := False;
+      On_Beat  : Boolean := False;   --  swing with the progress of the walking horse
       From, To : Vec3 := (0.0, 0.0, 0.0);
       T, Dur   : Float := 0.0;
       Lift     : Float := 0.1;
@@ -61,11 +67,15 @@ package body Castle.Animals is
    type Animal is record
       Used    : Boolean := False;
       C       : Class := Doe;
+      Horse   : Boolean := False;              --  a horse (Castle.Horses), in coat
+      Harnessed : Boolean := False;           --  draw the collar and shaft band
+      Coat    : Castle.Horses.Coat := Castle.Horses.Bay;
       D       : Dims;
       Seed    : U64 := 0;
       Winter  : Boolean := False;
       Target  : Vec3 := (0.0, 0.0, 0.0);
       M       : Mode := Idle;
+      Face    : Vec3 := (0.0, 0.0, 0.0);
       Root    : S3.Filter;
       Heading : S1.Filter;
       Neck    : S1.Filter;
@@ -122,6 +132,42 @@ package body Castle.Animals is
 
    function Look (C : Class; Winter : Boolean) return Natural is (Natural (Look_Of (C, Winter)));
 
+   --  One haltered horse per coat and season, one set of cart tack
+   --  for the whole herd. The hitch can change between two paused frames.
+   Harness_Look : Natural := 0;
+   Horse_Looks : array (Castle.Horses.Coat, Boolean) of Natural := [others => [others => 0]];
+
+   function Look_Of (A : Animal) return Castle.Figures.Look_Id is
+   begin
+      if not A.Horse then
+         return Look_Of (A.C, A.Winter);
+      end if;
+      if Horse_Looks (A.Coat, A.Winter) = 0 then
+         declare
+            R    : Castle.Bodies.Rig;
+            Skin : Castle.Bodies.Skin_Pixels;
+         begin
+            Castle.Horses.Build (A.Coat, A.Winter, R, Skin, Harnessed => False);
+            Horse_Looks (A.Coat, A.Winter) := Castle.Figures.New_Look (R, Skin);
+         end;
+      end if;
+      return Horse_Looks (A.Coat, A.Winter);
+   end Look_Of;
+
+   function Harness return Castle.Figures.Look_Id is
+   begin
+      if Harness_Look = 0 then
+         declare
+            R    : Castle.Bodies.Rig;
+            Skin : Castle.Bodies.Skin_Pixels;
+         begin
+            Castle.Horses.Build_Harness (R, Skin);
+            Harness_Look := Castle.Figures.New_Look (R, Skin);
+         end;
+      end if;
+      return Harness_Look;
+   end Harness;
+
    function Hash01 (A : Animal; K, J : Integer) return Float is (Unit (Hash_2 (Derive (A.Seed, 77), K, J)));
 
    --  Where hoof L stands at rest under a body whose middle is at Mid,
@@ -138,14 +184,22 @@ package body Castle.Animals is
 
    ------------------------------------------------------------------ spawning
 
-   function Spawn (C : Class; Where : Vec3; Facing : Float; Seed : U64; Winter : Boolean) return Natural is
+   procedure Animate (A : in out Animal; Dt : Float);
+
+   function Start (C : Class; Where : Vec3; Facing : Float; Seed : U64; Winter : Boolean) return Natural is
+      K : Positive := 1;
    begin
-      if N = Max_Animals then
+      --  A pan across several valleys may retire hundreds of pictures.
+      --  Reuse the first free slot without renumbering any live animal.
+      while K <= N and then Herd (K).Used loop
+         K := K + 1;
+      end loop;
+      if K > Max_Animals then
          return 0;
       end if;
-      N := N + 1;
+      N := Natural'Max (N, K);
       declare
-         A  : Animal renames Herd (N);
+         A  : Animal renames Herd (K);
          Gz : constant Float := Ground (Where);
          Fw : constant Vec3 := (Cos (Facing), Sin (Facing), 0.0);
       begin
@@ -167,19 +221,63 @@ package body Castle.Animals is
             A.H (L).Pos := Rest (A, A.Target, Fw, L);
          end loop;
       end;
-      declare
-         Dummy : constant Castle.Figures.Look_Id := Look_Of (C, Winter);   --  made now, not mid-frame
-      begin
-         null;
-      end;
-      return N;
+      return K;
+   end Start;
+
+   --  Paused loads submit the animal and attach the shafts and lead
+   --  before the first update. Pose it once with the final dimensions.
+   procedure Stand_Still (A : in out Animal) is
+      Dummy : constant Castle.Figures.Look_Id := Look_Of (A);
+   begin
+      Animate (A, 0.0);
+   end Stand_Still;
+
+   function Spawn (C : Class; Where : Vec3; Facing : Float; Seed : U64; Winter : Boolean) return Natural is
+      K : constant Natural := Start (C, Where, Facing, Seed, Winter);
+   begin
+      if K > 0 then
+         Stand_Still (Herd (K));
+      end if;
+      return K;
    end Spawn;
 
-   procedure Drive (I : Positive; Where : Vec3; M : Mode) is
+   function Spawn_Horse (C : Castle.Horses.Coat; Where : Vec3; Facing : Float; Seed : U64; Winter : Boolean;
+                         Harnessed : Boolean := True)
+                         return Natural
+   is
+      K : constant Natural := Start (Doe, Where, Facing, Seed, Winter);
+   begin
+      if K > 0 then
+         declare
+            A  : Animal renames Herd (K);
+            Fw : constant Vec3 := (Cos (Facing), Sin (Facing), 0.0);
+         begin
+            A.Horse := True;
+            A.Harnessed := Harnessed;
+            A.Coat := C;
+            A.D := Castle.Horses.Dims;
+            A.Lively := 0.85 + 0.1 * Hash01 (A, 1, 0);
+            --  (a horse follows where it is led more closely than a deer its herd: a cart is drawn behind it)
+            A.Root := S3.Make ((2.2, 0.95, 0.3), Flat (A.Target));
+            A.Heading := S1.Make ((1.0, 1.0, 0.0), Facing);
+            A.Neck := S1.Make ((0.9, 0.9, 0.0), 0.75);
+            for L in Leg loop
+               A.H (L).Pos := Rest (A, A.Target, Fw, L);
+            end loop;
+            Stand_Still (A);
+         end;
+      end if;
+      return K;
+   end Spawn_Horse;
+
+   procedure Drive (I : Positive; Where : Vec3; M : Mode; Face : Vec3 := (0.0, 0.0, 0.0);
+                    Harnessed : Boolean := True) is
    begin
       if I <= N then
          Herd (I).Target := Where;
          Herd (I).M := M;
+         Herd (I).Face := Face;
+         Herd (I).Harnessed := Harnessed;
       end if;
    end Drive;
 
@@ -286,6 +384,7 @@ package body Castle.Animals is
 
    procedure Animate (A : in out Animal; Dt : Float) is
       Size : constant Float := A.D.Size;
+      Previous : constant Vec3 := S3.Value (A.Root);
    begin
       A.Clock := A.Clock + Dt;
       if A.Walker then
@@ -299,7 +398,7 @@ package body Castle.Animals is
          V    : constant Vec3 := Flat (S3.Rate (A.Root));
          Spd  : constant Float := Len (V);
          Want_H : constant Float :=
-           (if Spd > 0.2 then Arctan (V.Y, V.X) else S1.Value (A.Heading));
+           (if Spd > 0.2 then Arctan (V.Y, V.X) else Heading_Of (A.Face, S1.Value (A.Heading)));
          Hd   : Float;
          Fw   : Vec3;
          Mid  : Vec3;
@@ -341,20 +440,20 @@ package body Castle.Animals is
                   end;
                end loop;
                if not Any_Up and then Err > 0.1 * Size then
-                  A.H (Worst) := (Pos => A.H (Worst).Pos, Swinging => True, From => A.H (Worst).Pos,
+                  A.H (Worst) := (Pos => A.H (Worst).Pos, Swinging => True, On_Beat => False, From => A.H (Worst).Pos,
                                   To => Rest (A, Mid, Fw, Worst), T => 0.0, Dur => 0.3, Lift => 0.06 * Size,
                                   Height => 0.0);
                end if;
             end;
          else
             declare
-               Sp : constant Gait_Spec := Specs (A.G);
+               Leading : constant Boolean := A.Horse and then A.G = Walk;
+               Sp : constant Gait_Spec := (if Leading then Horse_Walk else Specs (A.G));
                Stride : constant Float := Sp.Stride * Size;
                Cycle  : constant Float := Stride / Float'Max (0.05, Spd);   --  seconds
                Old    : constant Float := A.Phase;
             begin
-               A.Phase := A.Phase + Dt / Cycle;
-               pragma Unreferenced (Old);
+               A.Phase := A.Phase + (if Leading then Len (Flat (Mid0 - Previous)) / Stride else Dt / Cycle);
                for L in Leg loop
                   declare
                      --  where this hoof is in its own cycle: down from 0 to Duty,
@@ -367,7 +466,11 @@ package body Castle.Animals is
                        (if Is_Fore (L) then A.D.Fore_Upper + A.D.Fore_Lower else A.D.Hind_Upper + A.D.Hind_Lower);
                      Low_H  : constant Float := 0.8 * (if Is_Fore (L) then A.D.Shoulder_H else A.D.Hip_H) - A.D.Hoof;
                      Reach  : constant Float := Sqrt (Float'Max (0.01, (0.98 * Leg_L) ** 2 - Low_H ** 2));
-                     Due    : constant Boolean := Ph >= Sp.Duty;   --  its time in the air
+                     --  Let a horse that needed a recovery step join
+                     --  the current swing, even partway through it.
+                     Due    : constant Boolean := Ph >= Sp.Duty
+                       and then (not Leading or else not A.H (L).On_Beat
+                                 or else Frac (Old - Sp.Offset (L)) < Sp.Duty);
                   begin
                      if not A.H (L).Swinging and then (Due or else Behind > Reach) then
                         declare
@@ -380,9 +483,13 @@ package body Castle.Animals is
                            Ph_L : constant Float := Frac (Ph + Dur / Cycle);   --  where it lands in its cycle
                            --  so that its stance ends half a stance behind the hip
                            Ahead : constant Float := (0.5 * Sp.Duty - (if Ph_L < Sp.Duty then Ph_L else 0.0)) * Stride;
-                           Land : constant Vec3 := Base + V * Dur + Fw * Ahead;
+                           On_Beat : constant Boolean := Leading and then Due and then (1.0 - Ph) * Cycle < 0.60;
+                           Land : constant Vec3 :=
+                             (if On_Beat then Base + Fw * ((1.0 - Ph + Sp.Duty * 0.5) * Stride)
+                              else Base + V * Dur + Fw * Ahead);
                         begin
-                           A.H (L) := (Pos => A.H (L).Pos, Swinging => True, From => A.H (L).Pos,
+                           A.H (L) := (Pos => A.H (L).Pos, Swinging => True, On_Beat => On_Beat,
+                                       From => A.H (L).Pos,
                                        To => (Land.X, Land.Y, Ground ((Land.X, Land.Y, Mid.Z))),
                                        T => 0.0, Dur => Dur, Lift => Sp.Lift * Size, Height => 0.0);
                         end;
@@ -396,7 +503,16 @@ package body Castle.Animals is
                H : Hoof_State renames A.H (L);
             begin
                if H.Swinging then
-                  H.T := H.T + Dt / H.Dur;
+                  if H.On_Beat and then A.G = Walk then
+                     --  Land when the withers have actually travelled
+                     --  the predicted distance. Finish in time even if
+                     --  the horse slows to a stop halfway through.
+                     H.T := Float'Max (H.T + Dt / 0.60,
+                                       Frac (A.Phase - Horse_Walk.Offset (L) - Horse_Walk.Duty)
+                                         / (1.0 - Horse_Walk.Duty));
+                  else
+                     H.T := H.T + Dt / H.Dur;
+                  end if;
                   if H.T >= 1.0 then
                      H.Swinging := False;
                      H.Pos := H.To;
@@ -529,11 +645,18 @@ package body Castle.Animals is
          --  standing, forward when moving
          declare
             Want_Neck : constant Float :=
-              (case A.G is
-                  when Stand => (case A.M is when Graze => 2.25, when Alert => 0.45, when Idle => 0.6),
-                  when Walk  => 0.8,
-                  when Trot  => 0.95,
-                  when Bound => 1.25);
+              (if A.Horse then
+                 (case A.G is
+                     when Stand => (case A.M is when Graze => 2.1, when Alert => 0.7, when Idle => 0.9),
+                     when Walk  => 0.85,
+                     when Trot  => 1.0,
+                     when Bound => 1.1)
+               else
+                 (case A.G is
+                     when Stand => (case A.M is when Graze => 2.25, when Alert => 0.45, when Idle => 0.6),
+                     when Walk  => 0.8,
+                     when Trot  => 0.95,
+                     when Bound => 1.25));
          begin
             if A.Clock > A.Next_Look then
                A.Look := (if A.G = Stand and then A.M /= Graze then 1.2 * (Hash01 (A, 3, Integer (A.Clock)) - 0.5)
@@ -563,6 +686,10 @@ package body Castle.Animals is
       end loop;
    end Update;
 
+   --  How an animal's legs are bent: a horse's by the horses' switch, a deer's by the deer's.
+   function Fore_Aft (A : Animal) return Boolean is
+     (if A.Horse then Castle.Horses.Legs_Fore_Aft else Castle.Deer.Legs_Fore_Aft);
+
    procedure Submit is
       F : Castle.Poses.Frames;
    begin
@@ -571,8 +698,11 @@ package body Castle.Animals is
             A : Animal renames Herd (I);
          begin
             if A.Used then
-               Castle.Deer.Solve (A.D, A.P, F, A.Ok);
-               Castle.Figures.Add (Look_Of (A.C, A.Winter), F);
+               Castle.Deer.Solve (A.D, A.P, F, A.Ok, Fore_Aft (A));
+               Castle.Figures.Add (Look_Of (A), F);
+               if A.Horse and then A.Harnessed then
+                  Castle.Figures.Add (Harness, F);
+               end if;
                declare
                   M : constant Vec3 := (A.P.Hips + A.P.Shoulders) * 0.5;
                begin
@@ -608,6 +738,38 @@ package body Castle.Animals is
       return True;
    end Reached;
    function Class_Of (I : Positive) return Class is (if I <= N then Herd (I).C else Doe);
+   function Is_Horse (I : Positive) return Boolean is (I <= N and then Herd (I).Horse);
+
+   --  a point given in body pixels in the frame of bone On, as last animated
+   function Harness_At (I : Positive; On : Castle.Bodies.Bone; X, Y, Z : Float) return Vec3 is
+      F  : Castle.Poses.Frames;
+      Ok : Castle.Deer.Leg_Flags;
+   begin
+      if I > N then
+         return (0.0, 0.0, 0.0);
+      end if;
+      Castle.Deer.Solve (Herd (I).D, Herd (I).P, F, Ok, Fore_Aft (Herd (I)));
+      declare
+         use Castle.Bodies;
+         B : constant Castle.Poses.Frame := F (On);
+      begin
+         return B.O + B.X * (X * Px) + B.Y * (Y * Px) + B.Z * (Z * Px);
+      end;
+   end Harness_At;
+
+   function Band_Point (I : Positive; Left : Boolean) return Vec3 is
+     (Harness_At (I, Castle.Bodies.Chest, (if Left then -1.0 else 1.0) * Castle.Horses.Band_Out,
+                  Castle.Horses.Band_Y, Castle.Horses.Band_Z));
+   function Halter_Point (I : Positive) return Vec3 is
+     (Harness_At (I, Castle.Bodies.Head, 0.0, Castle.Horses.Halter_Y, Castle.Horses.Halter_Z));
    function Pose_Of (I : Positive) return Castle.Deer.Pose is (if I <= N then Herd (I).P else (others => <>));
+   function Frames_Of (I : Positive) return Castle.Poses.Frames is
+      K  : constant Positive := Integer'Min (I, Max_Animals);
+      F  : Castle.Poses.Frames;
+      Ok : Castle.Deer.Leg_Flags;
+   begin
+      Castle.Deer.Solve (Herd (K).D, Herd (K).P, F, Ok, Fore_Aft (Herd (K)));
+      return F;
+   end Frames_Of;
 
 end Castle.Animals;

@@ -17,7 +17,7 @@ function Think_Build (I : Positive) return Boolean is
          return True;
       end if;
       for J in 1 .. N_Members loop
-         if J /= I and then (At_Extra_Task (J) or else (Band (J).Job = Unassigned and then not Band (J).Is_Dead)) then
+         if J /= I and then (At_Extra_Task (J) or else (Band (J).Job = Unassigned and then Can_Work (J))) then
             N := N + 1;
          end if;
       end loop;
@@ -200,7 +200,10 @@ function Think_Build (I : Positive) return Boolean is
                            P : constant Vec3 := Metre_Middle (Path_List (K), Metre);
                            D : constant Float := Flat_Dist (M.Pos, P) + 0.5 * Flat_Dist (Stake_At, P);
                         begin
-                           if D < Best_D then
+                           if D < Best_D and then not Waiting_For_Clearance (P, 0.8) and then
+                             (for all C in 1 .. N_Carts =>
+                                not Carts (C).Set or else not Clearing (C) or else Flat_Dist (Carts (C).P, P) > 2.25)
+                           then
                               Best_D := D;
                               Best_K := K;
                               Best_M := Metre;
@@ -264,6 +267,15 @@ function Think_Build (I : Positive) return Boolean is
    --  left, what it has goes to a stockpile (or, with no room for it, is
    --  left lying)
    if M.Carried > 0 and then M.Use_For = For_Wall then
+      --  (stone prised off a boulder on a path's strip, and room in its hands: the next of it first.  Not
+      --  when night has come or it is hungry: what it has goes where it was going, and then it sees to
+      --  itself, as a part load of anything does.  Sent on for more at bedtime, whoever had a part load
+      --  was turned back to its bed and sent on again every step of the night, a way looked for each time)
+      if M.Carry = Stone and then M.Carried < Carry_Limit (Stone) and then Path_Rocks_N > 0
+        and then not Bedtime (M) and then not Getting_Hungry (M) and then not (Needs_On and then M.Fed < Hungry_At) and then Go_Path_Rock (I)
+      then
+         return True;
+      end if;
       declare
          Any : Boolean := False;
       begin
@@ -314,13 +326,82 @@ function Think_Build (I : Positive) return Boolean is
       end if;
       return False;
    end if;
+   --  stone or a log in its hands for a lumber yard's campfire: there with it; with none that takes it
+   --  now, or no way there, to a stockpile
+   if M.Carried > 0 and then M.Use_For = For_Yard_Fire then
+      if Go_Yard_Fire (I) then
+         return True;
+      end if;
+      M.Use_For := For_Store;
+      return False;
+   end if;
+   --  a log in its hands for the stable's pen: there with it, and put down there; with no fence left to
+   --  lay, or none it can get to, to a stockpile
+   if M.Carried > 0 and then M.Use_For = For_Pen then
+      if Stall_Care (M) then
+         if Stall_Beds.Deliver (I) then
+            return True;
+         end if;
+         M.Patch := 0;
+         M.Use_For := For_Store;
+         return False;
+      end if;
+      --  Feed promised to a working pen stays feed, even when its
+      --  builders also want straw for the extension.
+      if M.Carry in Straw | Hay and then M.Patch in 1 | 3 then
+         if Go_Manger_With (I) then
+            return True;
+         end if;
+         M.Other_Feed := False;
+         M.Use_For := For_Store;
+         return False;
+      elsif M.Other_Feed then
+         M.Other_Feed := False;
+         M.Use_For := For_Store;
+         return False;
+      end if;
+      if ((Pen_Wanted and then M.Carry in Wood | Straw) or else (M.Carry = Stone and then Pen_Walls_Wanted))
+        and then Go_Pen (I, Carries_Logs)
+      then
+         return True;
+      end if;
+      if not Pen_Wanted and then not Bedding (M) and then M.Carry in Straw | Hay and then Go_Manger_With (I) then
+         return True;
+      end if;
+      M.Use_For := For_Store;
+      return False;
+   end if;
+   --  stone in its hands for a stockpile's walls (Set_Pile_Walls): to its floor beside some still to lay,
+   --  and laid there; with none it can get to, or none left, what it has goes to a stockpile (or, with no
+   --  room for it, is left lying), as the square's walls' stone does
+   if M.Carried > 0 and then M.Use_For = For_Pile_Wall then
+      if M.Carry = Stone and then Go_Pile_Wall (I) then
+         return True;
+      end if;
+      M.Use_For := For_Store;
+      if not Can_Store (M) then
+         M.Carry := Nothing;
+         M.Carried := 0;
+      end if;
+      return False;
+   end if;
    if M.Carried > 0 then
       return False;                          --  what it has in its hands first
    end if;
-   if M.Use_For in For_Ring | For_Frame | For_Floor | For_Wall
+   if M.Use_For in For_Ring | For_Frame | For_Floor | For_Wall | For_Yard_Fire | For_Pile_Wall | For_Pile_Ground
      or else (M.Use_For not in For_Store | For_House | For_Bed and then M.Job /= Cook)
    then
       M.Use_For := For_Store;                --  an errand that came to nothing
+   end if;
+   --  A household cook who has begun a batch keeps the ladle until
+   --  there is stew to serve. An order for a stable or path can
+   --  otherwise take the cook away for a day between two ingredients.
+   --  The usual needs, unfinished loads and tool returns still come first.
+   if M.Job = Cook and then Household_Start and then Camp_Built and then M.Gear (EQ.Ladle)
+     and then Pot_Raw > 0 and then Stew_Free < Pot_Low
+   then
+      Drop_Stretch (M);
+      return False;
    end if;
    --  only so many hands at extra tasks at once (the cook is never kept
    --  from the building of its own camp)
@@ -339,19 +420,21 @@ function Think_Build (I : Positive) return Boolean is
          end;
       end if;
       --  the ground first, from the fire outward
-      if Go_Patch then
+      if Can_Dig (M) and then Go_Patch then
          return True;
       end if;
       --  a hollow of its floor still to fill and nothing left to dig off
       --  that it can get at: with the turf's earth lying there; else with
       --  earth from the stockpile
-      if Fill_Left_N > 0 and then Cut_Left_N = 0 and then Sod_Bits >= Sod_Share and then Go_Patch (To_Fill => True)
+      if Earth_Loads_On and then Fill_Left_N > 0 and then Cut_Left_N = 0 and then Sod_Bits >= Sod_Share
+        and then Can_Dig (M) and then Go_Patch (To_Fill => True)
       then
          return True;
       end if;
-      if Fill_Left_N > 0 and then Cut_Left_N = 0 and then Free_Stock (Earth) > 0 and then not Failed (M, Camp_Id)
+      if Earth_Loads_On and then Fill_Left_N > 0 and then Cut_Left_N = 0
+        and then Free_Stock (Earth) > 0 and then not Failed (M, Camp_Id)
         and then not Failed (M, Hollow_Fail) and then Hollow_Free
-        and then Go_Take (I, Earth, Positive'Min (Fill_Left_N, Carry_Limit (Earth)), For_Floor)
+        and then Can_Dig (M) and then Go_Take (I, Earth, Positive'Min (Fill_Left_N, Carry_Limit (Earth)), For_Floor)
       then
          return True;
       end if;
@@ -366,11 +449,8 @@ function Think_Build (I : Positive) return Boolean is
                   if Go_Take (I, Stone, Positive'Min (Need, Carry_Limit (Stone)), For_Ring) then
                      return True;
                   end if;
-               elsif Go_Fetch (I, Stone, Reach_M => Search_Reach, Least_M => Stone_From) then
-                  M.Use_For := For_Ring;
+               elsif Quarry_For (I, For_Ring) then
                   return True;
-               elsif M.Why = No_Source then
-                  Look_Further;
                end if;
             end;
          end if;
@@ -400,9 +480,22 @@ function Think_Build (I : Positive) return Boolean is
    then
       return True;
    end if;
+   --  a lumber yard's campfire (John, 2026-12-09: "where the serfs will build a little campfire there"):
+   --  one that stands and is out or dying down of a morning, a log from the yard put on it by a forester
+   --  who is by it (no extra task: it is a minute's); one still to build, what it takes brought, as an
+   --  extra task
+   if M.Job = Forester and then Go_Yard_Fire_Feed (I) then
+      return True;
+   end if;
+   --  (a forester brings the log it still lacks without a place at an extra task: Go_Yard_Fire_Build)
+   if (Place or else M.Job = Forester) and then Go_Yard_Fire_Build (I, Carries_Logs, Place) then
+      return True;
+   end if;
    --  the lord's cart into a stockpile (John, 2026-11-13: "the cart, can they pull it into the closest
    --  stockpile zone?")
-   if Place and then Go_Tow (I) then
+   --  (not while a stockpile's ground is the band's to make level still, Set_Pile_Labour: drawn in before,
+   --  it stood on ground not yet made, which then waited under it for good)
+   if Place and then Pile_Ground_Left = 0 and then Go_Tow (I) then
       return True;
    end if;
    --  the trees that stand in a stockpile put down whole, felled and taken out (John, 2026-11-20:
@@ -410,8 +503,53 @@ function Think_Build (I : Positive) return Boolean is
    if Place and then Box_Trees_Standing > 0 and then Go_Fell_Box (I) then
       return True;
    end if;
+   --  a stockpile's ground made level (John, 2026-12-11: "Nothing ever gets built on a click, serfs always
+   --  build everything.  It gets built the same way roads do, or the square."; Set_Pile_Labour): an extra
+   --  task, a square metre of it a bout, dug in from its open side
+   if Place and then Pile_Ground_Left > 0 and then Can_Dig (M) and then Go_Pile_Ground (I) then
+      return True;
+   end if;
+   --  the stable's pen fenced (John, 2026-11-25: "a small pen"): at an extra task, what lies there laid,
+   --  or a log fetched for it (a log in hand for it is taken there above, whoever holds it)
+   if Place and then (Pen_Wanted or else Pen_Walls_Wanted) and then Go_Pen (I, Carries_Logs) then
+      return True;
+   end if;
+   --  a stockpile made one level, its banks walled in stone (John's rule of 2026-11-12, a bank of more than
+   --  a block is a wall of stone; his word of 2026-12-11, "The stockpiles are to be flattened now";
+   --  Set_Pile_Walls): at an extra task, stone fetched for them (stone in hand for them is taken there
+   --  above, whoever holds it)
+   if Place and then Pile_Walls_Wanted and then Go_Pile_Wall (I) then
+      return True;
+   end if;
+   --  a stable ordered removed, once its horses and carts are in the new one: taken down
+   if Place and then Unpen_Wanted and then Go_Unpen (I) then
+      return True;
+   end if;
+   --  and once it stands, the carts drawn into it by the horses ("the carts can be drawn and stored there"),
+   --  then any horse not in it led in ("for the horses")
+   if Place and then Carts_To_Stable > 0 and then Go_Stable_Cart (I) then
+      return True;
+   end if;
+   if Place and then Horses_To_Stable > 0 and then Go_Stable_Horse (I) then
+      return True;
+   end if;
+   --  and straw brought to its manger ("for grazing and feeding")
+   if Place and then Manger_Wants > 0 and then Go_Manger (I) then
+      return True;
+   end if;
+   --  Give the stockhands first call after turnout.
+   if Place and then (Stockhand (1) = 0 or else Hour_Of_Day >= Wake_Hour + Round_Late_H)
+     and then Tend_Stalls (I)
+   then
+      return True;
+   end if;
+   --  what stands on a planned path (John, 2026-11-27: "we need to clear the obstacles that intersect
+   --  with the paths"): a tree whose foot is on its strip felled and taken out, as a stockpile's is
+   if Place and then Path_Trees_N > 0 and then Go_Fell_Path (I) then
+      return True;
+   end if;
    --  then the paths the player has planned
-   if Paths_Left_M > 0 then
+   if Paths_Left_M > 0 and then Can_Dig (M) then
       if Stretches_On and then M.Site_Seg > 0 then
          --  the next metre of its own stretch
          if Go_Lay (Mine => M.Site_Seg) then
@@ -430,6 +568,15 @@ function Think_Build (I : Positive) return Boolean is
          return True;
       end if;
    end if;
+   --  and a boulder on a path's strip: its stone prised off it, a load at a time, for the square's walls
+   --  while they want any and else for the stores (what is left lying in the ground is then path to lay).
+   --  Not by one who is hungry: that one goes about its own work, which for most is the band's food (a
+   --  rock is a long task: with whoever had a place sent to one, hungry or not, the played game's band
+   --  went to its second night 35 % fed at the least, for 72 % with the rock left standing)
+   if Place and then Path_Rocks_N > 0 and then not Getting_Hungry (M) and then not (Needs_On and then M.Fed < Hungry_At) and then Go_Path_Rock (I) then
+      M.Use_For := For_Wall;
+      return True;
+   end if;
    --  then the walls and stairs of the square the colony was founded on (John, 2026-11-20: "stone wall
    --  and stair"): stone for them, a load at a time while more is wanted than is on its way: from a
    --  stockpile, what the hearth and the houses do not want of it; else prised off a boulder within
@@ -447,11 +594,8 @@ function Think_Build (I : Positive) return Boolean is
                if Go_Take (I, Stone, Positive'Min (Need, Positive'Min (Carry_Limit (Stone), Free - Wanted)), For_Wall) then
                   return True;
                end if;
-            elsif Go_Fetch (I, Stone, Reach_M => Search_Reach, Least_M => Stone_From) then
-               M.Use_For := For_Wall;
+            elsif Quarry_For (I, For_Wall, Wall_Fail) then
                return True;
-            else
-               Remember_Failure (M, Wall_Fail, Seconds => 600);      --  (none to be had: not asked again for a while)
             end if;
          end if;
       end;

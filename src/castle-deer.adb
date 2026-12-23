@@ -263,7 +263,8 @@ package body Castle.Deer is
       return (X => Cross (Y, Z), Y => Y, Z => Z, O => From);
    end Along;
 
-   procedure Solve (D : Dims; P : Pose; F : out Frames; Reached : out Leg_Flags) is
+   procedure Solve (D : Dims; P : Pose; F : out Frames; Reached : out Leg_Flags;
+                    Fore_Aft : Boolean := Legs_Fore_Aft) is
       Up : constant Vec3 := (0.0, 0.0, 1.0);
       Fw : constant Vec3 := Unit (P.Shoulders - P.Hips, (0.0, 1.0, 0.0));
       Xr : Vec3 := Unit (Cross (Fw, Up), (1.0, 0.0, 0.0));
@@ -307,8 +308,10 @@ package body Castle.Deer is
             Root  : constant Vec3 := Base.O + Base.X * ((if Is_Left (L) then -1.0 else 1.0) * D.Half_W);
             A     : constant Float := (if Fore then D.Fore_Upper else D.Hind_Upper);
             B     : constant Float := (if Fore then D.Fore_Lower else D.Hind_Lower);
-            --  forelegs' knees go forward, hind hocks back
-            Pole  : constant Vec3 := Root + Flat_Fw * (if Fore then 1.0 else -1.0) - Up * 0.3;
+            --  forelegs' knees go forward, hind hocks back: a direction, as Two_Bone reads it (as they
+            --  were, a place of the world: Legs_Fore_Aft)
+            Way   : constant Vec3 := Flat_Fw * (if Fore then 1.0 else -1.0) - Up * 0.3;
+            Pole  : constant Vec3 := (if Fore_Aft then Way else Root + Way);
             Mid, Tip : Vec3;
             Ok    : Boolean;
          begin
